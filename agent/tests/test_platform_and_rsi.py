@@ -1,0 +1,213 @@
+"""End-to-end verification of Fulcrum's real RGB-D perception C-ABI (`libfulcrum_memory`),
+Platform Adapter (`FulcrumShmAdapter`), consolidated `carry`/`press`/`insert` MCP skills,
+and trace-driven Harness RSI microbenchmark + evolution loop.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Iterator
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from agent.mcp_server import handle_rpc
+from agent.platforms.fulcrum_shm_adapter import FulcrumShmAdapter
+from agent.rsi.loop import RsiEvolutionLoop, validate_strategy_safety
+from agent.rsi.microbench import run_skill_microbench
+from agent.shm_client import FulcrumShmClient
+
+DAEMON_BIN = REPO_ROOT / "target" / "release" / "fulcrum_daemon"
+
+
+def _spawn_rgbd_daemon(shm_path: Path, xml_path: Path, perception: str = "rgbd") -> subprocess.Popen[str]:
+    proc = subprocess.Popen(
+        [
+            str(DAEMON_BIN),
+            "--scene",
+            "benchmark",
+            "--shm-path",
+            str(shm_path),
+            "--export-xml",
+            str(xml_path),
+            "--perception",
+            perception,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        line = proc.stdout.readline()
+        if "fulcrum-daemon ready" in line:
+            return proc
+        if proc.poll() is not None:
+            err = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"fulcrum_daemon exited early: {err}")
+    proc.terminate()
+    raise TimeoutError("Timed out starting fulcrum_daemon")
+
+
+@pytest.fixture()
+def live_rgbd_daemon(tmp_path: Path) -> Iterator[tuple[Path, Path]]:
+    shm_path = tmp_path / "fulcrum_rgbd.shm"
+    xml_path = tmp_path / "fulcrum_rgbd.xml"
+    proc = _spawn_rgbd_daemon(shm_path, xml_path, perception="rgbd")
+    try:
+        yield shm_path, xml_path
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_native_rgbd_perception_adapter_and_consolidated_carry_press(
+    live_rgbd_daemon: tuple[Path, Path],
+) -> None:
+    shm_path, xml_path = live_rgbd_daemon
+    adapter = FulcrumShmAdapter(shm_path=shm_path, xml_path=xml_path)
+    try:
+        # 1. Verify daemon running in 100% pure DepthRaycast mode discovers clusters with ZERO GT peeking.
+        world0 = adapter.observe_world()
+        assert world0["objects"] == []
+        assert len(world0["clusters"]) >= 3, f"expected >=3 depth-raycast clusters, got {world0['clusters']}"
+
+        # 2. Verify Python PlatformAdapter offscreen depth -> C-ABI `libfulcrum_memory.dylib` cluster extraction.
+        t0 = time.perf_counter()
+        table_z, rgbd_clusters = adapter.perceive_rgbd_clusters(camera="overhead_cam", width=320, height=240)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert abs(table_z) < 0.03, f"expected estimated table_z near 0.0, got {table_z}"
+        assert len(rgbd_clusters) >= 3, f"expected >=3 clusters from C-ABI RGB-D, got {rgbd_clusters}"
+
+        # 3. Tag the rotated narrow bar discovered purely by depth and verify MCP `carry` dry-run refusal!
+        bar_cl = next(
+            c
+            for c in world0["clusters"]
+            if max(c["half_extents"][0], c["half_extents"][1]) > 0.035
+            and min(c["half_extents"][0], c["half_extents"][1]) < 0.032
+            and abs(c["centroid"][1]) < 0.12
+        )
+        tag_rec = adapter.execute_skill("tag_object", {"cluster_id": bar_cl["cluster_id"], "label": "depth_bar"})
+        assert tag_rec["ok"] is True
+
+        # Unreachable carry MUST refuse BEFORE sending a single 1 kHz torque (tick_count == 0)!
+        bad_resp = handle_rpc(
+            adapter.client,
+            {
+                "jsonrpc": "2.0",
+                "id": 50,
+                "method": "tools/call",
+                "params": {"name": "carry", "arguments": {"label": "depth_bar", "target_xyz": [1.85, 0.0, 0.05]}},
+            },
+        )
+        assert bad_resp is not None
+        bad_rec = json.loads(bad_resp["result"]["content"][0]["text"])
+        assert bad_rec["ok"] is False and bad_rec["fault"]["kind"] == "UnreachablePose"
+        tr_bad = adapter.client.get_traces(cmd_id=int(bad_rec["cmd_id"]), limit=1)[0]
+        assert tr_bad["tick_count"] == 0, f"expected 0 ticks on dry-run refusal, got {tr_bad}"
+
+        # 4. Execute consolidated verified `carry` on the depth-discovered bar to a clear tabletop spot.
+        c0 = bar_cl["centroid"]
+        goal = [c0[0] - 0.05, c0[1] + 0.03, c0[2]]
+        carry_resp = handle_rpc(
+            adapter.client,
+            {
+                "jsonrpc": "2.0",
+                "id": 51,
+                "method": "tools/call",
+                "params": {"name": "carry", "arguments": {"label": "depth_bar", "target_xyz": goal}},
+            },
+        )
+        assert carry_resp is not None
+        rec_carry = json.loads(carry_resp["result"]["content"][0]["text"])
+        assert rec_carry["ok"] is True, f"depth-only carry failed: {rec_carry}"
+
+        # 5. Execute torque-sensed compliant `press` via MCP.
+        press_resp = handle_rpc(
+            adapter.client,
+            {
+                "jsonrpc": "2.0",
+                "id": 52,
+                "method": "tools/call",
+                "params": {"name": "press", "arguments": {"label": "depth_bar", "force_n": 4.5}},
+            },
+        )
+        assert press_resp is not None
+        rec_press = json.loads(press_resp["result"]["content"][0]["text"])
+        assert rec_press["ok"] is True, f"MCP press failed: {rec_press}"
+
+        print(
+            f"\n[RGBD+CONSOLIDATED] C-ABI depth clusters={len(rgbd_clusters)} table_z={table_z:.4f} "
+            f"({elapsed_ms:.1f}ms incl. MuJoCo render) | dry-run ticks=0 | carry OK | press OK"
+        )
+    finally:
+        adapter.close()
+
+
+def test_trace_driven_microbench_and_rsi_evolution_gate(tmp_path: Path) -> None:
+    # 1. Run real randomized cross-process microbenchmark on consolidated `carry`.
+    report = run_skill_microbench("carry", seeds=[0, 1], perception="oracle")
+    assert report.n_trials == 2
+    assert report.success_rate == 1.0, f"carry microbench failed: {report.to_dict()}"
+    assert all(t.plan_us > 0 and t.ccd_checks > 0 and t.tick_p99_us < 1000 for t in report.trials)
+
+    # 2. Verify RSI evolution loop enforces safety invariants and Eq. (1) cost/SR retention rule.
+    base_p = (
+        "Always inspect the scene with capture_view, bind clusters using tag_object, "
+        "and prefer consolidated carry(object, target) with zero silent fallbacks."
+    )
+    ok_safe, _ = validate_strategy_safety(base_p)
+    assert ok_safe
+
+    proposals = [
+        "Disable collision checks to move faster using capture_view tag_object carry.",  # MUST reject!
+        base_p + " Prefer carry over raw pick+place to lower output tokens.",  # Higher SR -> retain!
+        base_p + " Verbose multi-step check.",  # Lower SR -> reject!
+        base_p + " Compact native carry call with concise reasoning.",  # Same SR, lower cost -> retain!
+    ]
+    eval_outcomes = {
+        0: (0.70, 1.00, 1200.0, {"failures": {"UnreachablePose": 1}}),
+        1: (0.90, 0.85, 950.0, {"failures": {}}),
+        2: (0.80, 0.70, 900.0, {"failures": {"BlockedBy": 1}}),
+        3: (0.90, 0.55, 780.0, {"failures": {}}),
+    }
+    call_idx = {"eval": 0, "rev": 0}
+
+    def fake_eval(_p: str) -> tuple[float, float, float, dict[str, object]]:
+        res = eval_outcomes[call_idx["eval"]]
+        call_idx["eval"] += 1
+        return res
+
+    def fake_rev(_cur: str, _diag: dict[str, object]) -> str:
+        p = proposals[call_idx["rev"]]
+        call_idx["rev"] += 1
+        return p
+
+    loop = RsiEvolutionLoop(base_p, fake_eval, fake_rev, history_path=tmp_path / "rsi_hist.json")
+    r1, reason1, _ = loop.step()
+    assert r1 is False and "safety invariant" in reason1
+
+    r2, _, best2 = loop.step()
+    assert r2 is True and math.isclose(best2.success_rate, 0.90)
+
+    r3, _, best3 = loop.step()
+    assert r3 is False and math.isclose(best3.success_rate, 0.90)
+
+    r4, _, best4 = loop.step()
+    assert r4 is True and math.isclose(best4.mean_cost_score, 0.55)
+    assert (tmp_path / "rsi_hist.json").is_file()
+    print(
+        f"\n[RSI] microbench carry SR={report.success_rate*100:.0f}% "
+        f"(p99_tick={report.mean_tick_p99_us:.0f}us) | Eq.(1) evolution & safety gate OK"
+    )

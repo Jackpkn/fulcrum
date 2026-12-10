@@ -57,6 +57,9 @@ OP_EMERGENCY_STOP = 8
 OP_PUSH = 9
 OP_POUR = 10
 OP_PULL_ARTICULATED = 11
+OP_CARRY = 12
+OP_PRESS = 13
+OP_INSERT = 14
 
 MATERIAL_IDS = {
     "unknown": 0,
@@ -592,6 +595,60 @@ class FulcrumShmClient:
             primary=ObjectKeyC(class_hash(handle_label), instance_id, 0),
             target_axis=(ctypes.c_float * 3)(*pull_axis_hint),
             angle_rad=float(distance_m),
+        )
+        return self.send_command(cmd)
+
+    def carry(
+        self,
+        label: str,
+        *,
+        target_label: str | None = None,
+        target_xyz: tuple[float, float, float] | None = None,
+        instance_id: int = 1,
+        target_instance: int = 1,
+        allow_auto_clear: bool = True,
+    ) -> dict[str, Any]:
+        sec = ObjectKeyC(class_hash(target_label), target_instance, 0) if target_label else ObjectKeyC(0, 0, 0)
+        xyz = target_xyz if target_xyz is not None else (0.0, 0.0, 0.0)
+        cmd = CommandPacketC(
+            op=OP_CARRY,
+            primary=ObjectKeyC(class_hash(label), instance_id, 0),
+            secondary=sec,
+            target_pos=(ctypes.c_float * 3)(*xyz),
+            allow_auto_clear_blocker=1 if allow_auto_clear else 0,
+        )
+        return self.send_command(cmd)
+
+    def press(
+        self,
+        label: str,
+        *,
+        instance_id: int = 1,
+        axis: tuple[float, float, float] = (0.0, 0.0, -1.0),
+        force_n: float = 5.0,
+    ) -> dict[str, Any]:
+        cmd = CommandPacketC(
+            op=OP_PRESS,
+            primary=ObjectKeyC(class_hash(label), instance_id, 0),
+            target_axis=(ctypes.c_float * 3)(*axis),
+            angle_rad=float(force_n),
+        )
+        return self.send_command(cmd)
+
+    def insert(
+        self,
+        source_label: str,
+        receptacle_label: str,
+        *,
+        source_instance: int = 1,
+        receptacle_instance: int = 1,
+        allow_auto_clear: bool = True,
+    ) -> dict[str, Any]:
+        cmd = CommandPacketC(
+            op=OP_INSERT,
+            primary=ObjectKeyC(class_hash(source_label), source_instance, 0),
+            secondary=ObjectKeyC(class_hash(receptacle_label), receptacle_instance, 0),
+            allow_auto_clear_blocker=1 if allow_auto_clear else 0,
         )
         return self.send_command(cmd)
 

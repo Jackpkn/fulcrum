@@ -175,6 +175,51 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "carry",
+        "description": "Consolidated self-checking pick-and-place skill: dry-runs BOTH grasp and destination reachability BEFORE moving, picks with orientation alignment, places onto `target_label` or `target_xyz`, verifies physical placement error in System 2, and performs bounded recovery on near-miss.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string"},
+                "target_label": {"type": "string"},
+                "target_xyz": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "instance_id": {"type": "integer", "default": 1},
+                "target_instance": {"type": "integer", "default": 1},
+                "allow_auto_clear": {"type": "boolean", "default": True},
+            },
+            "required": ["label"],
+        },
+    },
+    {
+        "name": "press",
+        "description": "Torque-sensed compliant button/switch/knob press using the 1 kHz MomentumObserver (approaches with closed fingers, advances smoothly at 0.10 m/s until contact force reaches `force_n`, holds briefly, and retracts).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string"},
+                "instance_id": {"type": "integer", "default": 1},
+                "axis": {"type": "array", "items": {"type": "number"}, "default": [0.0, 0.0, -1.0]},
+                "force_n": {"type": "number", "default": 5.0},
+            },
+            "required": ["label"],
+        },
+    },
+    {
+        "name": "insert",
+        "description": "Coaxial compliant insertion of `source_label` into `receptacle_label` using 1 kHz MomentumObserver touchdown seating.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_label": {"type": "string"},
+                "receptacle_label": {"type": "string"},
+                "source_instance": {"type": "integer", "default": 1},
+                "receptacle_instance": {"type": "integer", "default": 1},
+                "allow_auto_clear": {"type": "boolean", "default": True},
+            },
+            "required": ["source_label", "receptacle_label"],
+        },
+    },
+    {
         "name": "emergency_stop",
         "description": "Engage immediate 1 ms gravity-compensated SafeHold.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -292,6 +337,33 @@ def handle_rpc(
                     instance_id=int(args.get("instance_id", 1)),
                     pull_axis_hint=(float(ax[0]), float(ax[1]), float(ax[2])),
                     distance_m=float(args.get("distance_m", 0.12)),
+                )
+            elif name == "carry":
+                xyz_raw = args.get("target_xyz")
+                xyz_t = (float(xyz_raw[0]), float(xyz_raw[1]), float(xyz_raw[2])) if xyz_raw is not None else None
+                payload = client.carry(
+                    args["label"],
+                    target_label=args.get("target_label"),
+                    target_xyz=xyz_t,
+                    instance_id=int(args.get("instance_id", 1)),
+                    target_instance=int(args.get("target_instance", 1)),
+                    allow_auto_clear=bool(args.get("allow_auto_clear", True)),
+                )
+            elif name == "press":
+                ax = args.get("axis", [0.0, 0.0, -1.0])
+                payload = client.press(
+                    args["label"],
+                    instance_id=int(args.get("instance_id", 1)),
+                    axis=(float(ax[0]), float(ax[1]), float(ax[2])),
+                    force_n=float(args.get("force_n", 5.0)),
+                )
+            elif name == "insert":
+                payload = client.insert(
+                    args["source_label"],
+                    args["receptacle_label"],
+                    source_instance=int(args.get("source_instance", 1)),
+                    receptacle_instance=int(args.get("receptacle_instance", 1)),
+                    allow_auto_clear=bool(args.get("allow_auto_clear", True)),
                 )
             elif name == "emergency_stop":
                 payload = client.emergency_stop()

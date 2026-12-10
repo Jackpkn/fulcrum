@@ -2,7 +2,7 @@
 
 **Fulcrum** is a fast, safety-first manipulation kernel for agentic robotics.
 
-Any coding agent or vision-language model (Claude Code, Gemini CLI, Codex, OpenAI, Anthropic, Google Gemini, or a local model) can see the workspace, discover unknown objects by sight, and run verified physical skills through clean MCP tools (`observe_world`, `capture_view`, `tag_object`, `pick`, `place`, `stack`, `flip`, `push`, `pour`, `pull_articulated`, `emergency_stop`, `get_trace`), while Fulcrum handles 3D memory, live translation/rotation tracking, whole-arm collision checks, and 1 kHz torque control locally.
+Any coding agent or vision-language model (Claude Code, Gemini CLI, Codex, OpenAI, Anthropic, Google Gemini, or a local model) can see the workspace, discover unknown objects by sight, and run verified physical skills through clean MCP tools (`observe_world`, `capture_view`, `tag_object`, `carry`, `pick`, `place`, `stack`, `flip`, `push`, `pour`, `pull_articulated`, `press`, `insert`, `emergency_stop`, `get_trace`), while Fulcrum handles real RGB-D 3D memory, live translation/rotation tracking, whole-arm collision checks, and 1 kHz torque control locally.
 
 ---
 
@@ -81,6 +81,7 @@ Open-world benchmark scene (starts 100% untagged with rotated bar, wide crate, r
 Useful flags:
 - `--robot panda | ur6 | capsule` (default: real 67-mesh 7-DoF Franka Emika Panda)
 - `--scene benchmark | arena | stack | flip | blocker`
+- `--perception rgbd | oracle` (`rgbd` uses calibrated pinhole depth cameras + C11/NEON robot-capsule masking + PCA clustering with zero ground-truth peeking)
 - `--start-untagged` (force zero pre-registered labels on any scene)
 - `--randomize-seed <N>` (randomize object XY positions and yaw orientations)
 
@@ -112,8 +113,13 @@ Open-world loop from any VLM:
 2. Call `tag_object(cluster_id=..., label=...)` to name the objects you care about.
 3. Call `pick`, `place`, `stack`, `flip`, `push`, `pour`, or `pull_articulated` — System 2 tracks them live even if moved or rotated.
 
-### 4. Run cross-process Python SHM + MCP tests
+### 4. Platform Adapters (`FulcrumShmAdapter`, `LiberoAdapter`) & Trace-Driven RSI
+
+- **Platform adapters (`agent/platforms/`):** Unified `PlatformAdapter` + `RobotProfile` interface backed by Fulcrum's native C11/NEON RGB-D library (`libfulcrum_memory.dylib`). Includes `FulcrumShmAdapter` (local 1 kHz daemon) and `LiberoAdapter` (drop-in adapter for public LIBERO-Long / LIBERO-100 benchmarks on Franka Panda).
+- **Trace-driven RSI (`agent/rsi/`):** Run randomized per-skill microbenchmarks backed by `CommandTrace` (`python -m agent.rsi.microbench --skill carry --seeds 0,1,2 --perception rgbd`) and evolve strategy prompts under strict safety & cost/success-rate gates (`RsiEvolutionLoop`).
+
+### 5. Run all cross-process Python tests
 
 ```bash
-pytest agent/tests/test_shm_and_mcp.py -v
+pytest agent/tests/ -v
 ```
