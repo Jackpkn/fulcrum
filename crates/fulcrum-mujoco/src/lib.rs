@@ -1,0 +1,386 @@
+pub mod backend;
+pub mod scene;
+
+pub use backend::{HOME_Q, MujocoBackend, SceneBodyPose};
+pub use scene::{SceneObjectSpec, build_workcell_xml};
+
+use fulcrum_types::{KernelConfig, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
+
+/// Construct a validated `KernelConfig` whose spatial parameters are derived from sensor/feature
+/// scales rather than magic constants.
+pub fn default_kernel_config(robot: RobotSpec) -> Result<KernelConfig, String> {
+    let spatial = SpatialConfig::derive_from_sensor(
+        0.004,       // calibrated RGB-D pixel spacing at tabletop distance (m)
+        0.002,       // 1-sigma depth noise (m)
+        0.003,       // 1 kHz controller steady-state tracking tolerance (m)
+        0.024,       // smallest manipulable object feature (m)
+        400_000_000, // 400 ms max tracking silence before fail-fast TrackingLost
+    )?;
+    let safety = SafetyConfig {
+        default_force_limit_n: 32.0,
+        touchdown_force_n: 2.2,
+        slip_jaw_collapse_m: 0.0025,
+        slip_payload_drop_ratio: 0.65,
+        observer_gain_hz: 24.0,
+        stack_com_margin_ratio: 0.25,
+        stack_max_surface_tilt_rad: 0.14,
+        flip_pivot_contact_force_n: 4.5,
+    };
+    let motion = MotionConfig {
+        fabric_kp_pos: 750.0,
+        fabric_kd_pos: 110.0,
+        fabric_kp_rot: 55.0,
+        fabric_kd_rot: 12.0,
+        fabric_nullspace_gain: 6.0,
+        fabric_repulsion_gain: 18.0,
+        fabric_max_speed_m_s: 0.32,
+        rrt_max_iters: 180,
+        rrt_step_rad: 0.25,
+        rrt_shortcut_iters: 24,
+    };
+    let cfg = KernelConfig {
+        robot,
+        spatial,
+        safety,
+        motion,
+    };
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fulcrum_control::{ManipulationKernel, RobotBackend};
+    use fulcrum_types::{CommandOp, CommandPacket, FaultKind, MaterialClass, ObjectKey};
+
+    fn make_cmd(op: CommandOp, primary: ObjectKey) -> CommandPacket {
+        CommandPacket {
+            cmd_id: 1,
+            op: op as u32,
+            primary,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stack_refuses_unstable_wide_on_narrow_with_zero_fallback() {
+        let objs = vec![
+            SceneObjectSpec {
+                name: "narrow_peg".into(),
+                pos: [0.46, 0.14, 0.025],
+                half_extents: [0.015, 0.015, 0.025],
+                mass_kg: 0.20,
+                rgba: [0.2, 0.6, 0.4, 1.0],
+            },
+            SceneObjectSpec {
+                name: "wide_slab".into(),
+                pos: [0.46, -0.14, 0.020],
+                half_extents: [0.036, 0.036, 0.020],
+                mass_kg: 0.18,
+                rgba: [0.85, 0.3, 0.2, 1.0],
+            },
+        ];
+        let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 7).unwrap();
+        let t = backend.state().timestamp_ns;
+        let k_peg = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "narrow_peg",
+                1,
+                [0.46, 0.14, 0.025],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.015, 0.015, 0.025],
+                MaterialClass::Wood,
+                0.2,
+                0.3,
+                false,
+                t,
+            )
+            .unwrap();
+        let k_slab = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "wide_slab",
+                1,
+                [0.46, -0.14, 0.020],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.036, 0.036, 0.020],
+                MaterialClass::Wood,
+                0.2,
+                0.3,
+                false,
+                t,
+            )
+            .unwrap();
+
+        let mut cmd = make_cmd(CommandOp::Stack, k_slab);
+        cmd.secondary = k_peg;
+        let rec = kernel.execute_command(&mut backend, cmd, None);
+        assert_eq!(rec.ok, 0);
+        assert_eq!(rec.fault.kind, FaultKind::UnstableStack);
+    }
+
+    #[test]
+    fn system2_live_human_disturbance_updates_object_hash_without_vlm() {
+        let objs = vec![SceneObjectSpec {
+            name: "mug".into(),
+            pos: [0.45, -0.10, 0.025],
+            half_extents: [0.026, 0.026, 0.025],
+            mass_kg: 0.14,
+            rgba: [0.85, 0.35, 0.20, 1.0],
+        }];
+        let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 11).unwrap();
+        let t0 = backend.state().timestamp_ns;
+        let k_mug = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "mug",
+                1,
+                [0.45, -0.10, 0.025],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.026, 0.026, 0.025],
+                MaterialClass::Ceramic,
+                0.6,
+                0.25,
+                false,
+                t0,
+            )
+            .unwrap();
+
+        // Human slides the mug 14 cm across the table before perception tick — zero VLM calls!
+        backend.simulate_human_nudge("mug", [0.45, 0.04, 0.025]).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(2048);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        let slot = kernel.mem.objects.get(k_mug).unwrap();
+        assert!(
+            (slot.pos_world[1] - 0.04).abs() < 0.015,
+            "System 2 failed to re-lock human-moved mug: pos={:?}",
+            slot.pos_world
+        );
+        assert!(
+            kernel
+                .mem
+                .deltas
+                .since(0)
+                .iter()
+                .any(|e| e.kind == fulcrum_types::DeltaEventKind::MovedByDisturbance as u32)
+        );
+    }
+
+    #[test]
+    fn physical_1khz_stack_and_flip_and_blocker_attribution_in_mujoco() {
+        // 1. Stable stacking in 1 kHz real MuJoCo physics
+        let objs = vec![
+            SceneObjectSpec {
+                name: "base_block".into(),
+                pos: [0.46, 0.12, 0.025],
+                half_extents: [0.042, 0.042, 0.025],
+                mass_kg: 0.40,
+                rgba: [0.22, 0.62, 0.42, 1.0],
+            },
+            SceneObjectSpec {
+                name: "top_cube".into(),
+                pos: [0.46, -0.12, 0.024],
+                half_extents: [0.024, 0.024, 0.024],
+                mass_kg: 0.12,
+                rgba: [0.88, 0.28, 0.20, 1.0],
+            },
+        ];
+        let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 19).unwrap();
+        let t = backend.state().timestamp_ns;
+        let k_base = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "base_block",
+                1,
+                [0.46, 0.12, 0.025],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.042, 0.042, 0.025],
+                MaterialClass::Wood,
+                0.2,
+                0.3,
+                false,
+                t,
+            )
+            .unwrap();
+        let k_top = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "top_cube",
+                1,
+                [0.46, -0.12, 0.024],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.024, 0.024, 0.024],
+                MaterialClass::RigidPlastic,
+                0.2,
+                0.3,
+                false,
+                t,
+            )
+            .unwrap();
+
+        let mut stack_cmd = make_cmd(CommandOp::Stack, k_top);
+        stack_cmd.secondary = k_base;
+        let stack_rec = kernel.execute_command(&mut backend, stack_cmd, None);
+        assert_eq!(stack_rec.ok, 1, "stack failed: {}", stack_rec.fault);
+
+        // Verify top_cube physically rests on top of base_block in MuJoCo!
+        let bodies = backend.inspect_scene_bodies();
+        let top_b = bodies.iter().find(|b| b.name_str() == "obj_top_cube").unwrap();
+        let base_b = bodies.iter().find(|b| b.name_str() == "obj_base_block").unwrap();
+        let xy_err = (top_b.center[0] - base_b.center[0]).hypot(top_b.center[1] - base_b.center[1]);
+        assert!(xy_err < 0.045, "stacked xy_err={xy_err:.4}");
+        assert!(top_b.center[2] > base_b.center[2] + 0.030, "stacked z={:.4}", top_b.center[2]);
+
+        // 2. Real 180-degree physical flip in 1 kHz MuJoCo physics
+        let flip_objs = vec![SceneObjectSpec {
+            name: "flip_brick".into(),
+            pos: [0.46, 0.0, 0.024],
+            half_extents: [0.024, 0.024, 0.024],
+            mass_kg: 0.12,
+            rgba: [0.85, 0.30, 0.20, 1.0],
+        }];
+        let mut f_backend = MujocoBackend::new(&flip_objs, 0.001).unwrap();
+        let f_cfg = default_kernel_config(f_backend.spec().clone()).unwrap();
+        let mut f_kernel = ManipulationKernel::new(f_cfg, 23).unwrap();
+        let ft = f_backend.state().timestamp_ns;
+        let k_brick = f_kernel
+            .mem
+            .objects
+            .upsert_object(
+                "flip_brick",
+                1,
+                [0.46, 0.0, 0.024],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.024, 0.024, 0.024],
+                MaterialClass::RigidPlastic,
+                0.2,
+                0.3,
+                false,
+                ft,
+            )
+            .unwrap();
+        let mut flip_cmd = make_cmd(CommandOp::Flip, k_brick);
+        flip_cmd.target_axis = [1.0, 0.0, 0.0];
+        flip_cmd.angle_rad = std::f32::consts::PI;
+        let flip_rec = f_kernel.execute_command(&mut f_backend, flip_cmd, None);
+        assert_eq!(
+            flip_rec.ok,
+            1,
+            "flip failed: {} | deltas={:?}",
+            flip_rec.fault,
+            f_kernel.mem.deltas.since(0)
+        );
+        let brick_slot = f_kernel.mem.objects.get(k_brick).unwrap();
+        assert!(
+            brick_slot.top_normal_world[2] < -0.5,
+            "expected inverted top_normal after 180 deg flip, got {:?}",
+            brick_slot.top_normal_world
+        );
+        let flip_bodies = f_backend.inspect_scene_bodies();
+        let brick_b = flip_bodies.iter().find(|b| b.name_str() == "obj_flip_brick").unwrap();
+        let real_top_normal = fulcrum_memory::rotate_vec_by_quat(brick_b.quat, [0.0, 0.0, 1.0]);
+        assert!(
+            real_top_normal[2] < -0.5,
+            "MuJoCo body itself must be physically inverted (180 deg), got real_top_normal={real_top_normal:?}"
+        );
+    }
+
+    #[test]
+    fn cluttered_blocker_refuses_cleanly_then_auto_clears_when_authorized() {
+        // Place a tall blocker tightly beside target_cube so the arm/gripper approach capsule
+        // cannot clear the blocker without moving it aside first!
+        let objs = vec![
+            SceneObjectSpec {
+                name: "tall_blocker".into(),
+                pos: [0.46, -0.056, 0.085],
+                half_extents: [0.032, 0.032, 0.085],
+                mass_kg: 0.16,
+                rgba: [0.22, 0.55, 0.85, 1.0],
+            },
+            SceneObjectSpec {
+                name: "target_cube".into(),
+                pos: [0.46, 0.015, 0.024],
+                half_extents: [0.024, 0.024, 0.024],
+                mass_kg: 0.12,
+                rgba: [0.88, 0.25, 0.22, 1.0],
+            },
+        ];
+        let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 31).unwrap();
+        let t = backend.state().timestamp_ns;
+        let k_blocker = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "tall_blocker",
+                1,
+                [0.46, -0.056, 0.085],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.032, 0.032, 0.085],
+                MaterialClass::Wood,
+                0.2,
+                0.3,
+                false,
+                t,
+            )
+            .unwrap();
+        let k_target = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "target_cube",
+                1,
+                [0.46, 0.015, 0.024],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.024, 0.024, 0.024],
+                MaterialClass::RigidPlastic,
+                0.2,
+                0.3,
+                false,
+                t,
+            )
+            .unwrap();
+
+        // Step A: allow_auto_clear_blocker = 0 -> MUST refuse with exact BlockedBy(tall_blocker)!
+        let mut strict_cmd = make_cmd(CommandOp::Pick, k_target);
+        strict_cmd.allow_auto_clear_blocker = 0;
+        let rec_strict = kernel.execute_command(&mut backend, strict_cmd, None);
+        assert_eq!(rec_strict.ok, 0);
+        assert_eq!(
+            rec_strict.fault.kind,
+            FaultKind::BlockedBy,
+            "expected BlockedBy, got {}",
+            rec_strict.fault
+        );
+        assert_eq!(rec_strict.fault.blocker, k_blocker);
+
+        // Step B: allow_auto_clear_blocker = 1 -> automatically parks blocker aside and picks target!
+        let mut auto_cmd = make_cmd(CommandOp::Pick, k_target);
+        auto_cmd.cmd_id = 2;
+        auto_cmd.allow_auto_clear_blocker = 1;
+        let rec_auto = kernel.execute_command(&mut backend, auto_cmd, None);
+        assert_eq!(
+            rec_auto.ok,
+            1,
+            "auto-clear pick failed: {} | deltas={:?}",
+            rec_auto.fault,
+            kernel.mem.deltas.since(0)
+        );
+        assert_eq!(rec_auto.auto_cleared_blocker, 1);
+    }
+}

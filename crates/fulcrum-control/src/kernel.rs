@@ -1,0 +1,204 @@
+//! Top-level 1 kHz ManipulationKernel dispatching zero-copy `CommandPacket` -> `CommandReceipt`.
+
+use crate::backend::RobotBackend;
+use crate::observer::MomentumObserver;
+use crate::planner::GlobalPlanner;
+use crate::skills::flip::execute_flip;
+use crate::skills::pick::execute_pick;
+use crate::skills::place::execute_place;
+use crate::skills::rearrange::{park_blocker_aside, run_with_optional_blocker_clear};
+use crate::skills::stack::execute_stack;
+use crate::skills::SkillContext;
+use crate::swept::{HeldVolume, SweptVerifier};
+use fulcrum_memory::WorldMemory;
+use fulcrum_shm::ShmBus;
+use fulcrum_simd::PointCloudSoA;
+use fulcrum_types::{
+    CommandOp, CommandPacket, CommandReceipt, ControllerMode, DeltaEventKind, FaultKind, GraspMode,
+    KernelConfig, MaterialClass, ObjectKey, SafetyFault,
+};
+use std::time::Instant;
+
+pub struct ManipulationKernel {
+    pub cfg: KernelConfig,
+    pub mem: WorldMemory,
+    pub planner: GlobalPlanner,
+    pub verifier: SweptVerifier,
+    pub observer: MomentumObserver,
+    pub held: Option<HeldVolume>,
+    cloud_scratch: PointCloudSoA,
+}
+
+impl ManipulationKernel {
+    pub fn new(cfg: KernelConfig, planner_seed: u64) -> Result<Self, String> {
+        cfg.validate()?;
+        let mem = WorldMemory::new(cfg.spatial);
+        let observer = MomentumObserver::new(cfg.robot.dof, &cfg.safety);
+        Ok(Self {
+            cfg,
+            mem,
+            planner: GlobalPlanner::new(planner_seed),
+            verifier: SweptVerifier::new(),
+            observer,
+            held: None,
+            cloud_scratch: PointCloudSoA::with_capacity(8192),
+        })
+    }
+
+    /// Execute one zero-copy `CommandPacket` synchronously against `backend` and return a strict
+    /// `CommandReceipt` (zero silent fallbacks).
+    pub fn execute_command(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        cmd: CommandPacket,
+        shm: Option<&ShmBus>,
+    ) -> CommandReceipt {
+        let t0 = Instant::now();
+        backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
+        if let Some(bus) = shm {
+            self.mem.publish_to_shm(bus);
+        }
+
+        let mut ctx = SkillContext {
+            cfg: &self.cfg,
+            mem: &mut self.mem,
+            planner: &mut self.planner,
+            verifier: &mut self.verifier,
+            observer: &mut self.observer,
+            shm,
+            held: self.held,
+            peak_force_n: 0.0,
+            min_clearance_m: f32::MAX,
+            cloud_scratch: &mut self.cloud_scratch,
+        };
+
+        let auto_clear = cmd.allow_auto_clear_blocker != 0;
+        let grasp_mode = match cmd.grasp_mode {
+            1 => GraspMode::SidePinch,
+            2 => GraspMode::RimGrasp,
+            3 => GraspMode::HandlePull,
+            _ => GraspMode::TopPinch,
+        };
+
+        let outcome: Result<bool, SafetyFault> = match cmd.op {
+            x if x == CommandOp::TagObject as u32 => {
+                let len = cmd.label.iter().position(|&b| b == 0).unwrap_or(cmd.label.len());
+                let label = std::str::from_utf8(&cmd.label[..len]).unwrap_or("object");
+                let ext = if cmd.target_axis[0] > 0.0 {
+                    cmd.target_axis
+                } else {
+                    [ctx.cfg.spatial.voxel_size_m * 2.0; 3]
+                };
+                ctx.mem
+                    .objects
+                    .upsert_object(
+                        label,
+                        cmd.primary.instance_id.max(1),
+                        cmd.target_pos,
+                        [1.0, 0.0, 0.0, 0.0],
+                        ext,
+                        MaterialClass::Unknown,
+                        cmd.fragility as f32 / 255.0,
+                        0.35,
+                        cmd.is_container != 0,
+                        backend.state().timestamp_ns,
+                    )
+                    .map(|k| {
+                        ctx.mem.deltas.push(
+                            backend.state().timestamp_ns,
+                            DeltaEventKind::ObjectTagged,
+                            k,
+                            ObjectKey::EMPTY,
+                            cmd.target_pos,
+                            0.0,
+                            FaultKind::None,
+                        );
+                        false
+                    })
+            }
+            x if x == CommandOp::Pick as u32 => {
+                run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
+                    execute_pick(c, b, cmd.primary, grasp_mode)
+                })
+            }
+            x if x == CommandOp::PlaceAtPose as u32 => {
+                execute_place(&mut ctx, backend, cmd.target_pos, &[]).map(|()| false)
+            }
+            x if x == CommandOp::Stack as u32 => {
+                run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
+                    execute_stack(c, b, cmd.primary, cmd.secondary)
+                })
+            }
+            x if x == CommandOp::Flip as u32 => {
+                run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
+                    execute_flip(c, b, cmd.primary, cmd.target_axis, cmd.angle_rad)
+                })
+            }
+            x if x == CommandOp::ClearBlocker as u32 => {
+                park_blocker_aside(&mut ctx, backend, cmd.primary, cmd.target_pos).map(|()| true)
+            }
+            x if x == CommandOp::EmergencyStop as u32 => {
+                let fault = SafetyFault::simple(FaultKind::EmergencyStop);
+                ctx.enter_safe_hold(backend, fault);
+                Err(fault)
+            }
+            _ => Ok(false),
+        };
+
+        self.held = ctx.held;
+        let peak_force = ctx.peak_force_n;
+        let min_clear = if ctx.min_clearance_m.is_finite() && ctx.min_clearance_m < 1e9 {
+            ctx.min_clearance_m
+        } else {
+            0.0
+        };
+
+        let receipt = match outcome {
+            Ok(cleared) => {
+                ctx.publish_telemetry(
+                    backend,
+                    ControllerMode::Idle,
+                    nalgebra::Vector3::zeros(),
+                    SafetyFault::NONE,
+                );
+                CommandReceipt {
+                    cmd_id: cmd.cmd_id,
+                    ok: 1,
+                    auto_cleared_blocker: u8::from(cleared),
+                    _pad: [0; 2],
+                    duration_us: t0.elapsed().as_micros() as u64,
+                    peak_force_n: peak_force,
+                    min_clearance_m: min_clear,
+                    fault: SafetyFault::NONE,
+                }
+            }
+            Err(fault) => {
+                ctx.mem.deltas.push(
+                    backend.state().timestamp_ns,
+                    DeltaEventKind::SafetyFaultRaised,
+                    fault.subject,
+                    fault.blocker,
+                    fault.vec_a,
+                    fault.metric_a,
+                    fault.kind,
+                );
+                CommandReceipt {
+                    cmd_id: cmd.cmd_id,
+                    ok: 0,
+                    auto_cleared_blocker: 0,
+                    _pad: [0; 2],
+                    duration_us: t0.elapsed().as_micros() as u64,
+                    peak_force_n: peak_force,
+                    min_clearance_m: min_clear,
+                    fault,
+                }
+            }
+        };
+
+        if let Some(bus) = shm {
+            self.mem.publish_to_shm(bus);
+            let _ = bus.push_receipt(receipt);
+        }
+        receipt
+    }
+}

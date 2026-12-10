@@ -1,0 +1,12 @@
+[package]
+name = "fulcrum-control"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fulcrum-memory = { workspace = true }
+fulcrum-shm = { workspace = true }
+fulcrum-simd = { workspace = true }
+fulcrum-types = { workspace = true }
+nalgebra = { workspace = true }
+rand = { workspace = true }

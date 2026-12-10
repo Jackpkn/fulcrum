@@ -1,0 +1,191 @@
+//! Verified Pick Skill: swept-volume collision check, `SkillCache` force priors,
+//! live System 2 disturbance tracking during approach, and MIHC slip verification.
+
+use crate::backend::RobotBackend;
+use crate::skills::SkillContext;
+use crate::swept::HeldVolume;
+use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, SafetyFault};
+use nalgebra::Vector3;
+
+pub fn execute_pick(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+) -> Result<(), SafetyFault> {
+    if ctx.held.is_some() {
+        return Err(SafetyFault::simple(FaultKind::GripperOccupied));
+    }
+
+    let now_ns = backend.state().timestamp_ns;
+    let slot = *ctx.mem.objects.require_tracked(
+        target_key,
+        now_ns,
+        ctx.cfg.spatial.tracking_max_age_ns,
+    )?;
+
+    let grasp_width = (2.0 * slot.half_extents[0].min(slot.half_extents[1])) as f64;
+    if grasp_width > ctx.cfg.robot.gripper_max_width_m {
+        return Err(SafetyFault::unreachable(10, slot.pos_world));
+    }
+
+    // Consult object-centric SkillCache[class_hash] for local offset & learned grip force.
+    let default_force = (ctx.cfg.safety.default_force_limit_n as f32) * (1.0 - 0.5 * slot.fragility);
+    let skill = *ctx.mem.skills.get_or_init(
+        target_key.class_hash,
+        default_force,
+        ctx.cfg.spatial.safety_clearance_m,
+    );
+    let max_insert = 0.65 * ctx.cfg.robot.gripper_finger_length_m;
+    let table_floor_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    let top_z = slot.pos_world[2] as f64 + slot.half_extents[2] as f64;
+    let min_safe_ee_z = (table_floor_z
+        + ctx.cfg.robot.gripper_tip_overhang_m
+        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64)
+        .min((top_z - 0.35 * slot.half_extents[2] as f64).max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005));
+    let approach_clear = (skill.approach_clearance_m as f64)
+        .max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
+    let grasp_z = (slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
+        .max(top_z - max_insert)
+        .max(min_safe_ee_z);
+    let grasp_pos = Vector3::new(
+        (slot.pos_world[0] + skill.local_grasp_offset[0]) as f64,
+        (slot.pos_world[1] + skill.local_grasp_offset[1]) as f64,
+        grasp_z,
+    );
+    let pre_pos = Vector3::new(grasp_pos.x, grasp_pos.y, top_z + approach_clear);
+    let rot = SkillContext::top_down_rot();
+    let excluded = [target_key];
+
+    // 1. Verified pre-grasp approach (returns BlockedBy(blocker) if clutter blocks corridor!).
+    let (pre_path, _) = ctx.plan_verified_to_pose(backend, pre_pos, rot, target_key, &excluded)?;
+    let open_w = ctx.cfg.robot.gripper_max_width_m;
+    ctx.execute_verified_path(
+        backend,
+        &pre_path,
+        open_w,
+        &excluded,
+        Some((
+            target_key,
+            Vector3::new(0.0, 0.0, slot.half_extents[2] as f64 + approach_clear),
+        )),
+        false,
+        ctx.cfg.safety.default_force_limit_n,
+        900,
+    )?;
+
+    // 2. Re-read live pose from System 2 (handles mid-approach human nudge with ZERO VLM call!).
+    let live_slot = *ctx.mem.objects.require_tracked(
+        target_key,
+        backend.state().timestamp_ns,
+        ctx.cfg.spatial.tracking_max_age_ns,
+    )?;
+    let live_top_z = live_slot.pos_world[2] as f64 + live_slot.half_extents[2] as f64;
+    let live_grasp_z = (live_slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
+        .max(live_top_z - max_insert)
+        .max(min_safe_ee_z);
+    let live_grasp = Vector3::new(
+        (live_slot.pos_world[0] + skill.local_grasp_offset[0]) as f64,
+        (live_slot.pos_world[1] + skill.local_grasp_offset[1]) as f64,
+        live_grasp_z,
+    );
+    let grasp_z_above_center = (live_grasp_z - live_slot.pos_world[2] as f64).max(0.0);
+    let (desc_path, _) =
+        ctx.plan_verified_to_pose(backend, live_grasp, rot, target_key, &excluded)?;
+    ctx.execute_verified_path(
+        backend,
+        &desc_path,
+        open_w,
+        &excluded,
+        Some((target_key, Vector3::new(0.0, 0.0, grasp_z_above_center))),
+        false,
+        ctx.cfg.safety.default_force_limit_n,
+        600,
+    )?;
+
+    // 3. Close gripper compliantly and verify non-empty jaw engagement.
+    let close_w = (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m);
+    let q_hold = backend.state().q;
+    for _ in 0..160 {
+        let st = backend.state();
+        let (_, h) = backend.dynamics(&st.q, &st.qdot);
+        let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
+            &ctx.cfg.robot,
+            &h,
+            &q_hold,
+            &st.q,
+            &st.qdot,
+        );
+        backend.step_torque(&tau, close_w);
+    }
+
+    let post_jaw = backend.state().jaw_width_m;
+    if post_jaw < ctx.cfg.safety.slip_jaw_collapse_m {
+        ctx.mem.skills.record_slip(
+            target_key.class_hash,
+            ctx.cfg.safety.default_force_limit_n as f32,
+            ctx.cfg.spatial.safety_clearance_m,
+        );
+        let fault = SafetyFault::slip_detected(post_jaw as f32, 0.0);
+        ctx.enter_safe_hold(backend, fault);
+        return Err(fault);
+    }
+
+    // 4. Register held volume (true vertical capsule: lateral half-width radius + full half_z) & lift clear.
+    let fk_grasp = backend.forward_kinematics(&backend.state().q);
+    let actual_z_above_center = (fk_grasp.ee_pos.z - live_slot.pos_world[2] as f64).max(0.0);
+    let obj_rad = live_slot.half_extents[0].max(live_slot.half_extents[1]);
+    ctx.held = Some(HeldVolume {
+        key: target_key,
+        radius_m: obj_rad,
+        half_z_m: live_slot.half_extents[2],
+        grip_cmd_width_m: close_w,
+        offset_ee_local: [0.0, 0.0, actual_z_above_center as f32],
+    });
+    ctx.mem
+        .objects
+        .set_held(target_key, true, backend.state().timestamp_ns);
+
+    let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, live_top_z + approach_clear);
+    let (lift_path, _) = ctx.plan_verified_to_pose(backend, lift_pos, rot, target_key, &excluded)?;
+    if let Err(fault) = ctx.execute_verified_path(
+        backend,
+        &lift_path,
+        close_w,
+        &excluded,
+        None,
+        false,
+        ctx.cfg.safety.default_force_limit_n,
+        600,
+    ) {
+        if fault.kind == FaultKind::SlipDetected {
+            ctx.held = None;
+            ctx.mem
+                .objects
+                .set_held(target_key, false, backend.state().timestamp_ns);
+            ctx.mem.skills.record_slip(
+                target_key.class_hash,
+                ctx.cfg.safety.default_force_limit_n as f32,
+                ctx.cfg.spatial.safety_clearance_m,
+            );
+        }
+        return Err(fault);
+    }
+
+    ctx.mem.skills.record_success(
+        target_key.class_hash,
+        requested_mode,
+        skill.learned_grip_force_n,
+        ctx.cfg.spatial.safety_clearance_m,
+    );
+    ctx.mem.deltas.push(
+        backend.state().timestamp_ns,
+        DeltaEventKind::GraspSucceeded,
+        target_key,
+        ObjectKey::EMPTY,
+        live_slot.pos_world,
+        post_jaw as f32,
+        FaultKind::None,
+    );
+    Ok(())
+}

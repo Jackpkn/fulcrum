@@ -1,0 +1,17 @@
+[package]
+name = "fulcrum-mujoco"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap = { workspace = true }
+fulcrum-control = { workspace = true }
+fulcrum-memory = { workspace = true }
+fulcrum-shm = { workspace = true }
+fulcrum-simd = { workspace = true }
+fulcrum-types = { workspace = true }
+nalgebra = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
