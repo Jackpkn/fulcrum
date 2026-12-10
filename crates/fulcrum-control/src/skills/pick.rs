@@ -155,7 +155,30 @@ pub fn execute_pick(
         .set_held(target_key, true, backend.state().timestamp_ns);
 
     let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, live_top_z + approach_clear);
-    let (lift_path, _) = ctx.plan_verified_to_pose(backend, lift_pos, rot, target_key, &excluded)?;
+    let (lift_path, _) = match ctx.plan_verified_to_pose(backend, lift_pos, rot, target_key, &excluded) {
+        Ok(p) => p,
+        Err(fault) => {
+            // Release jaws cleanly before returning fault so gripper is never stranded occupied.
+            let q_rel = backend.state().q;
+            for _ in 0..100 {
+                let st = backend.state();
+                let (_, h) = backend.dynamics(&st.q, &st.qdot);
+                let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
+                    &ctx.cfg.robot,
+                    &h,
+                    &q_rel,
+                    &st.q,
+                    &st.qdot,
+                );
+                backend.step_torque(&tau, open_w);
+            }
+            ctx.held = None;
+            ctx.mem
+                .objects
+                .set_held(target_key, false, backend.state().timestamp_ns);
+            return Err(fault);
+        }
+    };
     if let Err(fault) = ctx.execute_verified_path(
         backend,
         &lift_path,
