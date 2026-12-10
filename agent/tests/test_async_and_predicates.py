@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from agent.async_orchestrator import EventDrivenAsyncOrchestrator, PlanOp, reconcile_delayed_plan
+from agent.platforms.arm_collision import compute_visual_sig_py
 from agent.platforms.base import PlatformAdapter, RgbdFrame, RobotProfile
 from agent.platforms.rgbd_geometry import build_ee_rot, so3_rot_error
 from agent.scene_predicates import (
@@ -230,3 +231,15 @@ def test_event_driven_async_orchestrator_flushes_queue_on_fault_and_recovers() -
     assert adapter.executed_skills[0] == "carry:a"
     assert adapter.executed_skills[1] == "push:blocker"
     assert adapter.executed_skills[2:] == ["carry:a", "carry:b"]
+
+
+def test_rgb_visual_sig_separates_identical_size_different_color() -> None:
+    he = [0.032, 0.032, 0.046]
+    red_a = compute_visual_sig_py([0.4, -0.2, 0.05], he, [0.88, 0.16, 0.14])
+    red_shifted_light = compute_visual_sig_py([0.4, 0.25, 0.05], he, [0.84, 0.18, 0.16])
+    blue_same_size = compute_visual_sig_py([0.4, -0.2, 0.05], he, [0.14, 0.25, 0.86])
+
+    d_same = float(np.linalg.norm(red_a - red_shifted_light))
+    d_diff = float(np.linalg.norm(red_a - blue_same_size))
+    assert d_same < 0.015, f"same red object under lighting drift drifted too far: {d_same}"
+    assert d_diff > 0.10, f"identical-size red vs blue must separate clearly: {d_diff}"

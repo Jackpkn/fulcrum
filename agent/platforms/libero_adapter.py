@@ -139,6 +139,7 @@ class LiberoAdapter(PlatformAdapter):
         self._gripper_cmd = -1.0  # -1 = open, +1 = closed in robosuite OSC_POSE
         self._table_z = float("nan")
         self._total_steps = 0
+        self._env_done = False
         self._home_ee = np.zeros(3, dtype=np.float64)
         self._home_yaw = 0.0
         self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
@@ -261,6 +262,7 @@ class LiberoAdapter(PlatformAdapter):
             self._last_obs, _, _, _ = self._env.step(zero)
         self._gripper_cmd = -1.0
         self._total_steps = 0
+        self._env_done = False
         self._tags.clear()
         self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
         self._held_label = None
@@ -334,10 +336,15 @@ class LiberoAdapter(PlatformAdapter):
             Image.fromarray(stamped).save(tmp, format="JPEG", quality=85)
             os.replace(tmp, self._live_preview_path)
 
-    def _step_env(self, action: np.ndarray) -> None:
-        self._last_obs, _, _, _ = self._env.step(action)
+    def _step_env(self, action: np.ndarray) -> bool:
+        if self._env_done or bool(getattr(self._env.env, "done", False)):
+            self._env_done = True
+            return False
+        self._last_obs, _, done, _ = self._env.step(action)
         self._total_steps += 1
+        self._env_done = bool(done) or bool(getattr(self._env.env, "done", False))
         self._record_current_frame()
+        return not self._env_done
 
     def save_video(self) -> dict[str, Any]:
         if self._recorder is None:
@@ -550,6 +557,8 @@ class LiberoAdapter(PlatformAdapter):
         prev_pos = self._ee_pos()
         stall_cnt = 0
         for _ in range(max_steps):
+            if self._env_done:
+                return False, False
             cur = self._ee_pos()
             err = target_xyz - cur
             pos_err = float(np.linalg.norm(err))
@@ -576,7 +585,8 @@ class LiberoAdapter(PlatformAdapter):
             prev_pos = cur
             delta = np.clip(err * 11.0, -0.95, 0.95)
             action = np.array([delta[0], delta[1], delta[2], drot[0], drot[1], drot[2], self._gripper_cmd], dtype=np.float64)
-            self._step_env(action)
+            if not self._step_env(action):
+                return False, False
         final_err = float(np.linalg.norm(target_xyz - self._ee_pos()))
         return final_err <= tol_m * 1.5, False
 
@@ -584,7 +594,8 @@ class LiberoAdapter(PlatformAdapter):
         self._gripper_cmd = 1.0 if closed else -1.0
         action = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, self._gripper_cmd], dtype=np.float64)
         for _ in range(settle_steps):
-            self._step_env(action)
+            if not self._step_env(action):
+                break
 
     @staticmethod
     def _unit_vec(raw: Any, dim: int) -> np.ndarray | None:
@@ -710,6 +721,8 @@ class LiberoAdapter(PlatformAdapter):
         return None, best_d, best_link
 
     def execute_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if self._env_done and name != "tag_object":
+            return {"ok": False, "fault": {"kind": "HorizonExceeded"}, "steps": self._total_steps}
         self._active_skill = name
         if name == "tag_object":
             cid = int(args["cluster_id"])

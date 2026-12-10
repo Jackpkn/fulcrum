@@ -282,8 +282,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let start = std::time::Instant::now();
+    let mut idle_ticks: u32 = 0;
     loop {
         if let Some(cmd) = bus.pop_command() {
+            idle_ticks = 0;
             let receipt = kernel.execute_command(&mut backend, cmd, Some(&bus));
             let tr = &kernel.last_trace;
             println!(
@@ -315,9 +317,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         } else {
-            backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
-            kernel.mem.publish_to_shm(&bus);
-            thread::sleep(Duration::from_millis(5));
+            if idle_ticks % 12 == 0 {
+                backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+                kernel.mem.publish_to_shm(&bus);
+            }
+            idle_ticks = idle_ticks.wrapping_add(1);
+            thread::sleep(Duration::from_millis(2));
         }
         if args.max_seconds > 0 && start.elapsed().as_secs() >= args.max_seconds {
             break;

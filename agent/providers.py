@@ -7,12 +7,60 @@ Swap OpenAI-compatible (GPT, vLLM, Ollama, OpenRouter), Anthropic Claude, or Goo
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import http.client
 import json
 import os
 from pathlib import Path
 import subprocess
+import time
 from typing import Any
-import urllib.request
+import urllib.parse
+
+
+def _post_json(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    timeout: float = 120.0,
+) -> dict[str, Any]:
+    """POST JSON cleanly over direct TLS or HTTP CONNECT proxy using relative request paths."""
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    if not host:
+        raise ValueError(f"Invalid URL without host: {url!r}")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    body_bytes = json.dumps(payload).encode("utf-8")
+
+    proxy = (
+        os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+        if parsed.scheme == "https"
+        else os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+    )
+    if parsed.scheme == "https" and proxy:
+        pp = urllib.parse.urlsplit(proxy)
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+            pp.hostname or "127.0.0.1", pp.port or 80, timeout=timeout
+        )
+        conn.set_tunnel(host, port)
+    elif parsed.scheme == "https":
+        conn = http.client.HTTPSConnection(host, port, timeout=timeout)
+    elif proxy:
+        pp = urllib.parse.urlsplit(proxy)
+        conn = http.client.HTTPConnection(pp.hostname or "127.0.0.1", pp.port or 80, timeout=timeout)
+        path = url
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+
+    try:
+        conn.request("POST", path, body=body_bytes, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        if resp.status >= 400:
+            raise RuntimeError(f"HTTP {resp.status}: {raw[:500]}")
+        return json.loads(raw)
+    finally:
+        conn.close()
 
 
 def load_env_file(path: str | Path) -> None:
@@ -32,6 +80,8 @@ def load_env_file(path: str | Path) -> None:
 
 
 class VLMProvider(ABC):
+    last_usage: dict[str, int]
+
     @property
     @abstractmethod
     def name(self) -> str: ...
@@ -53,6 +103,7 @@ class OpenAICompatProvider(VLMProvider):
         self.model = model or os.environ.get("OPENAI_MODEL", "gpt-5.4")
         self.base_url = (base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
+        self.last_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
 
     @property
     def name(self) -> str:
@@ -88,14 +139,11 @@ class OpenAICompatProvider(VLMProvider):
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        req = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        body = _post_json(f"{self.base_url}/chat/completions", payload, headers, timeout=60.0)
+        u = body.get("usage") or {}
+        in_t = int(u.get("prompt_tokens", 0))
+        out_t = int(u.get("completion_tokens", 0))
+        self.last_usage = {"input_tokens": in_t, "output_tokens": out_t, "total_tokens": int(u.get("total_tokens", in_t + out_t))}
         return json.loads(body["choices"][0]["message"]["content"])
 
 
@@ -105,6 +153,7 @@ class AnthropicProvider(VLMProvider):
     def __init__(self, *, model: str | None = None, api_key: str | None = None) -> None:
         self.model = model or os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
         self.api_key = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+        self.last_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
 
     @property
     def name(self) -> str:
@@ -128,18 +177,20 @@ class AnthropicProvider(VLMProvider):
             "system": system_prompt,
             "messages": [{"role": "user", "content": parts}],
         }
-        req = urllib.request.Request(
+        body = _post_json(
             "https://api.anthropic.com/v1/messages",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
+            payload,
+            {
                 "Content-Type": "application/json",
                 "x-api-key": self.api_key,
                 "anthropic-version": "2023-06-01",
             },
-            method="POST",
+            timeout=60.0,
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        u = body.get("usage") or {}
+        in_t = int(u.get("input_tokens", 0))
+        out_t = int(u.get("output_tokens", 0))
+        self.last_usage = {"input_tokens": in_t, "output_tokens": out_t, "total_tokens": in_t + out_t}
         text = "".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text")
         return json.loads(text)
 
@@ -153,6 +204,7 @@ class GeminiStudioProvider(VLMProvider):
         self.use_vertex = os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("1", "true", "yes")
         self.project = os.environ.get("GOOGLE_CLOUD_PROJECT", "")
         self.location = os.environ.get("GOOGLE_CLOUD_LOCATION", "global") or "global"
+        self.last_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
 
     @property
     def name(self) -> str:
@@ -212,24 +264,35 @@ class GeminiStudioProvider(VLMProvider):
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 4096,
+                "thinkingConfig": {"thinkingBudget": 512},
+                "responseMimeType": "application/json",
+            },
         }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
         last_exc: Exception | None = None
-        for _ in range(2):
+        for attempt in range(4):
             try:
-                with urllib.request.urlopen(req, timeout=120) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
+                body = _post_json(url, payload, headers, timeout=45.0)
+                u = body.get("usageMetadata") or {}
+                in_t = int(u.get("promptTokenCount", 0))
+                out_t = int(u.get("candidatesTokenCount", 0)) + int(u.get("thoughtsTokenCount", 0))
+                self.last_usage = {
+                    "input_tokens": in_t,
+                    "output_tokens": out_t,
+                    "total_tokens": int(u.get("totalTokenCount", in_t + out_t)),
+                }
                 out_parts = body["candidates"][0]["content"]["parts"]
                 text = next(p["text"] for p in reversed(out_parts) if not p.get("thought") and p.get("text"))
                 return json.loads(text)
             except Exception as exc:
                 last_exc = exc
+                msg = str(exc)
+                if "HTTP 400" in msg or "HTTP 401" in msg or "HTTP 403" in msg:
+                    raise
+                if attempt < 3:
+                    time.sleep(4.0 * (2**attempt) if "HTTP 429" in msg else 2.0)
         raise last_exc if last_exc is not None else RuntimeError("Gemini request failed")
 
 

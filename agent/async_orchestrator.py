@@ -127,6 +127,8 @@ class EventDrivenAsyncOrchestrator:
         mode: str = "async",
         max_planner_calls: int = 12,
         max_ops: int = 20,
+        max_wall_s: float = 120.0,
+        snapshot_enricher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> None:
         if mode not in ("async", "sync"):
             raise ValueError(f"mode must be 'async' or 'sync', got {mode!r}")
@@ -136,11 +138,14 @@ class EventDrivenAsyncOrchestrator:
         self._mode = mode
         self._max_planner_calls = max_planner_calls
         self._max_ops = max_ops
+        self._max_wall_s = float(max_wall_s)
+        self._snapshot_enricher = snapshot_enricher
 
         self._lock = threading.Lock()
         self._wake_planner = threading.Event()
         self._stop = threading.Event()
         self._pending: list[PlanOp] = []
+        self._pending_tags: list[dict[str, Any]] = []
         self._completed: list[PlanOp] = []
         self._reports: list[str] = []
         self._active_op: PlanOp | None = None
@@ -158,6 +163,19 @@ class EventDrivenAsyncOrchestrator:
             if res.get("ok"):
                 self._reports.append(f"tagged {item.get('label')} <- cluster [{item.get('cluster_id')}]")
 
+    def _capture_world_main_thread(self) -> dict[str, Any]:
+        w = enrich_world_state(self._adapter.observe_world())
+        if self._snapshot_enricher is not None:
+            w = self._snapshot_enricher(w)
+        return w
+
+    def _flush_pending_tags_main_thread(self) -> None:
+        with self._lock:
+            tags = list(self._pending_tags)
+            self._pending_tags.clear()
+        if tags:
+            self._apply_tags(tags)
+
     def _invoke_planner(self, snapshot_world: dict[str, Any], completed_count_at_snap: int) -> None:
         with self._lock:
             active_dict = self._active_op.to_dict() if self._active_op else None
@@ -174,7 +192,7 @@ class EventDrivenAsyncOrchestrator:
         with self._lock:
             self._planner_calls += 1
             if reply.get("tags"):
-                self._apply_tags(list(reply["tags"]))
+                self._pending_tags.extend(list(reply["tags"]))
             incoming = [PlanOp.from_dict(x) for x in (reply.get("plan") or []) if x.get("skill") or x.get("do")]
             completed_since = self._completed[completed_count_at_snap:]
             ew = enrich_world_state(self._latest_world or snapshot_world)
@@ -195,6 +213,7 @@ class EventDrivenAsyncOrchestrator:
                 self._planner_done = True
 
     def _planner_loop(self) -> None:
+        consecutive_errs = 0
         while not self._stop.is_set():
             self._wake_planner.wait(timeout=0.05)
             self._wake_planner.clear()
@@ -209,16 +228,23 @@ class EventDrivenAsyncOrchestrator:
                 continue
             try:
                 self._invoke_planner(snap, comp_len)
+                consecutive_errs = 0
             except Exception as exc:
+                consecutive_errs += 1
                 with self._lock:
+                    self._planner_calls += 1
                     self._reports.append(f"planner_error: {exc}")
+                    if consecutive_errs >= 2:
+                        self._planner_done = True
+                        break
 
     def run(self) -> dict[str, Any]:
         """Execute the full episode and return structured metrics + official success."""
         t0 = time.monotonic()
-        self._latest_world = enrich_world_state(self._adapter.observe_world())
+        self._latest_world = self._capture_world_main_thread()
         # Turn 0 initialization (always synchronous so initial tags & multi-step queue exist).
         self._invoke_planner(self._latest_world, 0)
+        self._flush_pending_tags_main_thread()
 
         planner_thread: threading.Thread | None = None
         if self._mode == "async":
@@ -227,9 +253,10 @@ class EventDrivenAsyncOrchestrator:
 
         ops_executed = 0
         try:
-            while ops_executed < self._max_ops:
+            while ops_executed < self._max_ops and (time.monotonic() - t0) < self._max_wall_s:
                 if self._adapter.check_success():
                     break
+                self._flush_pending_tags_main_thread()
                 with self._lock:
                     if not self._pending:
                         if self._planner_done or self._planner_calls >= self._max_planner_calls:
@@ -249,18 +276,23 @@ class EventDrivenAsyncOrchestrator:
 
                 if need_sync_plan:
                     self._invoke_planner(snap, comp_len)
+                    self._flush_pending_tags_main_thread()
                     continue
                 if self._active_op is None:
                     time.sleep(0.02)
                     continue
 
                 op = self._active_op
-                # In async mode, kick off background plan revision while this skill runs!
+                # In async mode, kick off background plan revision ONLY when pending queue is running low
+                # or a fault occurred — avoids redundant back-to-back VLM calls while queue is healthy.
                 if self._mode == "async":
-                    self._wake_planner.set()
+                    with self._lock:
+                        need_bg_refresh = len(self._pending) == 0 and not self._planner_done
+                    if need_bg_refresh:
+                        self._wake_planner.set()
 
                 res = self._adapter.execute_skill(op.skill, op.args)
-                world_after = enrich_world_state(self._adapter.observe_world())
+                world_after = self._capture_world_main_thread()
                 ops_executed += 1
 
                 with self._lock:
@@ -270,11 +302,18 @@ class EventDrivenAsyncOrchestrator:
                     if ok:
                         self._completed.append(op)
                         self._reports.append(f"OK {op.key} -> {json.dumps({k: v for k, v in res.items() if k in ('steps', 'success', 'grasp_mode')})}")
+                        if self._mode == "sync":
+                            # Blocking sync baseline: re-plan from fresh observation after every op.
+                            self._pending.clear()
                     else:
                         # Event-driven safety interrupt: flush stale pending ops & wake VLM immediately!
                         self._pending.clear()
                         self._fault_interrupts += 1
-                        self._reports.append(f"FAULT {op.key} -> {res.get('fault') or res.get('error')}")
+                        fault_obj = res.get("fault") or res.get("error")
+                        self._reports.append(f"FAULT {op.key} -> {fault_obj}")
+                        if isinstance(fault_obj, dict) and fault_obj.get("kind") == "HorizonExceeded":
+                            self._planner_done = True
+                            break
                         self._wake_planner.set()
 
                 if world_after.get("success") or self._adapter.check_success():
@@ -283,7 +322,7 @@ class EventDrivenAsyncOrchestrator:
             self._stop.set()
             self._wake_planner.set()
             if planner_thread is not None:
-                planner_thread.join(timeout=5.0)
+                planner_thread.join(timeout=0.2 if self._adapter.check_success() else 5.0)
 
         return {
             "ok": True,
