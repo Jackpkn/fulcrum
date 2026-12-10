@@ -33,20 +33,20 @@ def _wait_for_files(shm_path: Path, xml_path: Path, timeout_s: float = 15.0) -> 
 
 
 def _resolve_joint_addrs(model: mujoco.MjModel) -> tuple[list[int], list[int], dict[str, int]]:
-    arm_qpos = [
-        int(model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"j{i}")])
-        for i in range(1, 8)
-    ]
-    finger_qpos = [
-        int(model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)])
-        for name in ("finger_left", "finger_right")
-    ]
+    """Auto-discover arm hinge joints (any DOF), finger slide joints, and free objects from mjModel."""
+    arm_qpos: list[int] = []
+    finger_qpos: list[int] = []
     free_qpos: dict[str, int] = {}
     for j in range(model.njnt):
-        jname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, j)
-        if jname and jname.startswith("free_"):
-            label = jname[len("free_") :]
-            free_qpos[label] = int(model.jnt_qposadr[j])
+        jtype = int(model.jnt_type[j])
+        jname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
+        adr = int(model.jnt_qposadr[j])
+        if jtype == int(mujoco.mjtJoint.mjJNT_HINGE):
+            arm_qpos.append(adr)
+        elif jtype == int(mujoco.mjtJoint.mjJNT_SLIDE):
+            finger_qpos.append(adr)
+        elif jtype == int(mujoco.mjtJoint.mjJNT_FREE) and jname.startswith("free_"):
+            free_qpos[jname[len("free_") :]] = adr
     return arm_qpos, finger_qpos, free_qpos
 
 
@@ -89,8 +89,8 @@ def main() -> int:
                 world = client.observe_world()
                 telem = world["telemetry"]
                 q = telem.get("q", [])
-                if len(q) >= 7:
-                    for i, adr in enumerate(arm_qpos):
+                for i, adr in enumerate(arm_qpos):
+                    if i < len(q):
                         data.qpos[adr] = q[i]
                 half_w = max(0.0, min(0.04, 0.5 * float(telem.get("jaw_width_m", 0.0))))
                 for adr in finger_qpos:

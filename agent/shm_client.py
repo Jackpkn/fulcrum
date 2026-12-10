@@ -16,6 +16,8 @@ MAX_DOF = 8
 MAX_OBJECT_SLOTS = 128
 MAX_SKILL_ENTRIES = 64
 DELTA_RING_CAPACITY = 256
+MAX_TRACE_STAGES = 12
+TRACE_RING_CAPACITY = 32
 
 FNV_OFFSET_BASIS = 0xCBF29CE484222325
 FNV_PRIME = 0x00000100000001B3
@@ -226,6 +228,74 @@ class CommandReceiptC(ctypes.Structure):
     ]
 
 
+class StageTimingC(ctypes.Structure):
+    _fields_ = [
+        ("name", ctypes.c_char * 20),
+        ("wall_us", ctypes.c_uint32),
+        ("sim_ms", ctypes.c_uint32),
+    ]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage": self.name.decode("utf-8", errors="replace"),
+            "wall_us": int(self.wall_us),
+            "sim_ms": int(self.sim_ms),
+        }
+
+
+class CommandTraceC(ctypes.Structure):
+    _fields_ = [
+        ("cmd_id", ctypes.c_uint64),
+        ("total_wall_us", ctypes.c_uint64),
+        ("plan_us", ctypes.c_uint64),
+        ("blocker_diag_us", ctypes.c_uint64),
+        ("exec_wall_us", ctypes.c_uint64),
+        ("op", ctypes.c_uint32),
+        ("fault_kind", ctypes.c_uint32),
+        ("fault_capsule_idx", ctypes.c_uint32),
+        ("sim_time_ms", ctypes.c_uint32),
+        ("ccd_checks", ctypes.c_uint32),
+        ("tick_count", ctypes.c_uint32),
+        ("tick_avg_us", ctypes.c_uint32),
+        ("tick_p99_us", ctypes.c_uint32),
+        ("tick_max_us", ctypes.c_uint32),
+        ("peak_force_n", ctypes.c_float),
+        ("min_clearance_m", ctypes.c_float),
+        ("ok", ctypes.c_uint8),
+        ("auto_cleared_blocker", ctypes.c_uint8),
+        ("dof", ctypes.c_uint8),
+        ("stage_count", ctypes.c_uint8),
+        ("fault_link_name", ctypes.c_char * 24),
+        ("stages", StageTimingC * MAX_TRACE_STAGES),
+    ]
+
+    def to_dict(self) -> dict[str, Any]:
+        n_st = min(int(self.stage_count), MAX_TRACE_STAGES)
+        return {
+            "cmd_id": int(self.cmd_id),
+            "op": int(self.op),
+            "ok": bool(self.ok),
+            "auto_cleared_blocker": bool(self.auto_cleared_blocker),
+            "dof": int(self.dof),
+            "total_wall_us": int(self.total_wall_us),
+            "plan_us": int(self.plan_us),
+            "blocker_diag_us": int(self.blocker_diag_us),
+            "exec_wall_us": int(self.exec_wall_us),
+            "sim_time_ms": int(self.sim_time_ms),
+            "ccd_checks": int(self.ccd_checks),
+            "tick_count": int(self.tick_count),
+            "tick_avg_us": int(self.tick_avg_us),
+            "tick_p99_us": int(self.tick_p99_us),
+            "tick_max_us": int(self.tick_max_us),
+            "peak_force_n": round(float(self.peak_force_n), 2),
+            "min_clearance_m": round(float(self.min_clearance_m), 4),
+            "fault_kind": FAULT_NAMES.get(int(self.fault_kind), f"Unknown({self.fault_kind})"),
+            "fault_capsule_idx": int(self.fault_capsule_idx),
+            "fault_link": self.fault_link_name.decode("utf-8", errors="replace"),
+            "stages": [self.stages[i].to_dict() for i in range(n_st)],
+        }
+
+
 def _default_lib_path() -> Path:
     root = Path(__file__).resolve().parent.parent
     ext = "dylib" if platform.system() == "Darwin" else "so"
@@ -250,6 +320,12 @@ class FulcrumShmClient:
             raise RuntimeError(f"Failed to attach to Fulcrum SHM Blackboard at {shm_path}")
         self._next_cmd_id = 1
         self._last_delta_seq = 0
+        # Pre-allocated ctypes buffers for zero-allocation hot-path SHM reads.
+        self._telem_buf = RobotTelemetryC()
+        self._objs_buf = (ObjectSlotC * MAX_OBJECT_SLOTS)()
+        self._skills_buf = (SkillEntryC * MAX_SKILL_ENTRIES)()
+        self._deltas_buf = (DeltaEventC * DELTA_RING_CAPACITY)()
+        self._traces_buf = (CommandTraceC * TRACE_RING_CAPACITY)()
 
     def _configure_signatures(self) -> None:
         self._lib.fulcrum_shm_attach.argtypes = [ctypes.c_char_p]
@@ -272,6 +348,12 @@ class FulcrumShmClient:
         self._lib.fulcrum_shm_push_command.restype = ctypes.c_int32
         self._lib.fulcrum_shm_pop_receipt.argtypes = [ctypes.c_void_p, ctypes.POINTER(CommandReceiptC)]
         self._lib.fulcrum_shm_pop_receipt.restype = ctypes.c_int32
+        self._lib.fulcrum_shm_read_traces.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(CommandTraceC),
+            ctypes.c_uint32,
+        ]
+        self._lib.fulcrum_shm_read_traces.restype = ctypes.c_int32
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
@@ -285,16 +367,16 @@ class FulcrumShmClient:
         self.close()
 
     def observe_world(self) -> dict[str, Any]:
-        telem = RobotTelemetryC()
+        telem = self._telem_buf
         self._lib.fulcrum_shm_read_telemetry(self._handle, ctypes.byref(telem))
 
-        objs_buf = (ObjectSlotC * MAX_OBJECT_SLOTS)()
+        objs_buf = self._objs_buf
         n_obj = self._lib.fulcrum_shm_read_objects(self._handle, objs_buf, MAX_OBJECT_SLOTS)
 
-        skills_buf = (SkillEntryC * MAX_SKILL_ENTRIES)()
+        skills_buf = self._skills_buf
         n_sk = self._lib.fulcrum_shm_read_skills(self._handle, skills_buf, MAX_SKILL_ENTRIES)
 
-        deltas_buf = (DeltaEventC * DELTA_RING_CAPACITY)()
+        deltas_buf = self._deltas_buf
         n_ev = self._lib.fulcrum_shm_read_deltas(self._handle, self._last_delta_seq, deltas_buf, DELTA_RING_CAPACITY)
         events = []
         for i in range(max(0, n_ev)):
@@ -391,3 +473,11 @@ class FulcrumShmClient:
 
     def emergency_stop(self) -> dict[str, Any]:
         return self.send_command(CommandPacketC(op=OP_EMERGENCY_STOP))
+
+    def get_traces(self, *, cmd_id: int = 0, limit: int = 5) -> list[dict[str, Any]]:
+        buf = self._traces_buf
+        n = self._lib.fulcrum_shm_read_traces(self._handle, buf, TRACE_RING_CAPACITY)
+        traces = [buf[i].to_dict() for i in range(max(0, n))]
+        if cmd_id > 0:
+            traces = [t for t in traces if t["cmd_id"] == cmd_id]
+        return traces[: max(1, limit)]

@@ -108,6 +108,17 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Engage immediate 1 ms gravity-compensated SafeHold.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "get_trace",
+        "description": "Read structured flight-recorder timing & jitter traces (plan_us, blocker_diag_us, 1 kHz tick avg/p99/max, CCD count, stage timings, exact fault link name) directly from shared memory.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cmd_id": {"type": "integer", "default": 0},
+                "limit": {"type": "integer", "default": 5},
+            },
+        },
+    },
 ]
 
 
@@ -168,6 +179,13 @@ def handle_rpc(
                 )
             elif name == "emergency_stop":
                 payload = client.emergency_stop()
+            elif name == "get_trace":
+                payload = {
+                    "traces": client.get_traces(
+                        cmd_id=int(args.get("cmd_id", 0)),
+                        limit=int(args.get("limit", 5)),
+                    )
+                }
             else:
                 return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}}
             result = {"content": [{"type": "text", "text": json.dumps(payload)}]}

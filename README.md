@@ -67,10 +67,12 @@ What the Rust suite verifies live in 1 kHz MuJoCo rigid-body physics:
 ### 2. Start the 1 kHz daemon (and optional live 3D viewer)
 
 ```bash
-./target/release/fulcrum_daemon --scene arena --realtime-scale 1.0 --shm-path /tmp/fulcrum_bus.shm
+./target/release/fulcrum_daemon --robot panda --scene arena --realtime-scale 0.5 --shm-path /tmp/fulcrum_bus.shm
 ```
 
+Available robot presets: `panda` (real 67-mesh 7-DoF Franka Emika Panda Menagerie robot, default), `ur6` (6-DoF industrial arm with zero null-space), `capsule` (lightweight 7-DoF).
 Available scene presets: `arena` (all 5 objects: stack pair + flip brick + blocker pair), `stack`, `flip`, `blocker`.
+Structured flight-recorder traces are stored in shared memory (`get_trace` MCP tool) and appended to `/tmp/fulcrum_trace.jsonl`.
 
 To watch the robot move live at 60 FPS in an interactive 3D MuJoCo window (macOS):
 

@@ -132,7 +132,7 @@ def test_cross_process_shm_latency_and_mcp_stack(live_stack_daemon: Path) -> Non
         list_resp = handle_rpc(client, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         assert list_resp is not None
         tool_names = {t["name"] for t in list_resp["result"]["tools"]}
-        assert {"observe_world", "pick", "place", "stack", "flip", "emergency_stop"} <= tool_names
+        assert {"observe_world", "pick", "place", "stack", "flip", "emergency_stop", "get_trace"} <= tool_names
 
         stack_resp = handle_rpc(
             client,
@@ -155,7 +155,23 @@ def test_cross_process_shm_latency_and_mcp_stack(live_stack_daemon: Path) -> Non
         after = client.observe_world()
         by_label = {o["label"]: o for o in after["objects"]}
         assert by_label["top_cube"]["pos_world"][2] > by_label["base_block"]["pos_world"][2] + 0.03
-        print(f"\n[SHM] Python->Rust observe_world avg={avg_us:.1f} us (200 iters)")
+
+        # 4. Verify flight-recorder trace over SHM + MCP get_trace
+        trace_resp = handle_rpc(
+            client,
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_trace", "arguments": {"limit": 1}}},
+        )
+        assert trace_resp is not None
+        traces = json.loads(trace_resp["result"]["content"][0]["text"])["traces"]
+        assert len(traces) == 1
+        tr = traces[0]
+        assert tr["ok"] is True and tr["dof"] == 7
+        assert tr["tick_count"] > 50 and tr["tick_avg_us"] < 1000
+        assert tr["ccd_checks"] > 0 and len(tr["stages"]) >= 3
+        print(
+            f"\n[SHM] observe_world={avg_us:.1f}us | [TRACE] plan={tr['plan_us']}us "
+            f"tick(avg/p99)={tr['tick_avg_us']}/{tr['tick_p99_us']}us ccd={tr['ccd_checks']}"
+        )
 
 
 def test_cross_process_mcp_flip_180(live_flip_daemon: Path) -> None:
