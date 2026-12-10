@@ -472,10 +472,6 @@ class LiberoAdapter(PlatformAdapter):
                 return {"ok": False, "fault": {"kind": "TrackingLost"}}
             p, obj = resolved
             he = obj["half_extents"] if obj is not None else [0.03, 0.03, 0.03]
-            if obj is not None and args.get("start_xyz") is None:
-                ray = self._view_ray_xy(p)
-                comp = float(args.get("depth_comp_m", min(0.015, 0.30 * min(float(he[0]), float(he[1])))))
-                p[:2] += ray * comp
             hz = float(he[2])
             min_w = 2.0 * min(float(he[0]), float(he[1]))
             rim_req = str(args.get("grasp_mode", "")).lower() == "rim"
@@ -485,10 +481,16 @@ class LiberoAdapter(PlatformAdapter):
                 and bool(obj.get("is_container", False))
                 and min_w > self._profile.gripper_max_width_m
             )
+            if obj is not None and args.get("start_xyz") is None and not use_rim:
+                # Opaque solid objects only expose their camera-facing surface; open bowls/containers
+                # expose both front rim and back inner wall, so their depth centroid is already centered.
+                ray = self._view_ray_xy(p)
+                comp = float(args.get("depth_comp_m", min(0.015, 0.30 * min(float(he[0]), float(he[1])))))
+                p[:2] += ray * comp
             self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
             yaw = self._resolve_yaw(args.get("yaw_rad"), obj)
             if use_rim:
-                # Grasp the edge of a wide bowl/tray (`p_rim = center + (radius - 1.2cm) * u`)
+                # Grasp the wall of a wide bowl/tray (`p_rim = center + 0.80*radius * u`)
                 # and store lever-arm offset so `place` centers the object automatically.
                 rim_dir_raw = args.get("rim_dir_xy")
                 if rim_dir_raw is not None:
@@ -498,18 +500,24 @@ class LiberoAdapter(PlatformAdapter):
                     u = np.array([0.0, -1.0], dtype=np.float64)
                 un = float(np.linalg.norm(u))
                 u = u / un if un > 1e-6 else np.array([0.0, -1.0], dtype=np.float64)
-                rad = max(0.018, max(float(he[0]), float(he[1])) - 0.010)
+                rad = max(0.016, 0.88 * min(float(he[0]), float(he[1])))
                 rim_shift = u * rad
                 p[:2] += rim_shift
                 self._held_rim_offset_xy = rim_shift.copy()
                 if yaw is None:
-                    # Align parallel jaw opening along radial `u` (one finger inside, one outside).
-                    yaw = wrap_angle_rad(math.atan2(float(u[1]), float(u[0])) + 0.5 * math.pi)
+                    # Panda parallel jaw opens along `[cos(yaw), sin(yaw)]` in world XY.
+                    # Align jaw opening radially along `u` (one finger inside, one outside),
+                    # choosing the 180-deg-equivalent angle closest to `self._home_yaw`.
+                    raw_yaw = wrap_angle_rad(math.atan2(float(u[1]), float(u[0])))
+                    alt_yaw = wrap_angle_rad(raw_yaw + math.pi)
+                    d_raw = abs(wrap_angle_rad(raw_yaw - self._home_yaw))
+                    d_alt = abs(wrap_angle_rad(alt_yaw - self._home_yaw))
+                    yaw = raw_yaw if d_raw <= d_alt else alt_yaw
             tilt_deg = float(args["tilt_deg"]) if args.get("tilt_deg") is not None else None
             tilt_dir = float(args.get("tilt_dir_rad", 0.0))
             hover_z = max(p[2] + hz + 0.16, self._table_z + 0.24)
             grasp_z = (
-                max(self._table_z + 0.014, p[2] + hz - 0.018 + float(args.get("grasp_z_offset", 0.0)))
+                max(self._table_z + 0.018, p[2] + hz - 0.016 + float(args.get("grasp_z_offset", 0.0)))
                 if use_rim
                 else max(self._table_z + 0.014, p[2] + min(0.012, hz * 0.15) + float(args.get("grasp_z_offset", 0.0)))
             )
