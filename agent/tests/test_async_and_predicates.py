@@ -1,0 +1,221 @@
+"""Unit & concurrency tests for 3D scene predicates, SO(3) wrist tilt geometry,
+delayed plan reconciliation, and EventDrivenAsyncOrchestrator (including fault interrupts).
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from typing import Any
+
+import numpy as np
+
+from agent.async_orchestrator import EventDrivenAsyncOrchestrator, PlanOp, reconcile_delayed_plan
+from agent.platforms.base import PlatformAdapter, RgbdFrame, RobotProfile
+from agent.platforms.rgbd_geometry import build_ee_rot, so3_rot_error
+from agent.scene_predicates import (
+    compute_containment_relations,
+    enrich_world_state,
+    format_stateless_snapshot,
+)
+
+
+def test_3d_containment_predicates_and_stateless_snapshot() -> None:
+    world = {
+        "task": "put soup in basket and mug on plate",
+        "table_z": 0.42,
+        "total_steps": 120,
+        "telemetry": {"ee_pos": [0.0, 0.0, 0.7], "ee_yaw_rad": 1.57, "gripper_closed": False, "jaw_width_m": 0.08},
+        "objects": [
+            {
+                "label": "basket",
+                "track_id": 1,
+                "pos_world": [0.0, 0.24, 0.50],
+                "half_extents": [0.09, 0.08, 0.08],
+                "quat_world": [1.0, 0.0, 0.0, 0.0],
+                "is_container": True,
+            },
+            {
+                "label": "soup",
+                "track_id": 2,
+                "pos_world": [0.01, 0.25, 0.47],
+                "half_extents": [0.03, 0.03, 0.045],
+                "quat_world": [1.0, 0.0, 0.0, 0.0],
+                "is_container": False,
+            },
+            {
+                "label": "plate",
+                "track_id": 3,
+                "pos_world": [0.15, 0.00, 0.435],
+                "half_extents": [0.07, 0.07, 0.015],
+                "quat_world": [1.0, 0.0, 0.0, 0.0],
+                "is_container": True,
+            },
+            {
+                "label": "mug",
+                "track_id": 4,
+                "pos_world": [0.15, 0.00, 0.51],
+                "half_extents": [0.04, 0.04, 0.06],
+                "quat_world": [1.0, 0.0, 0.0, 0.0],
+                "is_container": True,
+            },
+            {
+                "label": "pudding",
+                "track_id": 5,
+                "pos_world": [0.15, 0.13, 0.44],
+                "half_extents": [0.04, 0.025, 0.02],
+                "quat_world": [1.0, 0.0, 0.0, 0.0],
+                "is_container": False,
+            },
+        ],
+        "clusters": [],
+        "success": False,
+    }
+    rels = {r["subject"]: r for r in compute_containment_relations(world["objects"], table_z=0.42)}
+    assert rels["soup"]["relation"] == "INSIDE" and rels["soup"]["target"] == "basket"
+    assert rels["mug"]["relation"] == "ON" and rels["mug"]["target"] == "plate"
+    assert rels["pudding"]["relation"] == "ON_TABLE" and "right_of plate" in rels["pudding"]["text"]
+
+    snap = format_stateless_snapshot(world, goal=world["task"], recent_reports=["OK carry soup -> basket"])
+    assert "CONTAINMENT" in snap
+    assert "soup" in snap and "INSIDE basket" in snap
+    assert "mug" in snap and "ON plate" in snap
+    assert "GRIPPER: EMPTY / OPEN (80.0mm)" in snap
+
+
+def test_so3_wrist_tilt_geometry_0_to_90_degrees() -> None:
+    # At tilt=0, tool Z axis (3rd column) points straight down [0, 0, -1] for any yaw.
+    r0 = build_ee_rot(yaw_rad=0.0, tilt_deg=0.0)
+    r_yaw90 = build_ee_rot(yaw_rad=math.pi / 2.0, tilt_deg=0.0)
+    assert np.allclose(r0[:, 2], [0.0, 0.0, -1.0], atol=1e-5)
+    assert np.allclose(r_yaw90[:, 2], [0.0, 0.0, -1.0], atol=1e-5)
+
+    # At tilt=90 toward +Y (tilt_dir=pi/2), tool Z axis points purely horizontally along +Y!
+    r90 = build_ee_rot(yaw_rad=0.0, tilt_deg=90.0, tilt_dir_rad=math.pi / 2.0)
+    assert np.allclose(r90[:, 2], [0.0, 1.0, 0.0], atol=1e-5)
+    assert np.allclose(r90.T @ r90, np.eye(3), atol=1e-6)
+
+    # Pure tilt SO(3) error from r0 -> r90 has exact geodesic magnitude pi/2 around -X.
+    err = so3_rot_error(r90, r0)
+    assert abs(float(np.linalg.norm(err)) - math.pi / 2.0) < 1e-4
+    assert float(np.linalg.norm(so3_rot_error(r90, r90))) < 1e-6
+
+
+def test_delayed_plan_reconciliation_strips_completed_and_guards_preemption() -> None:
+    op1 = PlanOp("carry", {"label": "soup", "target_label": "basket"})
+    op2 = PlanOp("carry", {"label": "sauce", "target_label": "basket"})
+    op3 = PlanOp("push", {"label": "drawer", "target_xyz": [0.1, 0.2, 0.9]})
+
+    # Snapshot at t_k saw none done; by t_apply, op1 completed and op2 is currently active.
+    pending, preempt = reconcile_delayed_plan(
+        [op1, op2, op3],
+        completed_since_snapshot=[op1],
+        active_op=op2,
+        gripper_holding=False,
+        preempt=True,
+        active_elapsed_s=1.2,  # < 3.0s guard -> must NOT preempt!
+        preempt_counts={},
+    )
+    assert not preempt
+    assert [op.key for op in pending] == [op3.key]
+
+    # If gripper is already holding an object, leading `pick` is dropped automatically.
+    pending2, _ = reconcile_delayed_plan(
+        [PlanOp("pick", {"label": "mug"}), PlanOp("place", {"xyz": [0.1, 0.0, 0.5]})],
+        completed_since_snapshot=[],
+        active_op=None,
+        gripper_holding=True,
+    )
+    assert len(pending2) == 1 and pending2[0].skill == "place"
+
+    # Guarded preemption succeeds once when elapsed >= 3.0s, then blocked on repeat.
+    counts: dict[str, int] = {}
+    _, p1 = reconcile_delayed_plan([op3], completed_since_snapshot=[], active_op=op2, gripper_holding=False, preempt=True, active_elapsed_s=3.5, preempt_counts=counts)
+    _, p2 = reconcile_delayed_plan([op3], completed_since_snapshot=[], active_op=op2, gripper_holding=False, preempt=True, active_elapsed_s=5.0, preempt_counts=counts)
+    assert p1 is True and p2 is False
+
+
+class _MockAsyncAdapter(PlatformAdapter):
+    """Deterministic mock adapter testing continuous async overlap + instant fault flush."""
+
+    def __init__(self, *, fail_first_carry: bool = False) -> None:
+        self._profile = RobotProfile("mock", 7, 0.0, (0, 0, 0), 0.08, (0, -1, 0), (1, 1, 1), ("cam",), "mock")
+        self.fail_first_carry = fail_first_carry
+        self.done_items: list[str] = []
+        self.executed_skills: list[str] = []
+
+    @property
+    def profile(self) -> RobotProfile:
+        return self._profile
+
+    def reset(self) -> dict[str, Any]:
+        return self.observe_world()
+
+    def capture_rgbd(self, camera: str = "overhead_cam", width: int = 64, height: int = 64) -> RgbdFrame:
+        raise NotImplementedError
+
+    def observe_world(self) -> dict[str, Any]:
+        return enrich_world_state(
+            {
+                "table_z": 0.0,
+                "total_steps": len(self.executed_skills) * 10,
+                "telemetry": {"ee_pos": [0.4, 0.0, 0.3], "gripper_closed": False},
+                "objects": [],
+                "clusters": [],
+                "success": self.check_success(),
+            }
+        )
+
+    def execute_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.05)
+        lbl = str(args.get("label", ""))
+        self.executed_skills.append(f"{name}:{lbl}")
+        if self.fail_first_carry and name == "carry" and lbl == "a":
+            self.fail_first_carry = False
+            return {"ok": False, "fault": {"kind": "ForceLimitExceeded"}}
+        if name == "carry":
+            self.done_items.append(lbl)
+        return {"ok": True, "steps": 10, "success": self.check_success()}
+
+    def check_success(self) -> bool:
+        return {"a", "b"}.issubset(set(self.done_items))
+
+    def close(self) -> None:
+        return None
+
+
+def test_event_driven_async_orchestrator_flushes_queue_on_fault_and_recovers() -> None:
+    adapter = _MockAsyncAdapter(fail_first_carry=True)
+    calls = {"n": 0}
+
+    def planner(prompt: str, _world: dict[str, Any]) -> dict[str, Any]:
+        calls["n"] += 1
+        time.sleep(0.04)
+        if "FAULT carry|a|" in prompt:
+            # Recovery plan after event-driven safety interrupt!
+            return {
+                "plan": [
+                    {"skill": "push", "args": {"label": "blocker", "target_xyz": [0.3, 0.3, 0.0]}},
+                    {"skill": "carry", "args": {"label": "a", "target_label": "bin"}},
+                    {"skill": "carry", "args": {"label": "b", "target_label": "bin"}},
+                ],
+                "done": False,
+            }
+        if calls["n"] == 1:
+            return {
+                "plan": [
+                    {"skill": "carry", "args": {"label": "a", "target_label": "bin"}},
+                    {"skill": "carry", "args": {"label": "b", "target_label": "bin"}},
+                ],
+                "done": False,
+            }
+        return {"plan": [], "done": False}
+
+    orch = EventDrivenAsyncOrchestrator(adapter, planner, goal="put a and b in bin", mode="async")
+    res = orch.run()
+    assert res["success"] is True, res
+    assert res["fault_interrupts"] == 1
+    # Proves `carry:b` was flushed immediately when `carry:a` faulted instead of running blindly!
+    assert adapter.executed_skills[0] == "carry:a"
+    assert adapter.executed_skills[1] == "push:blocker"
+    assert adapter.executed_skills[2:] == ["carry:a", "carry:b"]

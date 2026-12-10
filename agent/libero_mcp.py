@@ -70,13 +70,13 @@ LIBERO_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "libero_act",
-        "description": "Execute a verified Fulcrum skill (`carry`, `insert`, `pick`, `place`, `push`, `pull_articulated`, `press`, `twist`, or `save_video`) in the active LIBERO environment and return official `env.check_success()`.",
+        "description": "Execute a verified Fulcrum skill (`carry`, `insert`, `pick`, `place`, `push`, `pull_articulated`, `press`, `twist`, `execute_plan`, or `save_video`) in the active LIBERO environment and return official `env.check_success()` + live 3D `containment`.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "skill": {
                     "type": "string",
-                    "enum": ["carry", "insert", "pick", "place", "push", "pull_articulated", "press", "twist", "save_video"],
+                    "enum": ["carry", "insert", "pick", "place", "push", "pull_articulated", "press", "twist", "execute_plan", "save_video"],
                 },
                 "args": {"type": "object"},
             },
@@ -131,6 +131,9 @@ class LiberoMcpSession:
                 "ee_yaw_rad": world["telemetry"].get("ee_yaw_rad", 0.0),
                 "total_steps": world["total_steps"],
                 "success": world["success"],
+                "gripper_state": world.get("gripper_state"),
+                "containment": world.get("containment", []),
+                "readouts": world.get("readouts", []),
                 "objects": world["objects"],
                 "clusters": proj,
             }
@@ -158,10 +161,39 @@ class LiberoMcpSession:
             if skill == "save_video":
                 info = adapter.save_video()
                 return {"content": [{"type": "text", "text": json.dumps({"ok": True, "video": info})}]}
+            if skill == "execute_plan":
+                tag_results = [adapter.execute_skill("tag_object", item) for item in (sargs.get("tags") or [])]
+                step_results: list[dict[str, Any]] = []
+                all_ok = all(r.get("ok") for r in tag_results)
+                for step in sargs.get("steps") or []:
+                    st_skill = str(step.get("skill") or step.get("do") or "")
+                    st_args = dict(step.get("args") or {})
+                    r = adapter.execute_skill(st_skill, st_args)
+                    step_results.append({"skill": st_skill, **r})
+                    if not r.get("ok"):
+                        all_ok = False
+                        break
+                    if adapter.check_success():
+                        break
+                world = adapter.observe_world()
+                payload: dict[str, Any] = {
+                    "ok": all_ok,
+                    "tags": tag_results,
+                    "steps_executed": step_results,
+                    "official_check_success": world["success"],
+                    "total_steps": world["total_steps"],
+                    "gripper_state": world.get("gripper_state"),
+                    "containment": world.get("containment", []),
+                }
+                if world["success"]:
+                    payload["video"] = adapter.save_video()
+                return {"content": [{"type": "text", "text": json.dumps(payload)}]}
             res = adapter.execute_skill(skill, sargs)
             world = adapter.observe_world()
             res["official_check_success"] = world["success"]
             res["ee_pos"] = world["telemetry"]["ee_pos"]
+            res["gripper_state"] = world.get("gripper_state")
+            res["containment"] = world.get("containment", [])
             if world["success"]:
                 res["video"] = adapter.save_video()
             return {"content": [{"type": "text", "text": json.dumps(res)}]}

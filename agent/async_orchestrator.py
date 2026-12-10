@@ -1,0 +1,299 @@
+"""Event-Driven Speculative Async Orchestrator (Fulcrum + ARP-Agent synthesis).
+
+Runs multi-step skill plans continuously with ZERO pause while a stateless VLM planner
+revises the remaining plan in parallel, reconciles delayed revisions against intervening
+completions and gripper state, AND immediately flushes pending ops + wakes the planner on
+any 1 kHz physical safety fault (avoiding blind-async long-horizon failure cascades).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import threading
+import time
+from typing import Any, Callable
+
+from agent.platforms.base import PlatformAdapter
+from agent.scene_predicates import enrich_world_state, format_stateless_snapshot
+
+
+@dataclass(frozen=True)
+class PlanOp:
+    skill: str
+    args: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        """Canonical identity key for delayed-plan prefix reconciliation."""
+        lbl = str(
+            self.args.get("label")
+            or self.args.get("source_label")
+            or self.args.get("handle_label")
+            or ""
+        ).strip().lower()
+        dst = str(
+            self.args.get("target_label")
+            or self.args.get("receptacle_label")
+            or ""
+        ).strip().lower()
+        if not dst and self.args.get("target_xyz") is not None:
+            xyz = [round(float(v), 2) for v in self.args["target_xyz"]]
+            dst = f"xyz:{xyz}"
+        elif not dst and self.args.get("xyz") is not None:
+            xyz = [round(float(v), 2) for v in self.args["xyz"]]
+            dst = f"xyz:{xyz}"
+        return f"{self.skill.lower()}|{lbl}|{dst}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"skill": self.skill, "args": dict(self.args)}
+
+    @staticmethod
+    def from_dict(raw: dict[str, Any]) -> PlanOp:
+        skill = str(raw.get("skill") or raw.get("do") or "")
+        args = dict(raw.get("args") or {})
+        # Support flat ARP-style op dicts ({do: "carry", obj: ..., dest: ...}) cleanly.
+        if "obj" in raw and "label" not in args:
+            args["label"] = raw["obj"]
+        if "dest" in raw and "target_label" not in args:
+            args["target_label"] = raw["dest"]
+        return PlanOp(skill=skill, args=args)
+
+
+def reconcile_delayed_plan(
+    incoming: list[PlanOp],
+    *,
+    completed_since_snapshot: list[PlanOp],
+    active_op: PlanOp | None,
+    gripper_holding: bool,
+    preempt: bool = False,
+    active_elapsed_s: float = 0.0,
+    preempt_counts: dict[str, int] | None = None,
+) -> tuple[list[PlanOp], bool]:
+    """Reconcile a delayed VLM plan (computed at `t_k`) against progress up to `t_apply`.
+
+    1. Drops the prefix through the latest operation already completed since `t_k`.
+    2. Drops leading ops matching the currently executing `active_op` (unless preempted).
+    3. Drops leading ops physically incompatible with current gripper state (`pick` while
+       holding, or bare `place` while empty).
+    4. Guards preemption (`elapsed >= 3.0s` and at most once per op key) to stop thrashing.
+    """
+    ops = list(incoming)
+    completed_keys = {op.key for op in completed_since_snapshot}
+
+    # 1. Drop prefix through the latest operation completed since the snapshot was taken.
+    last_done_idx = -1
+    for idx, op in enumerate(ops):
+        if op.key in completed_keys:
+            last_done_idx = idx
+    if last_done_idx >= 0:
+        ops = ops[last_done_idx + 1 :]
+
+    # 2. Decide guarded preemption on active_op.
+    counts = preempt_counts if preempt_counts is not None else {}
+    should_preempt = False
+    if active_op is not None:
+        if preempt and active_elapsed_s >= 3.0 and counts.get(active_op.key, 0) < 1:
+            should_preempt = True
+            counts[active_op.key] = counts.get(active_op.key, 0) + 1
+        elif ops and ops[0].key == active_op.key:
+            ops = ops[1:]
+
+    # 3. Drop leading ops incompatible with live physical gripper occupancy.
+    while ops:
+        head = ops[0].skill.lower()
+        if gripper_holding and head in ("pick", "carry", "insert"):
+            ops.pop(0)
+        elif (not gripper_holding) and head == "place":
+            ops.pop(0)
+        else:
+            break
+
+    return ops, should_preempt
+
+
+PlannerFn = Callable[[str, dict[str, Any]], dict[str, Any]]
+
+
+class EventDrivenAsyncOrchestrator:
+    """Overlaps stateless VLM planning with continuous skill execution + 1 ms fault interrupts."""
+
+    def __init__(
+        self,
+        adapter: PlatformAdapter,
+        planner_fn: PlannerFn,
+        goal: str,
+        *,
+        mode: str = "async",
+        max_planner_calls: int = 12,
+        max_ops: int = 20,
+    ) -> None:
+        if mode not in ("async", "sync"):
+            raise ValueError(f"mode must be 'async' or 'sync', got {mode!r}")
+        self._adapter = adapter
+        self._planner_fn = planner_fn
+        self._goal = goal
+        self._mode = mode
+        self._max_planner_calls = max_planner_calls
+        self._max_ops = max_ops
+
+        self._lock = threading.Lock()
+        self._wake_planner = threading.Event()
+        self._stop = threading.Event()
+        self._pending: list[PlanOp] = []
+        self._completed: list[PlanOp] = []
+        self._reports: list[str] = []
+        self._active_op: PlanOp | None = None
+        self._active_started_t = 0.0
+        self._preempt_counts: dict[str, int] = {}
+        self._planner_done = False
+        self._latest_world: dict[str, Any] = {}
+        self._planner_calls = 0
+        self._reconciled_plans = 0
+        self._fault_interrupts = 0
+
+    def _apply_tags(self, tags: list[dict[str, Any]]) -> None:
+        for item in tags:
+            res = self._adapter.execute_skill("tag_object", item)
+            if res.get("ok"):
+                self._reports.append(f"tagged {item.get('label')} <- cluster [{item.get('cluster_id')}]")
+
+    def _invoke_planner(self, snapshot_world: dict[str, Any], completed_count_at_snap: int) -> None:
+        with self._lock:
+            active_dict = self._active_op.to_dict() if self._active_op else None
+            queued_dicts = [op.to_dict() for op in self._pending]
+            reports_copy = list(self._reports)
+        prompt = format_stateless_snapshot(
+            snapshot_world,
+            goal=self._goal,
+            active_op=active_dict,
+            queued_ops=queued_dicts,
+            recent_reports=reports_copy,
+        )
+        reply = self._planner_fn(prompt, snapshot_world)
+        with self._lock:
+            self._planner_calls += 1
+            if reply.get("tags"):
+                self._apply_tags(list(reply["tags"]))
+            incoming = [PlanOp.from_dict(x) for x in (reply.get("plan") or []) if x.get("skill") or x.get("do")]
+            completed_since = self._completed[completed_count_at_snap:]
+            ew = enrich_world_state(self._latest_world or snapshot_world)
+            holding = bool(ew["gripper_state"]["holding"])
+            elapsed = (time.monotonic() - self._active_started_t) if self._active_op else 0.0
+            new_pending, _ = reconcile_delayed_plan(
+                incoming,
+                completed_since_snapshot=completed_since,
+                active_op=self._active_op,
+                gripper_holding=holding,
+                preempt=bool(reply.get("preempt", False)),
+                active_elapsed_s=elapsed,
+                preempt_counts=self._preempt_counts,
+            )
+            self._pending = new_pending
+            self._reconciled_plans += 1
+            if bool(reply.get("done", False)) and not holding and not self._pending:
+                self._planner_done = True
+
+    def _planner_loop(self) -> None:
+        while not self._stop.is_set():
+            self._wake_planner.wait(timeout=0.05)
+            self._wake_planner.clear()
+            if self._stop.is_set():
+                break
+            with self._lock:
+                if self._planner_calls >= self._max_planner_calls or self._planner_done:
+                    break
+                snap = dict(self._latest_world)
+                comp_len = len(self._completed)
+            if not snap:
+                continue
+            try:
+                self._invoke_planner(snap, comp_len)
+            except Exception as exc:
+                with self._lock:
+                    self._reports.append(f"planner_error: {exc}")
+
+    def run(self) -> dict[str, Any]:
+        """Execute the full episode and return structured metrics + official success."""
+        t0 = time.monotonic()
+        self._latest_world = enrich_world_state(self._adapter.observe_world())
+        # Turn 0 initialization (always synchronous so initial tags & multi-step queue exist).
+        self._invoke_planner(self._latest_world, 0)
+
+        planner_thread: threading.Thread | None = None
+        if self._mode == "async":
+            planner_thread = threading.Thread(target=self._planner_loop, daemon=True)
+            planner_thread.start()
+
+        ops_executed = 0
+        try:
+            while ops_executed < self._max_ops:
+                if self._adapter.check_success():
+                    break
+                with self._lock:
+                    if not self._pending:
+                        if self._planner_done or self._planner_calls >= self._max_planner_calls:
+                            break
+                        if self._mode == "sync":
+                            snap = dict(self._latest_world)
+                            comp_len = len(self._completed)
+                            need_sync_plan = True
+                        else:
+                            need_sync_plan = False
+                            self._wake_planner.set()
+                    else:
+                        need_sync_plan = False
+                        op = self._pending.pop(0)
+                        self._active_op = op
+                        self._active_started_t = time.monotonic()
+
+                if need_sync_plan:
+                    self._invoke_planner(snap, comp_len)
+                    continue
+                if self._active_op is None:
+                    time.sleep(0.02)
+                    continue
+
+                op = self._active_op
+                # In async mode, kick off background plan revision while this skill runs!
+                if self._mode == "async":
+                    self._wake_planner.set()
+
+                res = self._adapter.execute_skill(op.skill, op.args)
+                world_after = enrich_world_state(self._adapter.observe_world())
+                ops_executed += 1
+
+                with self._lock:
+                    self._latest_world = world_after
+                    self._active_op = None
+                    ok = bool(res.get("ok", False))
+                    if ok:
+                        self._completed.append(op)
+                        self._reports.append(f"OK {op.key} -> {json.dumps({k: v for k, v in res.items() if k in ('steps', 'success', 'grasp_mode')})}")
+                    else:
+                        # Event-driven safety interrupt: flush stale pending ops & wake VLM immediately!
+                        self._pending.clear()
+                        self._fault_interrupts += 1
+                        self._reports.append(f"FAULT {op.key} -> {res.get('fault') or res.get('error')}")
+                        self._wake_planner.set()
+
+                if world_after.get("success") or self._adapter.check_success():
+                    break
+        finally:
+            self._stop.set()
+            self._wake_planner.set()
+            if planner_thread is not None:
+                planner_thread.join(timeout=5.0)
+
+        return {
+            "ok": True,
+            "success": self._adapter.check_success(),
+            "mode": self._mode,
+            "planner_calls": self._planner_calls,
+            "ops_executed": ops_executed,
+            "reconciled_plans": self._reconciled_plans,
+            "fault_interrupts": self._fault_interrupts,
+            "wall_s": round(time.monotonic() - t0, 2),
+            "containment": self._latest_world.get("containment", []),
+            "reports": list(self._reports),
+        }

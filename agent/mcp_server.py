@@ -16,6 +16,7 @@ from typing import Any
 
 from agent.camera_sensor import capture_camera_png_b64
 from agent.libero_mcp import LIBERO_TOOLS, LiberoMcpSession
+from agent.scene_predicates import enrich_world_state
 from agent.shm_client import FulcrumShmClient
 
 
@@ -221,6 +222,27 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "execute_plan",
+        "description": "Execute a multi-step sequence of Fulcrum 1 kHz skills continuously with ZERO VLM pause between steps, stopping immediately (fail-fast) on any safety fault and returning live 3D containment predicates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "skill": {"type": "string"},
+                            "args": {"type": "object"},
+                        },
+                        "required": ["skill", "args"],
+                    },
+                },
+            },
+            "required": ["steps"],
+        },
+    },
+    {
         "name": "emergency_stop",
         "description": "Engage immediate 1 ms gravity-compensated SafeHold.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -275,7 +297,7 @@ def handle_rpc(
                 else client_or_session
             )
             if name == "observe_world":
-                payload = client.observe_world()
+                payload = enrich_world_state(client.observe_world())
             elif name == "capture_view":
                 cam = str(args.get("camera", "overhead_cam"))
                 xml_path = os.environ.get("FULCRUM_SCENE_XML", "/tmp/fulcrum_scene.xml")
@@ -374,6 +396,30 @@ def handle_rpc(
                     receptacle_instance=int(args.get("receptacle_instance", 1)),
                     allow_auto_clear=bool(args.get("allow_auto_clear", True)),
                 )
+            elif name == "execute_plan":
+                results = []
+                all_ok = True
+                for st in args.get("steps") or []:
+                    st_name = str(st.get("skill", ""))
+                    st_args = dict(st.get("args") or {})
+                    sub_resp = handle_rpc(
+                        client,
+                        {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": st_name, "arguments": st_args}},
+                        libero_session=libero_session,
+                    )
+                    sub_txt = (sub_resp or {}).get("result", {}).get("content", [{}])[0].get("text", "{}")
+                    sub_payload = json.loads(sub_txt)
+                    results.append({"skill": st_name, **sub_payload})
+                    if not sub_payload.get("ok"):
+                        all_ok = False
+                        break
+                ew = enrich_world_state(client.observe_world())
+                payload = {
+                    "ok": all_ok,
+                    "steps_executed": results,
+                    "gripper_state": ew["gripper_state"],
+                    "containment": ew["containment"],
+                }
             elif name == "emergency_stop":
                 payload = client.emergency_stop()
             elif name == "get_trace":
