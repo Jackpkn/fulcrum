@@ -7,6 +7,7 @@ smooth H.264 MP4 video while the robot executes live (in parallel with the 3D vi
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import signal
 import sys
 import time
@@ -29,7 +30,11 @@ def main() -> int:
     parser.add_argument("--fps", type=int, default=24)
     parser.add_argument("--title", default="Fulcrum 1 kHz RGB-D Panda (Zero-Hardcode Live Demo)")
     parser.add_argument("--duration-s", type=float, default=0.0, help="0 = record until SIGINT/SIGTERM")
+    parser.add_argument("--stop-file", default="", help="Stop cleanly when this file appears")
     args = parser.parse_args()
+    stop_path = Path(args.stop_file) if args.stop_file else None
+    if stop_path and stop_path.exists():
+        stop_path.unlink()
 
     stop = False
 
@@ -56,6 +61,8 @@ def main() -> int:
     try:
         while not stop:
             loop_start = time.monotonic()
+            if stop_path is not None and stop_path.exists():
+                break
             if args.duration_s > 0 and (loop_start - t0) >= args.duration_s:
                 break
             world = client.observe_world()
