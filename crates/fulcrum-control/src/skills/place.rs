@@ -43,6 +43,8 @@ pub fn execute_place(
     let jaw_hold = held.grip_cmd_width_m;
 
     // 1. Swept-verified transit to hover above placement spot.
+    let t_tr = std::time::Instant::now();
+    let sim_tr = backend.state().timestamp_ns;
     let (hover_path, _) = ctx.plan_verified_to_pose(backend, hover_vec, rot, held.key, &excluded)?;
     ctx.execute_verified_path(
         backend,
@@ -54,8 +56,15 @@ pub fn execute_place(
         ctx.cfg.safety.default_force_limit_n,
         900,
     )?;
+    ctx.trace.push_stage(
+        "place_transit",
+        t_tr.elapsed().as_micros() as u64,
+        backend.state().timestamp_ns.saturating_sub(sim_tr) / 1_000_000,
+    );
 
     // 2. Compliant vertical descent with MIHC force touchdown reflex.
+    let t_dn = std::time::Instant::now();
+    let sim_dn = backend.state().timestamp_ns;
     let (desc_path, _) = ctx.plan_verified_to_pose(backend, place_vec, rot, held.key, &excluded)?;
     let _reflex = ctx.execute_verified_path(
         backend,
@@ -67,30 +76,15 @@ pub fn execute_place(
         ctx.cfg.safety.default_force_limit_n,
         600,
     )?;
+    ctx.trace.push_stage(
+        "place_down",
+        t_dn.elapsed().as_micros() as u64,
+        backend.state().timestamp_ns.saturating_sub(sim_dn) / 1_000_000,
+    );
 
-    // 3. Open fingers cleanly and update System 2 memory.
+    // 3. Open fingers cleanly (early-exit settle) and update System 2 memory.
     let open_w = ctx.cfg.robot.gripper_max_width_m;
-    let q_hold = backend.state().q;
-    for step in 0..120 {
-        let st = backend.state();
-        let (_, h) = backend.dynamics(&st.q, &st.qdot);
-        let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
-            &ctx.cfg.robot,
-            &h,
-            &q_hold,
-            &st.q,
-            &st.qdot,
-        );
-        backend.step_torque(&tau, open_w);
-        if step % 16 == 0 {
-            ctx.publish_telemetry(
-                backend,
-                fulcrum_types::ControllerMode::Executing,
-                Vector3::zeros(),
-                SafetyFault::NONE,
-            );
-        }
-    }
+    ctx.settle_gripper(backend, open_w, 35, 120, false);
 
     let now_ns = backend.state().timestamp_ns;
     ctx.held = None;

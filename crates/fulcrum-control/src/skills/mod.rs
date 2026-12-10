@@ -14,9 +14,96 @@ use fulcrum_memory::WorldMemory;
 use fulcrum_shm::ShmBus;
 use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{
-    ControllerMode, KernelConfig, ObjectKey, RobotTelemetry, SafetyFault,
+    CommandTrace, ControllerMode, KernelConfig, MAX_TRACE_STAGES, ObjectKey, RobotTelemetry,
+    SafetyFault, StageTiming,
 };
 use nalgebra::{Matrix3, Rotation3, Unit, Vector3};
+use std::time::Instant;
+
+/// Lightweight per-command timing & jitter collector (zero allocation on hot path after reserve).
+#[derive(Default)]
+pub struct TraceRecorder {
+    pub plan_us: u64,
+    pub blocker_diag_us: u64,
+    pub exec_wall_us: u64,
+    pub sim_start_ns: u64,
+    pub tick_us_samples: Vec<u32>,
+    pub stages: Vec<StageTiming>,
+}
+
+impl TraceRecorder {
+    pub fn with_capacity(sim_start_ns: u64) -> Self {
+        Self {
+            plan_us: 0,
+            blocker_diag_us: 0,
+            exec_wall_us: 0,
+            sim_start_ns,
+            tick_us_samples: Vec::with_capacity(4096),
+            stages: Vec::with_capacity(MAX_TRACE_STAGES),
+        }
+    }
+
+    pub fn push_stage(&mut self, name: &str, wall_us: u64, sim_ms: u64) {
+        if self.stages.len() < MAX_TRACE_STAGES {
+            self.stages.push(StageTiming::new(
+                name,
+                wall_us.min(u32::MAX as u64) as u32,
+                sim_ms.min(u32::MAX as u64) as u32,
+            ));
+        }
+    }
+
+    pub fn finalize(
+        &mut self,
+        cmd_id: u64,
+        op: u32,
+        ok: bool,
+        auto_cleared: bool,
+        dof: u8,
+        total_wall_us: u64,
+        sim_end_ns: u64,
+        ccd_checks: u32,
+        peak_force_n: f32,
+        min_clearance_m: f32,
+        fault: SafetyFault,
+        fault_link_name: &str,
+    ) -> CommandTrace {
+        let mut tr = CommandTrace {
+            cmd_id,
+            total_wall_us,
+            plan_us: self.plan_us,
+            blocker_diag_us: self.blocker_diag_us,
+            exec_wall_us: self.exec_wall_us,
+            op,
+            fault_kind: fault.kind as u32,
+            fault_capsule_idx: fault.link_or_code,
+            sim_time_ms: (sim_end_ns.saturating_sub(self.sim_start_ns) / 1_000_000) as u32,
+            ccd_checks,
+            tick_count: self.tick_us_samples.len() as u32,
+            peak_force_n,
+            min_clearance_m,
+            ok: u8::from(ok),
+            auto_cleared_blocker: u8::from(auto_cleared),
+            dof,
+            stage_count: self.stages.len().min(MAX_TRACE_STAGES) as u8,
+            ..Default::default()
+        };
+        tr.set_fault_link_name(fault_link_name);
+        if !self.tick_us_samples.is_empty() {
+            let sum: u64 = self.tick_us_samples.iter().map(|&x| x as u64).sum();
+            tr.tick_avg_us = (sum / self.tick_us_samples.len() as u64) as u32;
+            self.tick_us_samples.sort_unstable();
+            let p99_idx = ((self.tick_us_samples.len() as f64) * 0.99) as usize;
+            tr.tick_p99_us =
+                self.tick_us_samples[p99_idx.min(self.tick_us_samples.len() - 1)];
+            tr.tick_max_us = *self.tick_us_samples.last().unwrap_or(&0);
+        }
+        for (i, s) in self.stages.iter().take(MAX_TRACE_STAGES).enumerate() {
+            tr.stages[i] = *s;
+        }
+        tr
+    }
+}
 
 /// Mutable runtime context shared across all physical manipulation skills.
 pub struct SkillContext<'a> {
@@ -30,6 +117,7 @@ pub struct SkillContext<'a> {
     pub peak_force_n: f32,
     pub min_clearance_m: f32,
     pub cloud_scratch: &'a mut PointCloudSoA,
+    pub trace: TraceRecorder,
 }
 
 impl<'a> SkillContext<'a> {
@@ -65,13 +153,61 @@ impl<'a> SkillContext<'a> {
         bus.publish_telemetry(&telem);
     }
 
+    /// Close or open the gripper while holding arm posture, exiting early once jaws settle.
+    pub fn settle_gripper(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        target_width_m: f64,
+        min_steps: usize,
+        max_steps: usize,
+        publish_mem: bool,
+    ) {
+        let q_hold = backend.state().q;
+        let mut prev_w = backend.state().jaw_width_m;
+        let mut stable_ticks = 0usize;
+        for step in 0..max_steps {
+            let (st, _, _, h) = backend.live_kin_and_dyn();
+            let tau = GeometricFabricController::safe_hold_torque(
+                &self.cfg.robot,
+                &h,
+                &q_hold,
+                &st.q,
+                &st.qdot,
+            );
+            backend.step_torque(&tau, target_width_m);
+            if step % 16 == 0 {
+                if publish_mem {
+                    backend.perceive_into_memory(self.mem, self.cloud_scratch);
+                    if let Some(bus) = self.shm {
+                        self.mem.publish_to_shm(bus);
+                    }
+                }
+                self.publish_telemetry(
+                    backend,
+                    ControllerMode::Executing,
+                    Vector3::zeros(),
+                    SafetyFault::NONE,
+                );
+            }
+            let cur_w = backend.state().jaw_width_m;
+            if (cur_w - prev_w).abs() < 4e-5 {
+                stable_ticks += 1;
+            } else {
+                stable_ticks = 0;
+            }
+            prev_w = cur_w;
+            if step + 1 >= min_steps && stable_ticks >= 20 {
+                break;
+            }
+        }
+    }
+
     /// Engage immediate 1 ms gravity-compensated `SafeHold` on any physical fault.
     pub fn enter_safe_hold(&mut self, backend: &mut dyn RobotBackend, fault: SafetyFault) {
         let q_hold = backend.state().q;
         let jaw = backend.state().jaw_width_m;
         for _ in 0..25 {
-            let st = backend.state();
-            let (_, h) = backend.dynamics(&st.q, &st.qdot);
+            let (st, _, _, h) = backend.live_kin_and_dyn();
             let tau = GeometricFabricController::safe_hold_torque(
                 &self.cfg.robot,
                 &h,
@@ -94,6 +230,7 @@ impl<'a> SkillContext<'a> {
         subject: ObjectKey,
         excluded: &[ObjectKey],
     ) -> Result<(Vec<Vec<f64>>, f32), SafetyFault> {
+        let t_plan = Instant::now();
         let q_start = backend.state().q;
         let q_goal = self.planner.solve_target_config(
             backend,
@@ -118,11 +255,14 @@ impl<'a> SkillContext<'a> {
                     self.verifier
                         .verify_path(backend, self.mem, &path, excluded, self.held)?;
                 self.min_clearance_m = self.min_clearance_m.min(clear);
+                self.trace.plan_us += t_plan.elapsed().as_micros() as u64;
                 Ok((path, clear))
             }
             Err(fault) => {
+                self.trace.plan_us += t_plan.elapsed().as_micros() as u64;
                 if !subject.is_empty() {
-                    if let Some(diag) = BlockerAnalyzer::diagnose(
+                    let t_blk = Instant::now();
+                    let diag = BlockerAnalyzer::diagnose(
                         backend,
                         self.mem,
                         self.planner,
@@ -132,7 +272,9 @@ impl<'a> SkillContext<'a> {
                         &q_goal,
                         subject,
                         self.held,
-                    ) {
+                    );
+                    self.trace.blocker_diag_us += t_blk.elapsed().as_micros() as u64;
+                    if let Some(diag) = diag {
                         return Err(SafetyFault::blocked_by(
                             subject,
                             diag.blocker,
@@ -146,8 +288,8 @@ impl<'a> SkillContext<'a> {
         }
     }
 
-    /// Execute a verified C-space path using the 1 kHz G3F controller with MIHC reflexes
-    /// and live System 2 disturbance re-tracking on `live_track_key`.
+    /// Execute a verified C-space path using the 1 kHz G3F controller with smooth waypoint blending,
+    /// fast live `M(q)/h(q,qdot)` reads, MIHC reflexes, and live System 2 disturbance tracking.
     #[allow(clippy::too_many_arguments)]
     pub fn execute_verified_path(
         &mut self,
@@ -162,8 +304,9 @@ impl<'a> SkillContext<'a> {
     ) -> Result<ContactReflex, SafetyFault> {
         let dt = self.cfg.robot.control_dt_s;
         let holding = self.held.is_some();
-        let wp_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 0.8).max(0.008);
-        let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.004);
+        // Smooth lookahead blend radius on intermediate RRT waypoints (avoids stop-and-go braking).
+        let blend_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 2.5).max(0.022);
+        let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.0045);
         self.observer.reset();
 
         for (wp_idx, q_wp) in path.iter().enumerate().skip(1) {
@@ -172,14 +315,17 @@ impl<'a> SkillContext<'a> {
             let mut tgt_pos = fk_wp.ee_pos;
             let tgt_rot = fk_wp.ee_rot;
             let is_last = wp_idx + 1 == path.len();
-            let pos_tol = if is_last { final_pos_tol } else { wp_pos_tol };
+            let pos_tol = if is_last { final_pos_tol } else { blend_pos_tol };
+            let rot_tol = if is_last { 0.12 } else { 0.25 };
             let seg_dist = (tgt_pos - fk_cur_start.ee_pos).norm();
             let dyn_steps =
-                ((seg_dist / self.cfg.motion.fabric_max_speed_m_s.max(0.05)) * 2.5 / dt) as usize
-                    + 500;
+                ((seg_dist / self.cfg.motion.fabric_max_speed_m_s.max(0.05)) * 2.2 / dt) as usize
+                    + 450;
             let step_budget = max_steps_per_wp.max(dyn_steps);
 
             for step in 0..step_budget {
+                let tick_t0 = Instant::now();
+
                 // Live System 2 perception tick every 16 ms (~60 Hz) during transit:
                 // if a human moved the target object, smoothly bend the 1 kHz attractor with ZERO VLM call!
                 if step % 16 == 0 {
@@ -220,9 +366,8 @@ impl<'a> SkillContext<'a> {
                     }
                 }
 
-                let st = backend.state();
-                let fk = backend.forward_kinematics(&st.q);
-                let (m_mat, h_bias) = backend.dynamics(&st.q, &st.qdot);
+                // Zero-reset live state + kinematics + inertia/bias read!
+                let (st, fk, m_mat, h_bias) = backend.live_kin_and_dyn();
                 let tau = GeometricFabricController::compute_torque(
                     &self.cfg.robot,
                     &self.cfg.motion,
@@ -237,6 +382,10 @@ impl<'a> SkillContext<'a> {
                     self.mem,
                     excluded,
                 );
+                let compute_us = tick_t0.elapsed().as_micros() as u32;
+                self.trace.tick_us_samples.push(compute_us);
+                self.trace.exec_wall_us += compute_us as u64;
+
                 backend.step_torque(&tau, gripper_width_m);
 
                 let st_next = backend.state();
@@ -272,7 +421,7 @@ impl<'a> SkillContext<'a> {
 
                 let pos_err = (tgt_pos - fk.ee_pos).norm();
                 let rot_err = rotation_error_vec(&(tgt_rot * fk.ee_rot.transpose())).norm();
-                if pos_err <= pos_tol && rot_err <= 0.12 {
+                if pos_err <= pos_tol && rot_err <= rot_tol {
                     break;
                 }
             }

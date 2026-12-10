@@ -1,12 +1,13 @@
 //! Continuous Swept-Volume Collision Detection (CCD) backed by C/NEON SIMD.
 //!
-//! Verifies every trajectory segment continuously across ALL robot link capsules + held-object
-//! volume against live `SparseEsdf` obstacles before any torque is committed.
+//! Verifies every trajectory segment continuously across ALL auto-extracted robot geoms
+//! (arm links, upper wrist housing, wide gripper palm, live moving fingers) + held-object
+//! capsule against BOTH live `SparseEsdf` obstacles AND non-adjacent robot self-collisions.
 //! Zero tunneling, zero silent fallbacks.
 
 use crate::backend::RobotBackend;
 use fulcrum_memory::WorldMemory;
-use fulcrum_simd::{CapsuleSetSoA, PointCloudSoA, cloud_capsules_min_dist};
+use fulcrum_simd::{CapsuleSetSoA, PointCloudSoA, cloud_capsules_min_dist, self_collision_min_dist};
 use fulcrum_types::{ObjectKey, SafetyFault, SpatialConfig};
 
 /// Held payload bounding geometry appended to end-effector during swept verification.
@@ -22,6 +23,7 @@ pub struct HeldVolume {
 pub struct SweptVerifier {
     obstacle_scratch: PointCloudSoA,
     capsule_scratch: CapsuleSetSoA,
+    pub ccd_checks: u32,
 }
 
 impl Default for SweptVerifier {
@@ -35,10 +37,16 @@ impl SweptVerifier {
         Self {
             obstacle_scratch: PointCloudSoA::with_capacity(4096),
             capsule_scratch: CapsuleSetSoA::default(),
+            ccd_checks: 0,
         }
     }
 
-    /// Check static clearance at configuration `q` against `obstacle_cloud`.
+    pub fn reset_counters(&mut self) {
+        self.ccd_checks = 0;
+    }
+
+    /// Check static clearance at configuration `q` against `obstacle_cloud`, table plane,
+    /// and non-adjacent robot self-collisions (wrist/palm/fingers vs base/shoulder).
     pub fn check_config_against_cloud(
         &mut self,
         backend: &dyn RobotBackend,
@@ -48,15 +56,17 @@ impl SweptVerifier {
         spatial: &SpatialConfig,
         table_z: Option<f32>,
     ) -> Result<f32, SafetyFault> {
-        let fk = backend.forward_kinematics(q);
-        self.capsule_scratch.clear();
-        for i in 0..fk.link_capsules.len() {
-            self.capsule_scratch.push(
-                [fk.link_capsules.ax[i], fk.link_capsules.ay[i], fk.link_capsules.az[i]],
-                [fk.link_capsules.bx[i], fk.link_capsules.by[i], fk.link_capsules.bz[i]],
-                fk.link_capsules.rad[i],
-            );
-        }
+        self.ccd_checks = self.ccd_checks.saturating_add(1);
+        let (ee_pos, ee_rot) = backend.forward_kinematics_capsules(q, &mut self.capsule_scratch);
+        let arm_cap_count = self.capsule_scratch.len();
+        let max_group = self
+            .capsule_scratch
+            .group
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
+
         if let Some(h) = held {
             if h.radius_m > 0.0 {
                 let off = nalgebra::Vector3::new(
@@ -64,32 +74,34 @@ impl SweptVerifier {
                     h.offset_ee_local[1] as f64,
                     h.offset_ee_local[2] as f64,
                 );
-                let p = fk.ee_pos + fk.ee_rot * off;
+                let p = ee_pos + ee_rot * off;
                 let half_axis = (h.half_z_m - h.radius_m).max(0.0) as f64;
-                let axis_w = fk.ee_rot * nalgebra::Vector3::new(0.0, 0.0, half_axis);
+                let axis_w = ee_rot * nalgebra::Vector3::new(0.0, 0.0, half_axis);
                 let pa = p - axis_w;
                 let pb = p + axis_w;
-                self.capsule_scratch.push(
+                self.capsule_scratch.push_tagged(
                     [pa.x as f32, pa.y as f32, pa.z as f32],
                     [pb.x as f32, pb.y as f32, pb.z as f32],
                     h.radius_m,
+                    max_group + 1,
+                    false,
                 );
             }
         }
 
-        // Table plane penetration guard for arm capsules (skip base pedestal link 0)
-        // and held object capsule (whose vertical endpoints already incorporate half_z_m).
+        // 1. Table plane penetration guard for all non-base arm capsules (wrist, palm, fingers) + held object.
         let mut min_clear = f32::MAX;
-        let arm_cap_count = fk.link_capsules.len();
         if let Some(tz) = table_z {
-            for i in 1..self.capsule_scratch.len() {
+            for i in 0..self.capsule_scratch.len() {
+                if i < arm_cap_count && self.capsule_scratch.group[i] == 0 {
+                    continue; // base pedestal rests on the table
+                }
                 let vert_r = self.capsule_scratch.rad[i];
                 let z_low = self.capsule_scratch.az[i].min(self.capsule_scratch.bz[i]) - vert_r;
                 let clear = z_low - tz;
                 if clear < min_clear {
                     min_clear = clear;
                 }
-                // Allow micro-contact tolerance (-spatial.ccd_sweep_step_m) when lifting/placing flush on table.
                 let min_z_allow = if i >= arm_cap_count {
                     -spatial.ccd_sweep_step_m
                 } else {
@@ -101,6 +113,16 @@ impl SweptVerifier {
             }
         }
 
+        // 2. Non-adjacent self-collision guard (prevents upper wrist/palm/fingers hitting shoulder/base).
+        let (self_d, self_worst) = self_collision_min_dist(&self.capsule_scratch, arm_cap_count);
+        if self_d < 0.0 {
+            return Err(SafetyFault::swept_collision(self_worst, self_d, 0.0));
+        }
+        if self_d < min_clear {
+            min_clear = self_d;
+        }
+
+        // 3. ARM64 NEON SIMD distance against all non-excluded ESDF obstacle voxels.
         if !obstacle_cloud.is_empty() {
             let (d, worst) = cloud_capsules_min_dist(obstacle_cloud, &self.capsule_scratch);
             if d < min_clear {
@@ -118,7 +140,6 @@ impl SweptVerifier {
     }
 
     /// Continuous swept check along linear C-space segment `q_a -> q_b`.
-    /// Subdivision count scales automatically with Cartesian displacement / `ccd_sweep_step_m`.
     pub fn verify_segment_against_cloud(
         &mut self,
         backend: &dyn RobotBackend,
@@ -129,9 +150,9 @@ impl SweptVerifier {
         spatial: &SpatialConfig,
         table_z: Option<f32>,
     ) -> Result<f32, SafetyFault> {
-        let fk_a = backend.forward_kinematics(q_a);
-        let fk_b = backend.forward_kinematics(q_b);
-        let cart_dist = (fk_b.ee_pos - fk_a.ee_pos).norm() as f32;
+        let (ee_a, _) = backend.forward_kinematics_capsules(q_a, &mut self.capsule_scratch);
+        let (ee_b, _) = backend.forward_kinematics_capsules(q_b, &mut self.capsule_scratch);
+        let cart_dist = (ee_b - ee_a).norm() as f32;
         let max_dq = q_a
             .iter()
             .zip(q_b.iter())
@@ -139,7 +160,7 @@ impl SweptVerifier {
             .fold(0.0f64, f64::max);
         let step_m = spatial.ccd_sweep_step_m.max(1e-3);
         let n_cart = (cart_dist / step_m).ceil() as usize;
-        let n_joint = (max_dq / 0.08).ceil() as usize;
+        let n_joint = (max_dq / 0.10).ceil() as usize;
         let steps = n_cart.max(n_joint).max(2);
 
         let mut q_interp = vec![0.0; q_a.len()];

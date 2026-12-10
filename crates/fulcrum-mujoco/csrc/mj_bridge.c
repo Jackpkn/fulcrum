@@ -1,6 +1,14 @@
 /*
  * Direct C11 MuJoCo C-API bridge for Fulcrum (zero Python on the 1 kHz control loop).
- * Extracts robot limits and collision capsule geometry directly from mjModel.
+ *
+ * Key properties:
+ *   1. DOF-generic (1..=8 DoF): auto-discovers the arm kinematic chain, actuators, and
+ *      live moving gripper fingers directly from mjModel by walking up/down from `ee_site`.
+ *   2. Exact multi-geom self-geometry: extracts every link's physical collision geoms
+ *      (real STL/OBJ meshes via vertex AABB, boxes, cylinders, capsules, plus live fingers)
+ *      and auto-computes wrist_length_m, palm_half_width_m, finger_length_m, tip_overhang_m.
+ *   3. Ultra-fast zero-reset hot paths: skips mj_resetData, mesh collision, and constraint
+ *      solvers during FK/CCD and 1 kHz M(q)/h(q,qdot) dynamics (~5-25 us per call).
  */
 
 #include <math.h>
@@ -10,31 +18,43 @@
 #include <string.h>
 #include <mujoco/mujoco.h>
 
-#define MAX_ARM_DOF 7
-#define MAX_ARM_LINKS 9
+#define MAX_ARM_DOF 8
+#define MAX_CHAIN_BODIES 16
+#define MAX_COLLISION_CAPSULES 32
+#define MAX_FINGERS 2
 
-static const char* ARM_JOINT_NAMES[MAX_ARM_DOF] = {
-    "j1", "j2", "j3", "j4", "j5", "j6", "j7"
-};
-static const char* ARM_ACT_NAMES[MAX_ARM_DOF] = {
-    "a1", "a2", "a3", "a4", "a5", "a6", "a7"
-};
-static const char* ARM_LINK_NAMES[MAX_ARM_LINKS] = {
-    "link0", "link1", "link2", "link3", "link4", "link5", "link6", "link7", "hand"
-};
+typedef struct {
+    int body_id;
+    uint16_t body_group;
+    uint8_t is_finger;
+    uint8_t _pad;
+    float radius_m;
+    float p0_local[3];
+    float p1_local[3];
+    char name[20];
+} LocalCapsule;
 
 typedef struct {
     mjModel* m;
     mjData* d;
     mjData* dyn_d;
     int ee_site_id;
+    int ee_body_id;
+    int dof;
+    int jnt_id[MAX_ARM_DOF];
     int qpos_adr[MAX_ARM_DOF];
     int dof_adr[MAX_ARM_DOF];
     int act_id[MAX_ARM_DOF];
-    int finger_qpos[2];
+    int n_fingers;
+    int finger_body_id[MAX_FINGERS];
+    int finger_jnt_id[MAX_FINGERS];
+    int finger_qpos[MAX_FINGERS];
     int grip_act_id;
-    int link_body_id[MAX_ARM_LINKS];
-    float link_radius[MAX_ARM_LINKS];
+    double grip_act_is_tendon;
+    int n_chain_bodies;
+    int chain_body_id[MAX_CHAIN_BODIES];
+    int n_capsules;
+    LocalCapsule capsules[MAX_COLLISION_CAPSULES];
     double* jacp_buf;
     double* jacr_buf;
     double* full_m_buf;
@@ -42,27 +62,64 @@ typedef struct {
 
 typedef struct {
     double timestamp_s;
+    int32_t dof;
+    int32_t _pad;
     double q[MAX_ARM_DOF];
     double qdot[MAX_ARM_DOF];
     double jaw_width_m;
 } FulcrumMjState;
 
 typedef struct {
+    float ax, ay, az;
+    float bx, by, bz;
+    float rad;
+    uint16_t group;
+    uint8_t is_finger;
+    uint8_t _pad;
+} FulcrumMjWorldCapsule;
+
+typedef struct {
     double ee_pos[3];
     double ee_mat[9];
+    int32_t dof;
+    int32_t n_capsules;
+    int32_t n_repulse_links;
+    int32_t _pad;
     double jp[3 * MAX_ARM_DOF];
     double jr[3 * MAX_ARM_DOF];
-    double link_pos[MAX_ARM_LINKS * 3];
-    float link_radius[MAX_ARM_LINKS];
-    double link_jacp[MAX_ARM_LINKS * 3 * MAX_ARM_DOF];
+    FulcrumMjWorldCapsule capsules[MAX_COLLISION_CAPSULES];
+    int32_t repulse_link_idx[MAX_CHAIN_BODIES];
+    double repulse_pos[MAX_CHAIN_BODIES * 3];
+    double repulse_jacp[MAX_CHAIN_BODIES * 3 * MAX_ARM_DOF];
 } FulcrumMjFk;
 
 typedef struct {
+    int32_t body_index;
+    uint16_t body_group;
+    uint8_t is_finger;
+    uint8_t _pad;
+    float radius_m;
+    float p0_local[3];
+    float p1_local[3];
+    char name[20];
+} FulcrumMjCapsuleMeta;
+
+typedef struct {
+    int32_t dof;
+    int32_t n_capsules;
+    double dt;
     double q_min[MAX_ARM_DOF];
     double q_max[MAX_ARM_DOF];
     double torque_limit[MAX_ARM_DOF];
-    double dt;
-    float link_radius[MAX_ARM_LINKS];
+    double gripper_min_width_m;
+    double gripper_max_width_m;
+    double gripper_finger_length_m;
+    double gripper_tip_overhang_m;
+    double gripper_finger_half_thick_m;
+    double gripper_palm_radius_m;
+    double wrist_length_m;
+    double palm_half_width_m;
+    FulcrumMjCapsuleMeta capsules[MAX_COLLISION_CAPSULES];
 } FulcrumMjLimits;
 
 typedef struct {
@@ -72,13 +129,177 @@ typedef struct {
     char name[32];
 } FulcrumMjSceneBody;
 
-FulcrumMj* fulcrum_mj_create_from_xml(const char* xml, char* err_buf, int err_len) {
-    mjVFS vfs;
-    mj_defaultVFS(&vfs);
-    mj_addBufferVFS(&vfs, "scene.xml", xml, (int)strlen(xml));
-    mjModel* m = mj_loadXML("scene.xml", &vfs, err_buf, err_len);
-    mj_deleteVFS(&vfs);
-    if (!m) {
+static void quat_rotate_vec3(const double q[4], const double v[3], double out[3]) {
+    double qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+    double tx = 2.0 * (qy * v[2] - qz * v[1]);
+    double ty = 2.0 * (qz * v[0] - qx * v[2]);
+    double tz = 2.0 * (qx * v[1] - qy * v[0]);
+    out[0] = v[0] + qw * tx + (qy * tz - qz * ty);
+    out[1] = v[1] + qw * ty + (qz * tx - qx * tz);
+    out[2] = v[2] + qw * tz + (qx * ty - qy * tx);
+}
+
+static void mat3_mul_vec3_f32(const double m[9], const double pos[3], const float v[3], float out[3]) {
+    out[0] = (float)(pos[0] + m[0] * v[0] + m[1] * v[1] + m[2] * v[2]);
+    out[1] = (float)(pos[1] + m[3] * v[0] + m[4] * v[1] + m[5] * v[2]);
+    out[2] = (float)(pos[2] + m[6] * v[0] + m[7] * v[1] + m[8] * v[2]);
+}
+
+/* Convert a MuJoCo box or mesh local AABB into a tight local capsule along its longest axis. */
+static void aabb_to_local_capsule(
+    const double center_g[3],
+    const double half_g[3],
+    const double geom_pos[3],
+    const double geom_quat[4],
+    float out_p0[3],
+    float out_p1[3],
+    float* out_r
+) {
+    double s[3] = {half_g[0], half_g[1], half_g[2]};
+    int max_axis = 0;
+    if (s[1] > s[max_axis]) max_axis = 1;
+    if (s[2] > s[max_axis]) max_axis = 2;
+
+    double r = 0.0;
+    for (int a = 0; a < 3; ++a) {
+        if (a != max_axis && s[a] > r) r = s[a];
+    }
+    if (r < 0.004) r = 0.004;
+    double half_seg = s[max_axis] - r;
+    if (half_seg < 0.0) half_seg = 0.0;
+
+    double lp0[3] = {center_g[0], center_g[1], center_g[2]};
+    double lp1[3] = {center_g[0], center_g[1], center_g[2]};
+    lp0[max_axis] -= half_seg;
+    lp1[max_axis] += half_seg;
+
+    double rp0[3], rp1[3];
+    quat_rotate_vec3(geom_quat, lp0, rp0);
+    quat_rotate_vec3(geom_quat, lp1, rp1);
+    for (int a = 0; a < 3; ++a) {
+        out_p0[a] = (float)(geom_pos[a] + rp0[a]);
+        out_p1[a] = (float)(geom_pos[a] + rp1[a]);
+    }
+    *out_r = (float)r;
+}
+
+static void extract_body_capsules(FulcrumMj* ctx, int body_id, uint16_t group, uint8_t is_finger) {
+    const mjModel* m = ctx->m;
+    const char* bname = mj_id2name(m, mjOBJ_BODY, body_id);
+    if (!bname) bname = "link";
+
+    int gstart = m->body_geomadr[body_id];
+    int gnum = m->body_geomnum[body_id];
+    if (gstart < 0 || gnum <= 0) return;
+
+    // Prefer physical collision geoms (group != 2 or contype != 0); fallback to any non-plane geom.
+    int has_collision_geom = 0;
+    for (int g = gstart; g < gstart + gnum; ++g) {
+        if (m->geom_type[g] == mjGEOM_PLANE) continue;
+        if (m->geom_contype[g] != 0 || m->geom_conaffinity[g] != 0 || m->geom_group[g] == 3) {
+            has_collision_geom = 1;
+            break;
+        }
+    }
+
+    for (int g = gstart; g < gstart + gnum && ctx->n_capsules < MAX_COLLISION_CAPSULES; ++g) {
+        int gtype = m->geom_type[g];
+        if (gtype == mjGEOM_PLANE) continue;
+        if (has_collision_geom) {
+            int is_col = (m->geom_contype[g] != 0 || m->geom_conaffinity[g] != 0 || m->geom_group[g] == 3);
+            if (!is_col) continue;
+        }
+
+        const double* gpos = m->geom_pos + 3 * g;
+        const double* gquat = m->geom_quat + 4 * g;
+        const double* gsize = m->geom_size + 3 * g;
+
+        LocalCapsule cap;
+        memset(&cap, 0, sizeof(cap));
+        cap.body_id = body_id;
+        cap.body_group = group;
+        cap.is_finger = is_finger;
+        const char* gname = mj_id2name(m, mjOBJ_GEOM, g);
+        const char* label = (gname && gname[0]) ? gname : bname;
+        strncpy(cap.name, label, sizeof(cap.name) - 1);
+
+        if (gtype == mjGEOM_CAPSULE || gtype == mjGEOM_CYLINDER) {
+            double r = gsize[0];
+            double h = gsize[1];
+            double lp0[3] = {0.0, 0.0, -h};
+            double lp1[3] = {0.0, 0.0, +h};
+            double rp0[3], rp1[3];
+            quat_rotate_vec3(gquat, lp0, rp0);
+            quat_rotate_vec3(gquat, lp1, rp1);
+            for (int a = 0; a < 3; ++a) {
+                cap.p0_local[a] = (float)(gpos[a] + rp0[a]);
+                cap.p1_local[a] = (float)(gpos[a] + rp1[a]);
+            }
+            cap.radius_m = (float)r;
+        } else if (gtype == mjGEOM_SPHERE) {
+            for (int a = 0; a < 3; ++a) {
+                cap.p0_local[a] = (float)gpos[a];
+                cap.p1_local[a] = (float)gpos[a];
+            }
+            cap.radius_m = (float)gsize[0];
+        } else if (gtype == mjGEOM_BOX) {
+            double zero[3] = {0.0, 0.0, 0.0};
+            aabb_to_local_capsule(zero, gsize, gpos, gquat, cap.p0_local, cap.p1_local, &cap.radius_m);
+        } else if (gtype == mjGEOM_MESH) {
+            int mid = m->geom_dataid[g];
+            if (mid < 0 || mid >= m->nmesh) continue;
+            int vadr = m->mesh_vertadr[mid];
+            int vnum = m->mesh_vertnum[mid];
+            if (vnum <= 0) continue;
+            double bmin[3] = {1e9, 1e9, 1e9};
+            double bmax[3] = {-1e9, -1e9, -1e9};
+            for (int v = 0; v < vnum; ++v) {
+                const float* vp = m->mesh_vert + 3 * (vadr + v);
+                for (int a = 0; a < 3; ++a) {
+                    if (vp[a] < bmin[a]) bmin[a] = vp[a];
+                    if (vp[a] > bmax[a]) bmax[a] = vp[a];
+                }
+            }
+            double center[3], half[3];
+            for (int a = 0; a < 3; ++a) {
+                center[a] = 0.5 * (bmin[a] + bmax[a]);
+                half[a] = 0.5 * (bmax[a] - bmin[a]);
+            }
+            aabb_to_local_capsule(center, half, gpos, gquat, cap.p0_local, cap.p1_local, &cap.radius_m);
+        } else {
+            continue;
+        }
+        ctx->capsules[ctx->n_capsules++] = cap;
+    }
+}
+
+static int find_joint_actuator(const mjModel* m, int jnt_id) {
+    for (int a = 0; a < m->nu; ++a) {
+        if (m->actuator_trntype[a] == mjTRN_JOINT && m->actuator_trnid[2 * a] == jnt_id) {
+            return a;
+        }
+    }
+    return -1;
+}
+
+static int find_gripper_actuator(const mjModel* m, const int* finger_jnts, int n_fingers) {
+    // Prefer tendon actuator (e.g. Panda `split` / `grip_split`) if present.
+    for (int a = 0; a < m->nu; ++a) {
+        if (m->actuator_trntype[a] == mjTRN_TENDON) {
+            return a;
+        }
+    }
+    if (n_fingers > 0) {
+        return find_joint_actuator(m, finger_jnts[0]);
+    }
+    return -1;
+}
+
+static FulcrumMj* fulcrum_mj_init_model(mjModel* m, const char* ee_site_name, char* err_buf, int err_len) {
+    int site_id = mj_name2id(m, mjOBJ_SITE, ee_site_name ? ee_site_name : "ee_tip");
+    if (site_id < 0) {
+        snprintf(err_buf, (size_t)err_len, "ee_site '%s' not found in MuJoCo model", ee_site_name ? ee_site_name : "ee_tip");
+        mj_deleteModel(m);
         return NULL;
     }
 
@@ -86,39 +307,94 @@ FulcrumMj* fulcrum_mj_create_from_xml(const char* xml, char* err_buf, int err_le
     ctx->m = m;
     ctx->d = mj_makeData(m);
     ctx->dyn_d = mj_makeData(m);
-    ctx->ee_site_id = mj_name2id(m, mjOBJ_SITE, "ee_tip");
-    ctx->grip_act_id = mj_name2id(m, mjOBJ_ACTUATOR, "grip_act");
-    ctx->finger_qpos[0] = m->jnt_qposadr[mj_name2id(m, mjOBJ_JOINT, "finger_left")];
-    ctx->finger_qpos[1] = m->jnt_qposadr[mj_name2id(m, mjOBJ_JOINT, "finger_right")];
+    ctx->ee_site_id = site_id;
+    ctx->ee_body_id = m->site_bodyid[site_id];
+    ctx->grip_act_id = -1;
 
-    for (int i = 0; i < MAX_ARM_DOF; ++i) {
-        int jid = mj_name2id(m, mjOBJ_JOINT, ARM_JOINT_NAMES[i]);
-        ctx->qpos_adr[i] = m->jnt_qposadr[jid];
-        ctx->dof_adr[i] = m->jnt_dofadr[jid];
-        ctx->act_id[i] = mj_name2id(m, mjOBJ_ACTUATOR, ARM_ACT_NAMES[i]);
+    // 1. Walk UP from ee_body_id to worldbody (0) to discover exact kinematic chain.
+    int rev[MAX_CHAIN_BODIES];
+    int n_rev = 0;
+    int cur = ctx->ee_body_id;
+    while (cur > 0 && n_rev < MAX_CHAIN_BODIES) {
+        rev[n_rev++] = cur;
+        cur = m->body_parentid[cur];
     }
+    for (int i = 0; i < n_rev; ++i) {
+        ctx->chain_body_id[i] = rev[n_rev - 1 - i];
+    }
+    ctx->n_chain_bodies = n_rev;
 
-    // Derive link collision capsule radii directly from MuJoCo geom sizes (zero hardcoded radii!).
-    for (int i = 0; i < MAX_ARM_LINKS; ++i) {
-        int bid = mj_name2id(m, mjOBJ_BODY, ARM_LINK_NAMES[i]);
-        ctx->link_body_id[i] = bid;
-        float max_r = 0.02f;
-        if (bid >= 0) {
-            int gstart = m->body_geomadr[bid];
-            int gnum = m->body_geomnum[bid];
-            for (int g = gstart; g < gstart + gnum; ++g) {
-                float r = (float)m->geom_size[3 * g];
-                if (r > max_r) max_r = r;
+    // 2. Discover arm hinge joints (any DOF 1..=8) and their actuators along the chain.
+    for (int i = 0; i < ctx->n_chain_bodies && ctx->dof < MAX_ARM_DOF; ++i) {
+        int bid = ctx->chain_body_id[i];
+        int jstart = m->body_jntadr[bid];
+        int jnum = m->body_jntnum[bid];
+        for (int j = jstart; j < jstart + jnum && ctx->dof < MAX_ARM_DOF; ++j) {
+            if (m->jnt_type[j] == mjJNT_HINGE) {
+                int idx = ctx->dof++;
+                ctx->jnt_id[idx] = j;
+                ctx->qpos_adr[idx] = m->jnt_qposadr[j];
+                ctx->dof_adr[idx] = m->jnt_dofadr[j];
+                ctx->act_id[idx] = find_joint_actuator(m, j);
             }
         }
-        ctx->link_radius[i] = max_r;
+    }
+    if (ctx->dof <= 0) {
+        snprintf(err_buf, (size_t)err_len, "no arm hinge joints found on chain to ee_site");
+        mj_deleteData(ctx->dyn_d);
+        mj_deleteData(ctx->d);
+        mj_deleteModel(m);
+        free(ctx);
+        return NULL;
+    }
+
+    // 3. Discover live sliding gripper fingers attached under ee_body_id.
+    for (int b = 1; b < m->nbody && ctx->n_fingers < MAX_FINGERS; ++b) {
+        if (m->body_parentid[b] != ctx->ee_body_id) continue;
+        int jstart = m->body_jntadr[b];
+        int jnum = m->body_jntnum[b];
+        for (int j = jstart; j < jstart + jnum; ++j) {
+            if (m->jnt_type[j] == mjJNT_SLIDE) {
+                int f = ctx->n_fingers++;
+                ctx->finger_body_id[f] = b;
+                ctx->finger_jnt_id[f] = j;
+                ctx->finger_qpos[f] = m->jnt_qposadr[j];
+                break;
+            }
+        }
+    }
+    ctx->grip_act_id = find_gripper_actuator(m, ctx->finger_jnt_id, ctx->n_fingers);
+
+    // 4. Auto-extract exact multi-geom local collision capsules for EVERY chain link + live fingers!
+    for (int i = 0; i < ctx->n_chain_bodies; ++i) {
+        extract_body_capsules(ctx, ctx->chain_body_id[i], (uint16_t)i, 0);
+    }
+    for (int f = 0; f < ctx->n_fingers; ++f) {
+        extract_body_capsules(ctx, ctx->finger_body_id[f], (uint16_t)ctx->n_chain_bodies, 1);
     }
 
     ctx->jacp_buf = (double*)calloc((size_t)(3 * m->nv), sizeof(double));
     ctx->jacr_buf = (double*)calloc((size_t)(3 * m->nv), sizeof(double));
     ctx->full_m_buf = (double*)calloc((size_t)(m->nv * m->nv), sizeof(double));
     mj_forward(ctx->m, ctx->d);
+    mj_forward(ctx->m, ctx->dyn_d);
     return ctx;
+}
+
+FulcrumMj* fulcrum_mj_create_from_xml(const char* xml, const char* ee_site_name, char* err_buf, int err_len) {
+    mjVFS vfs;
+    mj_defaultVFS(&vfs);
+    mj_addBufferVFS(&vfs, "scene.xml", xml, (int)strlen(xml));
+    mjModel* m = mj_loadXML("scene.xml", &vfs, err_buf, err_len);
+    mj_deleteVFS(&vfs);
+    if (!m) return NULL;
+    return fulcrum_mj_init_model(m, ee_site_name, err_buf, err_len);
+}
+
+FulcrumMj* fulcrum_mj_create_from_path(const char* xml_path, const char* ee_site_name, char* err_buf, int err_len) {
+    mjModel* m = mj_loadXML(xml_path, NULL, err_buf, err_len);
+    if (!m) return NULL;
+    return fulcrum_mj_init_model(m, ee_site_name, err_buf, err_len);
 }
 
 void fulcrum_mj_destroy(FulcrumMj* ctx) {
@@ -132,129 +408,345 @@ void fulcrum_mj_destroy(FulcrumMj* ctx) {
     free(ctx);
 }
 
-void fulcrum_mj_reset(FulcrumMj* ctx, const double q_init[MAX_ARM_DOF], int settle_steps) {
+static double max_finger_open_one(const FulcrumMj* ctx) {
+    if (ctx->n_fingers <= 0) return 0.04;
+    int jid = ctx->finger_jnt_id[0];
+    double hi = ctx->m->jnt_range[2 * jid + 1];
+    return hi > 1e-4 ? hi : 0.04;
+}
+
+static void apply_gripper_ctrl(FulcrumMj* ctx, double gripper_width_m) {
+    if (ctx->grip_act_id < 0) return;
+    double half_w = 0.5 * gripper_width_m;
+    double max_one = max_finger_open_one(ctx);
+    if (half_w < 0.0) half_w = 0.0;
+    if (half_w > max_one) half_w = max_one;
+    // Handle both standard 0..0.04 position actuators and Panda 0..255 general actuators!
+    double cr_hi = ctx->m->actuator_ctrlrange[2 * ctx->grip_act_id + 1];
+    if (cr_hi > 1.0) {
+        ctx->d->ctrl[ctx->grip_act_id] = (half_w / max_one) * cr_hi;
+    } else {
+        ctx->d->ctrl[ctx->grip_act_id] = half_w;
+    }
+}
+
+void fulcrum_mj_reset(FulcrumMj* ctx, const double* q_init, int n_q, int settle_steps) {
     mj_resetData(ctx->m, ctx->d);
-    for (int i = 0; i < MAX_ARM_DOF; ++i) {
+    double max_one = max_finger_open_one(ctx);
+    for (int i = 0; i < ctx->dof && i < n_q; ++i) {
         ctx->d->qpos[ctx->qpos_adr[i]] = q_init[i];
     }
-    ctx->d->qpos[ctx->finger_qpos[0]] = 0.04;
-    ctx->d->qpos[ctx->finger_qpos[1]] = 0.04;
+    for (int f = 0; f < ctx->n_fingers; ++f) {
+        ctx->d->qpos[ctx->finger_qpos[f]] = max_one;
+    }
     mj_forward(ctx->m, ctx->d);
 
     for (int s = 0; s < settle_steps; ++s) {
         mj_forward(ctx->m, ctx->d);
-        for (int i = 0; i < MAX_ARM_DOF; ++i) {
+        for (int i = 0; i < ctx->dof; ++i) {
             int dof = ctx->dof_adr[i];
-            double qerr = q_init[i] - ctx->d->qpos[ctx->qpos_adr[i]];
+            double qerr = (i < n_q ? q_init[i] : 0.0) - ctx->d->qpos[ctx->qpos_adr[i]];
             double tau = 60.0 * qerr - 12.0 * ctx->d->qvel[dof] + ctx->d->qfrc_bias[dof];
-            ctx->d->ctrl[ctx->act_id[i]] = tau;
+            if (ctx->act_id[i] >= 0) ctx->d->ctrl[ctx->act_id[i]] = tau;
         }
-        ctx->d->ctrl[ctx->grip_act_id] = 0.04;
+        apply_gripper_ctrl(ctx, 2.0 * max_one);
         mj_step(ctx->m, ctx->d);
     }
     mj_forward(ctx->m, ctx->d);
+    // Sync dyn_d once so fast zero-reset FK/dynamics never sees stale finger or object state.
+    memcpy(ctx->dyn_d->qpos, ctx->d->qpos, (size_t)ctx->m->nq * sizeof(double));
+    memset(ctx->dyn_d->qvel, 0, (size_t)ctx->m->nv * sizeof(double));
+    mj_kinematics(ctx->m, ctx->dyn_d);
 }
 
 void fulcrum_mj_get_limits(const FulcrumMj* ctx, FulcrumMjLimits* out) {
-    out->dt = ctx->m->opt.timestep;
-    for (int i = 0; i < MAX_ARM_DOF; ++i) {
-        int jid = mj_name2id(ctx->m, mjOBJ_JOINT, ARM_JOINT_NAMES[i]);
-        out->q_min[i] = ctx->m->jnt_range[2 * jid];
-        out->q_max[i] = ctx->m->jnt_range[2 * jid + 1];
+    memset(out, 0, sizeof(*out));
+    const mjModel* m = ctx->m;
+    out->dof = ctx->dof;
+    out->n_capsules = ctx->n_capsules;
+    out->dt = m->opt.timestep;
+
+    for (int i = 0; i < ctx->dof; ++i) {
+        int jid = ctx->jnt_id[i];
+        out->q_min[i] = m->jnt_range[2 * jid];
+        out->q_max[i] = m->jnt_range[2 * jid + 1];
         int aid = ctx->act_id[i];
-        out->torque_limit[i] = fabs(ctx->m->actuator_ctrlrange[2 * aid + 1]);
+        if (aid >= 0) {
+            double hi = fabs(m->actuator_ctrlrange[2 * aid + 1]);
+            double lo = fabs(m->actuator_ctrlrange[2 * aid]);
+            out->torque_limit[i] = (hi > lo ? hi : lo);
+            if (out->torque_limit[i] <= 0.0) out->torque_limit[i] = 87.0;
+        } else {
+            out->torque_limit[i] = 87.0;
+        }
     }
-    for (int i = 0; i < MAX_ARM_LINKS; ++i) {
-        out->link_radius[i] = ctx->link_radius[i];
+
+    // Auto-derive gripper opening range directly from finger slide joints.
+    double jaw_max = 0.0;
+    for (int f = 0; f < ctx->n_fingers; ++f) {
+        int jid = ctx->finger_jnt_id[f];
+        jaw_max += fmax(0.0, m->jnt_range[2 * jid + 1]);
     }
+    out->gripper_min_width_m = 0.0;
+    out->gripper_max_width_m = jaw_max > 1e-4 ? jaw_max : 0.08;
+
+    // Auto-derive wrist_length_m, palm_half_width_m, finger_length_m, finger_tip_overhang_m from mjModel!
+    const double* ee_pos = ctx->d->site_xpos + 3 * ctx->ee_site_id;
+    const double* ee_mat = ctx->d->site_xmat + 9 * ctx->ee_site_id;
+    // Approach axis (+Z of ee_site in world frame)
+    double z_ee[3] = {ee_mat[2], ee_mat[5], ee_mat[8]};
+
+    // Wrist length: distance from wrist joint body (parent of hand, or last hinge body) to ee_tip.
+    int wrist_bid = (ctx->n_chain_bodies >= 2) ? ctx->chain_body_id[ctx->n_chain_bodies - 2] : ctx->ee_body_id;
+    const double* wrist_pos = ctx->d->xpos + 3 * wrist_bid;
+    double dwx = ee_pos[0] - wrist_pos[0];
+    double dwy = ee_pos[1] - wrist_pos[1];
+    double dwz = ee_pos[2] - wrist_pos[2];
+    out->wrist_length_m = sqrt(dwx * dwx + dwy * dwy + dwz * dwz);
+    if (out->wrist_length_m < 0.05) out->wrist_length_m = 0.14;
+
+    // Palm half-width & palm radius directly from ee_body's extracted collision capsules.
+    double max_palm_half = 0.035;
+    double palm_rad = 0.025;
+    double min_finger_z_along_ee = 1e9;
+    double max_finger_z_along_ee = -1e9;
+    double finger_half_thick = 0.006;
+
+    for (int i = 0; i < ctx->n_capsules; ++i) {
+        const LocalCapsule* lc = &ctx->capsules[i];
+        out->capsules[i].body_index = lc->body_id;
+        out->capsules[i].body_group = lc->body_group;
+        out->capsules[i].is_finger = lc->is_finger;
+        out->capsules[i].radius_m = lc->radius_m;
+        memcpy(out->capsules[i].p0_local, lc->p0_local, 3 * sizeof(float));
+        memcpy(out->capsules[i].p1_local, lc->p1_local, 3 * sizeof(float));
+        memcpy(out->capsules[i].name, lc->name, sizeof(lc->name));
+
+        if (lc->body_id == ctx->ee_body_id) {
+            double dx = lc->p1_local[0] - lc->p0_local[0];
+            double dy = lc->p1_local[1] - lc->p0_local[1];
+            double dz = lc->p1_local[2] - lc->p0_local[2];
+            double half_span = 0.5 * sqrt(dx * dx + dy * dy + dz * dz) + lc->radius_m;
+            if (half_span > max_palm_half) max_palm_half = half_span;
+            if (lc->radius_m > palm_rad) palm_rad = lc->radius_m;
+        }
+        if (lc->is_finger) {
+            float w0[3], w1[3];
+            mat3_mul_vec3_f32(ctx->d->xmat + 9 * lc->body_id, ctx->d->xpos + 3 * lc->body_id, lc->p0_local, w0);
+            mat3_mul_vec3_f32(ctx->d->xmat + 9 * lc->body_id, ctx->d->xpos + 3 * lc->body_id, lc->p1_local, w1);
+            double proj0 = (w0[0] - ee_pos[0]) * z_ee[0] + (w0[1] - ee_pos[1]) * z_ee[1] + (w0[2] - ee_pos[2]) * z_ee[2];
+            double proj1 = (w1[0] - ee_pos[0]) * z_ee[0] + (w1[1] - ee_pos[1]) * z_ee[1] + (w1[2] - ee_pos[2]) * z_ee[2];
+            double lo = fmin(proj0, proj1) - lc->radius_m;
+            double hi = fmax(proj0, proj1) + lc->radius_m;
+            if (lo < min_finger_z_along_ee) min_finger_z_along_ee = lo;
+            if (hi > max_finger_z_along_ee) max_finger_z_along_ee = hi;
+            if (lc->radius_m > 0.002 && lc->radius_m < 0.03) finger_half_thick = lc->radius_m;
+        }
+    }
+
+    out->palm_half_width_m = max_palm_half;
+    out->gripper_palm_radius_m = palm_rad;
+    out->gripper_finger_half_thick_m = finger_half_thick;
+
+    // Usable finger throat depth from finger mounting base (hand palm bottom) to ee_tip.
+    double throat_depth = (min_finger_z_along_ee < 0.0) ? fabs(min_finger_z_along_ee) : 0.035;
+    if (ctx->n_fingers > 0) {
+        const double* fpos = ctx->d->xpos + 3 * ctx->finger_body_id[0];
+        double df = (ee_pos[0] - fpos[0]) * z_ee[0] + (ee_pos[1] - fpos[1]) * z_ee[1] + (ee_pos[2] - fpos[2]) * z_ee[2];
+        if (fabs(df) > throat_depth) throat_depth = fabs(df);
+    }
+    out->gripper_finger_length_m = throat_depth;
+    // Finger tip protrusion past ee_tip along +Z_ee (never lets tips smack the table!).
+    out->gripper_tip_overhang_m = (max_finger_z_along_ee > 0.0) ? max_finger_z_along_ee : 0.015;
 }
 
 void fulcrum_mj_get_state(const FulcrumMj* ctx, FulcrumMjState* out) {
     out->timestamp_s = ctx->d->time;
+    out->dof = ctx->dof;
+    out->_pad = 0;
     for (int i = 0; i < MAX_ARM_DOF; ++i) {
-        out->q[i] = ctx->d->qpos[ctx->qpos_adr[i]];
-        out->qdot[i] = ctx->d->qvel[ctx->dof_adr[i]];
+        if (i < ctx->dof) {
+            out->q[i] = ctx->d->qpos[ctx->qpos_adr[i]];
+            out->qdot[i] = ctx->d->qvel[ctx->dof_adr[i]];
+        } else {
+            out->q[i] = 0.0;
+            out->qdot[i] = 0.0;
+        }
     }
-    out->jaw_width_m = ctx->d->qpos[ctx->finger_qpos[0]] + ctx->d->qpos[ctx->finger_qpos[1]];
+    double jaw = 0.0;
+    for (int f = 0; f < ctx->n_fingers; ++f) {
+        jaw += ctx->d->qpos[ctx->finger_qpos[f]];
+    }
+    out->jaw_width_m = jaw;
 }
 
-void fulcrum_mj_fk(FulcrumMj* ctx, const double q[MAX_ARM_DOF], FulcrumMjFk* out) {
-    mj_resetData(ctx->m, ctx->dyn_d);
-    for (int i = 0; i < MAX_ARM_DOF; ++i) {
+static void fill_world_capsules_from_data(const FulcrumMj* ctx, const mjData* d, FulcrumMjWorldCapsule* out) {
+    for (int i = 0; i < ctx->n_capsules; ++i) {
+        const LocalCapsule* lc = &ctx->capsules[i];
+        const double* bpos = d->xpos + 3 * lc->body_id;
+        const double* bmat = d->xmat + 9 * lc->body_id;
+        float w0[3], w1[3];
+        mat3_mul_vec3_f32(bmat, bpos, lc->p0_local, w0);
+        mat3_mul_vec3_f32(bmat, bpos, lc->p1_local, w1);
+        out[i].ax = w0[0];
+        out[i].ay = w0[1];
+        out[i].az = w0[2];
+        out[i].bx = w1[0];
+        out[i].by = w1[1];
+        out[i].bz = w1[2];
+        out[i].rad = lc->radius_m;
+        out[i].group = lc->body_group;
+        out[i].is_finger = lc->is_finger;
+        out[i]._pad = 0;
+    }
+}
+
+/*
+ * Ultra-fast CCD kinematics: NO mj_resetData, NO Jacobians, NO collision!
+ * Updates ONLY arm q + live finger width and calls mj_kinematics (~3 us).
+ */
+int fulcrum_mj_fk_capsules(
+    FulcrumMj* ctx,
+    const double* q,
+    double ee_pos_out[3],
+    double ee_mat_out[9],
+    FulcrumMjWorldCapsule* caps_out
+) {
+    for (int i = 0; i < ctx->dof; ++i) {
         ctx->dyn_d->qpos[ctx->qpos_adr[i]] = q[i];
     }
+    for (int f = 0; f < ctx->n_fingers; ++f) {
+        ctx->dyn_d->qpos[ctx->finger_qpos[f]] = ctx->d->qpos[ctx->finger_qpos[f]];
+    }
     mj_kinematics(ctx->m, ctx->dyn_d);
-    mj_comPos(ctx->m, ctx->dyn_d);
+    memcpy(ee_pos_out, ctx->dyn_d->site_xpos + 3 * ctx->ee_site_id, 3 * sizeof(double));
+    memcpy(ee_mat_out, ctx->dyn_d->site_xmat + 9 * ctx->ee_site_id, 9 * sizeof(double));
+    fill_world_capsules_from_data(ctx, ctx->dyn_d, caps_out);
+    return ctx->n_capsules;
+}
 
-    memcpy(out->ee_pos, ctx->dyn_d->site_xpos + 3 * ctx->ee_site_id, 3 * sizeof(double));
-    memcpy(out->ee_mat, ctx->dyn_d->site_xmat + 9 * ctx->ee_site_id, 9 * sizeof(double));
+static void fill_fk_from_data(FulcrumMj* ctx, mjData* d, FulcrumMjFk* out) {
+    out->dof = ctx->dof;
+    out->n_capsules = ctx->n_capsules;
+    memcpy(out->ee_pos, d->site_xpos + 3 * ctx->ee_site_id, 3 * sizeof(double));
+    memcpy(out->ee_mat, d->site_xmat + 9 * ctx->ee_site_id, 9 * sizeof(double));
 
-    mj_jacSite(ctx->m, ctx->dyn_d, ctx->jacp_buf, ctx->jacr_buf, ctx->ee_site_id);
+    mj_jacSite(ctx->m, d, ctx->jacp_buf, ctx->jacr_buf, ctx->ee_site_id);
     int nv = ctx->m->nv;
     for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < MAX_ARM_DOF; ++c) {
+        for (int c = 0; c < ctx->dof; ++c) {
             int dof = ctx->dof_adr[c];
-            out->jp[r * MAX_ARM_DOF + c] = ctx->jacp_buf[r * nv + dof];
-            out->jr[r * MAX_ARM_DOF + c] = ctx->jacr_buf[r * nv + dof];
+            out->jp[r * ctx->dof + c] = ctx->jacp_buf[r * nv + dof];
+            out->jr[r * ctx->dof + c] = ctx->jacr_buf[r * nv + dof];
         }
     }
 
-    for (int l = 0; l < MAX_ARM_LINKS; ++l) {
-        int bid = ctx->link_body_id[l];
-        out->link_radius[l] = ctx->link_radius[l];
-        if (bid >= 0) {
-            memcpy(out->link_pos + 3 * l, ctx->dyn_d->xpos + 3 * bid, 3 * sizeof(double));
-            mj_jacBody(ctx->m, ctx->dyn_d, ctx->jacp_buf, NULL, bid);
+    fill_world_capsules_from_data(ctx, d, out->capsules);
+
+    // Expose mid-chain elbow/forearm link Jacobians only when redundant (dof > 6) for null-space repulsion.
+    int n_rep = 0;
+    if (ctx->dof > 6) {
+        int start = ctx->n_chain_bodies >= 5 ? 3 : 1;
+        int end = ctx->n_chain_bodies - 1; // up to wrist (exclude hand)
+        for (int l = start; l < end && n_rep < MAX_CHAIN_BODIES; ++l) {
+            int bid = ctx->chain_body_id[l];
+            out->repulse_link_idx[n_rep] = l;
+            memcpy(out->repulse_pos + 3 * n_rep, d->xpos + 3 * bid, 3 * sizeof(double));
+            mj_jacBody(ctx->m, d, ctx->jacp_buf, NULL, bid);
             for (int r = 0; r < 3; ++r) {
-                for (int c = 0; c < MAX_ARM_DOF; ++c) {
+                for (int c = 0; c < ctx->dof; ++c) {
                     int dof = ctx->dof_adr[c];
-                    out->link_jacp[(l * 3 + r) * MAX_ARM_DOF + c] = ctx->jacp_buf[r * nv + dof];
+                    out->repulse_jacp[(n_rep * 3 + r) * ctx->dof + c] = ctx->jacp_buf[r * nv + dof];
                 }
             }
+            n_rep++;
+        }
+    }
+    out->n_repulse_links = n_rep;
+}
+
+void fulcrum_mj_fk(FulcrumMj* ctx, const double* q, FulcrumMjFk* out) {
+    for (int i = 0; i < ctx->dof; ++i) {
+        ctx->dyn_d->qpos[ctx->qpos_adr[i]] = q[i];
+    }
+    for (int f = 0; f < ctx->n_fingers; ++f) {
+        ctx->dyn_d->qpos[ctx->finger_qpos[f]] = ctx->d->qpos[ctx->finger_qpos[f]];
+    }
+    mj_kinematics(ctx->m, ctx->dyn_d);
+    mj_comPos(ctx->m, ctx->dyn_d);
+    fill_fk_from_data(ctx, ctx->dyn_d, out);
+}
+
+static void compute_collision_free_dynamics(
+    FulcrumMj* ctx,
+    const double* q,
+    const double* qdot,
+    double* out_m,
+    double* out_h
+) {
+    for (int i = 0; i < ctx->dof; ++i) {
+        ctx->dyn_d->qpos[ctx->qpos_adr[i]] = q[i];
+        ctx->dyn_d->qvel[ctx->dof_adr[i]] = qdot[i];
+    }
+    for (int f = 0; f < ctx->n_fingers; ++f) {
+        ctx->dyn_d->qpos[ctx->finger_qpos[f]] = ctx->d->qpos[ctx->finger_qpos[f]];
+        ctx->dyn_d->qvel[ctx->m->jnt_dofadr[ctx->finger_jnt_id[f]]] = 0.0;
+    }
+    // Exact collision-free rigid-body dynamics: NO mj_resetData, NO mesh collision, NO constraints!
+    mj_kinematics(ctx->m, ctx->dyn_d);
+    mj_comPos(ctx->m, ctx->dyn_d);
+    mj_crb(ctx->m, ctx->dyn_d);
+    mj_comVel(ctx->m, ctx->dyn_d);
+    mj_passive(ctx->m, ctx->dyn_d);
+    mj_rne(ctx->m, ctx->dyn_d, 0, ctx->dyn_d->qfrc_bias);
+    mj_fullM(ctx->m, ctx->dyn_d, ctx->full_m_buf);
+
+    int nv = ctx->m->nv;
+    for (int r = 0; r < ctx->dof; ++r) {
+        int dr = ctx->dof_adr[r];
+        out_h[r] = ctx->dyn_d->qfrc_bias[dr] - ctx->dyn_d->qfrc_passive[dr];
+        for (int c = 0; c < ctx->dof; ++c) {
+            out_m[r * ctx->dof + c] = ctx->full_m_buf[dr * nv + ctx->dof_adr[c]];
         }
     }
 }
 
 void fulcrum_mj_dynamics(
     FulcrumMj* ctx,
-    const double q[MAX_ARM_DOF],
-    const double qdot[MAX_ARM_DOF],
-    double out_m[MAX_ARM_DOF * MAX_ARM_DOF],
-    double out_h[MAX_ARM_DOF]
+    const double* q,
+    const double* qdot,
+    double* out_m,
+    double* out_h
 ) {
-    mj_resetData(ctx->m, ctx->dyn_d);
-    for (int i = 0; i < MAX_ARM_DOF; ++i) {
-        ctx->dyn_d->qpos[ctx->qpos_adr[i]] = q[i];
-        ctx->dyn_d->qvel[ctx->dof_adr[i]] = qdot[i];
-    }
-    mj_forward(ctx->m, ctx->dyn_d);
-    mj_fullM(ctx->m, ctx->dyn_d, ctx->full_m_buf);
-    int nv = ctx->m->nv;
-    for (int r = 0; r < MAX_ARM_DOF; ++r) {
-        int dr = ctx->dof_adr[r];
-        out_h[r] = ctx->dyn_d->qfrc_bias[dr] - ctx->dyn_d->qfrc_passive[dr];
-        for (int c = 0; c < MAX_ARM_DOF; ++c) {
-            out_m[r * MAX_ARM_DOF + c] = ctx->full_m_buf[dr * nv + ctx->dof_adr[c]];
-        }
-    }
-}
-
-void fulcrum_mj_step_torque(FulcrumMj* ctx, const double tau[MAX_ARM_DOF], double gripper_width_m) {
-    for (int i = 0; i < MAX_ARM_DOF; ++i) {
-        ctx->d->ctrl[ctx->act_id[i]] = tau[i];
-    }
-    double half_w = 0.5 * gripper_width_m;
-    if (half_w < 0.0) half_w = 0.0;
-    if (half_w > 0.04) half_w = 0.04;
-    ctx->d->ctrl[ctx->grip_act_id] = half_w;
-    mj_step(ctx->m, ctx->d);
+    compute_collision_free_dynamics(ctx, q, qdot, out_m, out_h);
 }
 
 /*
- * Sample observable free-object geometries (name prefix "obj_") for depth-point synthesis
- * and test verification. Robot manipulation never receives these names; System 2 receives
- * unlabeled 3D point clouds + geometric clusters.
+ * Single fused 1 kHz control-loop call: computes live state + exact FK + collision-free M/h
+ * in ONE pass on dyn_d (~15-25 us even on 67-mesh Franka Panda!).
  */
+void fulcrum_mj_live_kin_and_dyn(
+    FulcrumMj* ctx,
+    FulcrumMjState* out_state,
+    FulcrumMjFk* out_fk,
+    double* out_m,
+    double* out_h
+) {
+    fulcrum_mj_get_state(ctx, out_state);
+    compute_collision_free_dynamics(ctx, out_state->q, out_state->qdot, out_m, out_h);
+    fill_fk_from_data(ctx, ctx->dyn_d, out_fk);
+}
+
+void fulcrum_mj_step_torque(FulcrumMj* ctx, const double* tau, double gripper_width_m) {
+    for (int i = 0; i < ctx->dof; ++i) {
+        if (ctx->act_id[i] >= 0) {
+            ctx->d->ctrl[ctx->act_id[i]] = tau[i];
+        }
+    }
+    apply_gripper_ctrl(ctx, gripper_width_m);
+    mj_step(ctx->m, ctx->d);
+}
+
 int fulcrum_mj_list_scene_objects(const FulcrumMj* ctx, FulcrumMjSceneBody* out, int max_count) {
     int n = 0;
     for (int b = 1; b < ctx->m->nbody && n < max_count; ++b) {
@@ -274,21 +766,22 @@ int fulcrum_mj_list_scene_objects(const FulcrumMj* ctx, FulcrumMjSceneBody* out,
         out[n].half_extents[2] = (float)ctx->m->geom_size[3 * g + 2];
         strncpy(out[n].name, name, 31);
         out[n].name[31] = '\0';
-        n += 1;
+        n++;
     }
     return n;
 }
 
-/* Simulate a human physically moving a tabletop object live during testing. */
 int fulcrum_mj_nudge_body(FulcrumMj* ctx, const char* body_name, double x, double y, double z) {
-    int bid = mj_name2id(ctx->m, mjOBJ_BODY, body_name);
-    if (bid < 0) return -1;
-    int jid = ctx->m->body_jntadr[bid];
-    if (jid < 0 || ctx->m->jnt_type[jid] != mjJNT_FREE) return -2;
-    int adr = ctx->m->jnt_qposadr[jid];
-    ctx->d->qpos[adr + 0] = x;
-    ctx->d->qpos[adr + 1] = y;
-    ctx->d->qpos[adr + 2] = z;
+    int b = mj_name2id(ctx->m, mjOBJ_BODY, body_name);
+    if (b < 0) return -1;
+    int j = ctx->m->body_jntadr[b];
+    if (j < 0 || ctx->m->jnt_type[j] != mjJNT_FREE) return -2;
+    int qadr = ctx->m->jnt_qposadr[j];
+    int dadr = ctx->m->jnt_dofadr[j];
+    ctx->d->qpos[qadr + 0] = x;
+    ctx->d->qpos[qadr + 1] = y;
+    ctx->d->qpos[qadr + 2] = z;
+    for (int k = 0; k < 6; ++k) ctx->d->qvel[dadr + k] = 0.0;
     mj_forward(ctx->m, ctx->d);
     return 0;
 }

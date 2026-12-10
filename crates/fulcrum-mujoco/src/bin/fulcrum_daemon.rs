@@ -1,34 +1,50 @@
 //! Standalone real-time Fulcrum Kernel Daemon over zero-copy POSIX `mmap` shared memory.
-//! Any external Agent / MCP server (Claude Code, Gemini CLI, GPT, Python SDK) attaches directly
-//! to `--shm-path` with sub-microsecond latency — zero HTTP, zero WebSockets, zero UDP.
+//! Supports real Franka Emika Panda (7-DoF), 6-DoF industrial arm (`ur6`), or lightweight capsule arm,
+//! and emits structured flight-recorder traces into SHM + optional JSONL file.
 
 use clap::Parser;
 use fulcrum_control::{ManipulationKernel, RobotBackend};
-use fulcrum_mujoco::{MujocoBackend, SceneObjectSpec, default_kernel_config};
+use fulcrum_mujoco::{MujocoBackend, RobotPreset, SceneObjectSpec, default_kernel_config};
 use fulcrum_shm::ShmBus;
-use fulcrum_types::MaterialClass;
+use fulcrum_types::{MaterialClass, TraceSummaryJson};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "fulcrum-daemon", about = "Fulcrum 1 kHz Robotics Kernel over Zero-Copy Shared Memory")]
+#[command(name = "fulcrum_daemon", about = "Fulcrum 1 kHz Robotics Kernel over Zero-Copy Shared Memory")]
 struct Args {
     /// Path to POSIX memory-mapped Blackboard file.
     #[arg(long, default_value = "/tmp/fulcrum_bus.shm")]
     shm_path: PathBuf,
-    /// Optional scene preset: stack | flip | blocker | arena
+    /// Robot model preset: panda (real 7-DoF Franka Menagerie) | ur6 (6-DoF) | capsule (7-DoF)
+    #[arg(long, default_value = "panda")]
+    robot: String,
+    /// Optional scene preset: arena | stack | flip | blocker
     #[arg(long, default_value = "arena")]
     scene: String,
     /// Path to export exact MJCF XML for live 3D viewer sync.
     #[arg(long, default_value = "/tmp/fulcrum_scene.xml")]
     export_xml: PathBuf,
+    /// Optional JSONL flight-recorder trace log path.
+    #[arg(long, default_value = "/tmp/fulcrum_trace.jsonl")]
+    trace_log: PathBuf,
     /// Real-time pacing scale (0.0 = max speed, 1.0 = 1x real-time, 0.5 = 2x speed).
     #[arg(long, default_value_t = 0.0)]
     realtime_scale: f64,
     /// Maximum runtime seconds (0 = run until Ctrl-C).
     #[arg(long, default_value_t = 0)]
     max_seconds: u64,
+}
+
+fn parse_robot(name: &str) -> RobotPreset {
+    match name.to_ascii_lowercase().as_str() {
+        "ur6" | "6dof" => RobotPreset::Ur6Dof,
+        "capsule" | "simple" => RobotPreset::Capsule7Dof,
+        _ => RobotPreset::FrankaPanda,
+    }
 }
 
 fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
@@ -72,10 +88,10 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
         ],
         "flip" => vec![SceneObjectSpec {
             name: "brick_a".into(),
-            pos: [0.46, 0.0, 0.025],
-            half_extents: [0.028, 0.028, 0.025],
-            mass_kg: 0.14,
-            rgba: [0.85, 0.30, 0.20, 1.0],
+            pos: [0.46, 0.0, 0.024],
+            half_extents: [0.024, 0.024, 0.024],
+            mass_kg: 0.12,
+            rgba: [0.92, 0.45, 0.16, 1.0],
         }],
         "blocker" => vec![
             SceneObjectSpec {
@@ -83,14 +99,14 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 pos: [0.46, -0.056, 0.085],
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
-                rgba: [0.22, 0.55, 0.85, 1.0],
+                rgba: [0.18, 0.48, 0.88, 1.0],
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
                 pos: [0.46, 0.015, 0.024],
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
-                rgba: [0.88, 0.25, 0.22, 1.0],
+                rgba: [0.95, 0.78, 0.15, 1.0],
             },
         ],
         _ => vec![
@@ -99,14 +115,14 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 pos: [0.48, 0.14, 0.025],
                 half_extents: [0.045, 0.045, 0.025],
                 mass_kg: 0.35,
-                rgba: [0.22, 0.62, 0.42, 1.0],
+                rgba: [0.20, 0.68, 0.42, 1.0],
             },
             SceneObjectSpec {
                 name: "top_cube".into(),
                 pos: [0.46, -0.14, 0.024],
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
-                rgba: [0.88, 0.28, 0.20, 1.0],
+                rgba: [0.88, 0.24, 0.22, 1.0],
             },
         ],
     }
@@ -114,14 +130,14 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    let preset = parse_robot(&args.robot);
     let objs = scene_objects(&args.scene);
-    let mut backend = MujocoBackend::new(&objs, 0.001)?;
+    let mut backend = MujocoBackend::new_with_preset(preset, &objs, 0.001)?;
     backend.set_realtime_scale(args.realtime_scale);
     std::fs::write(&args.export_xml, backend.model_xml())?;
     let cfg = default_kernel_config(backend.spec().clone())?;
     let mut kernel = ManipulationKernel::new(cfg, 42)?;
 
-    // Register initial objects with per-class instance IDs (starting at 1 per class).
     let now_ns = backend.state().timestamp_ns;
     let mut per_class_count: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
     for o in &objs {
@@ -169,14 +185,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     bus.publish_telemetry(&init_telem);
 
+    let spec = backend.spec();
     println!(
-        "fulcrum-daemon ready | scene={} | shm={} | xml={} | pace={:.2}x | dof={} | voxel={:.4}m | neon={}",
+        "fulcrum-daemon ready | robot={} dof={} capsules={} wrist={:.3}m palm_hw={:.3}m finger_len={:.3}m overhang={:.3}m | scene={} | shm={} | xml={} | pace={:.2}x | neon={}",
+        spec.name,
+        spec.dof,
+        spec.link_capsules.len(),
+        spec.wrist_length_m,
+        spec.palm_half_width_m,
+        spec.gripper_finger_length_m,
+        spec.gripper_tip_overhang_m,
         args.scene,
         args.shm_path.display(),
         args.export_xml.display(),
         args.realtime_scale,
-        backend.spec().dof,
-        kernel.cfg.spatial.voxel_size_m,
         fulcrum_simd::has_neon_simd(),
     );
 
@@ -184,15 +206,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         if let Some(cmd) = bus.pop_command() {
             let receipt = kernel.execute_command(&mut backend, cmd, Some(&bus));
+            let tr = &kernel.last_trace;
             println!(
-                "cmd={} op={} ok={} auto_clear={} duration={}us fault={}",
+                "[TRACE] cmd={} op={} ok={} dof={} wall={}ms sim={}ms plan={}us blk={}us tick(avg/p99/max)={}/{}/{}us ccd={} force={:.1}N fault={} link={}",
                 receipt.cmd_id,
                 cmd.op,
                 receipt.ok,
-                receipt.auto_cleared_blocker,
-                receipt.duration_us,
-                receipt.fault
+                tr.dof,
+                tr.total_wall_us / 1000,
+                tr.sim_time_ms,
+                tr.plan_us,
+                tr.blocker_diag_us,
+                tr.tick_avg_us,
+                tr.tick_p99_us,
+                tr.tick_max_us,
+                tr.ccd_checks,
+                receipt.peak_force_n,
+                receipt.fault,
+                tr.fault_link_str(),
             );
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&args.trace_log)
+            {
+                let summary = TraceSummaryJson::from(tr);
+                if let Ok(line) = serde_json::to_string(&summary) {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
         } else {
             backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
             kernel.mem.publish_to_shm(&bus);

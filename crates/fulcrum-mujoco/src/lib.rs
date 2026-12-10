@@ -2,7 +2,7 @@ pub mod backend;
 pub mod scene;
 
 pub use backend::{HOME_Q, MujocoBackend, SceneBodyPose};
-pub use scene::{SceneObjectSpec, build_workcell_xml};
+pub use scene::{RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for, default_home_q};
 
 use fulcrum_types::{KernelConfig, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
 
@@ -27,13 +27,13 @@ pub fn default_kernel_config(robot: RobotSpec) -> Result<KernelConfig, String> {
         flip_pivot_contact_force_n: 4.5,
     };
     let motion = MotionConfig {
-        fabric_kp_pos: 750.0,
-        fabric_kd_pos: 110.0,
-        fabric_kp_rot: 55.0,
-        fabric_kd_rot: 12.0,
+        fabric_kp_pos: 950.0,
+        fabric_kd_pos: 125.0,
+        fabric_kp_rot: 65.0,
+        fabric_kd_rot: 13.0,
         fabric_nullspace_gain: 6.0,
         fabric_repulsion_gain: 18.0,
-        fabric_max_speed_m_s: 0.32,
+        fabric_max_speed_m_s: 0.56,
         rrt_max_iters: 180,
         rrt_step_rad: 0.25,
         rrt_shortcut_iters: 24,
@@ -374,13 +374,97 @@ mod tests {
         auto_cmd.cmd_id = 2;
         auto_cmd.allow_auto_clear_blocker = 1;
         let rec_auto = kernel.execute_command(&mut backend, auto_cmd, None);
-        assert_eq!(
-            rec_auto.ok,
-            1,
-            "auto-clear pick failed: {} | deltas={:?}",
-            rec_auto.fault,
-            kernel.mem.deltas.since(0)
-        );
+        assert_eq!(rec_auto.ok, 1, "auto-clear pick failed: {} | deltas={:?}", rec_auto.fault, kernel.mem.deltas.since(0));
         assert_eq!(rec_auto.auto_cleared_blocker, 1);
+
+        // Verify flight-recorder trace captures real sub-millisecond 1 kHz control ticks!
+        let tr = &kernel.last_trace;
+        assert_eq!(tr.dof, 7);
+        assert!(tr.tick_count > 100, "expected real control ticks, got {}", tr.tick_count);
+        assert!(tr.tick_avg_us < 600, "expected <600us avg tick (1 kHz budget), got {}us", tr.tick_avg_us);
+        assert!(tr.ccd_checks > 0 && tr.plan_us > 0 && tr.stage_count >= 3);
+        println!(
+            "[PANDA TRACE] wall={}ms sim={}ms plan={}us blk={}us tick(avg/p99/max)={}/{}/{}us ccd={} stages={}",
+            tr.total_wall_us / 1000,
+            tr.sim_time_ms,
+            tr.plan_us,
+            tr.blocker_diag_us,
+            tr.tick_avg_us,
+            tr.tick_p99_us,
+            tr.tick_max_us,
+            tr.ccd_checks,
+            tr.stage_count,
+        );
+    }
+
+    #[test]
+    fn real_panda_self_geometry_extracts_wrist_wide_palm_and_live_fingers() {
+        let backend = MujocoBackend::new_with_preset(RobotPreset::FrankaPanda, &[], 0.001).unwrap();
+        let spec = backend.spec();
+        assert_eq!(spec.dof, 7);
+        assert!(spec.link_capsules.len() >= 12, "expected multi-geom Panda capsules, got {}", spec.link_capsules.len());
+        assert!(spec.wrist_length_m > 0.16 && spec.wrist_length_m < 0.28, "wrist_length={}", spec.wrist_length_m);
+        assert!(spec.palm_half_width_m > 0.08, "expected real wide Panda hand (>8cm half-width), got {}", spec.palm_half_width_m);
+        let names: Vec<&str> = spec.link_capsules.iter().map(|c| c.name_str()).collect();
+        assert!(names.contains(&"wrist_upper_link7"), "missing upper wrist capsule: {names:?}");
+        assert!(names.contains(&"hand_palm_housing"), "missing wide palm capsule: {names:?}");
+        assert!(names.contains(&"left_finger_pad") && names.contains(&"right_finger_pad"), "missing live finger capsules: {names:?}");
+        println!(
+            "[SELF-GEOM] robot={} dof={} capsules={} wrist={:.3}m palm_hw={:.3}m finger_len={:.3}m overhang={:.3}m names={:?}",
+            spec.name,
+            spec.dof,
+            spec.link_capsules.len(),
+            spec.wrist_length_m,
+            spec.palm_half_width_m,
+            spec.gripper_finger_length_m,
+            spec.gripper_tip_overhang_m,
+            names,
+        );
+    }
+
+    #[test]
+    fn dof_generic_6dof_arm_picks_and_places_with_zero_control_changes() {
+        let objs = vec![SceneObjectSpec {
+            name: "bolt_box".into(),
+            pos: [0.46, -0.08, 0.024],
+            half_extents: [0.024, 0.024, 0.024],
+            mass_kg: 0.12,
+            rgba: [0.85, 0.30, 0.20, 1.0],
+        }];
+        let mut backend = MujocoBackend::new_with_preset(RobotPreset::Ur6Dof, &objs, 0.001).unwrap();
+        assert_eq!(backend.spec().dof, 6, "expected auto-discovered 6-DoF arm");
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 77).unwrap();
+        let t = backend.state().timestamp_ns;
+        let k_box = kernel
+            .mem
+            .objects
+            .upsert_object(
+                "bolt_box",
+                1,
+                [0.46, -0.08, 0.024],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.024, 0.024, 0.024],
+                MaterialClass::RigidPlastic,
+                0.2,
+                0.3,
+                false,
+                t,
+            )
+            .unwrap();
+
+        let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, k_box), None);
+        assert_eq!(pick_rec.ok, 1, "6-DoF pick failed: {}", pick_rec.fault);
+        assert_eq!(kernel.last_trace.dof, 6);
+
+        let mut place_cmd = make_cmd(CommandOp::PlaceAtPose, ObjectKey::EMPTY);
+        place_cmd.cmd_id = 2;
+        place_cmd.target_pos = [0.46, 0.12, 0.024];
+        let place_rec = kernel.execute_command(&mut backend, place_cmd, None);
+        assert_eq!(place_rec.ok, 1, "6-DoF place failed: {}", place_rec.fault);
+        let bodies = backend.inspect_scene_bodies();
+        let b = bodies.iter().find(|b| b.name_str() == "obj_bolt_box").unwrap();
+        let xy_err = (b.center[0] - 0.46).hypot(b.center[1] - 0.12);
+        assert!(xy_err < 0.04, "6-DoF placed xy_err={xy_err:.4}");
     }
 }

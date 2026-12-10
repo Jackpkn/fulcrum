@@ -64,43 +64,53 @@ impl GeometricFabricController {
         // Operational-space task torque: J^T * F_task
         let tau_task = j_full.transpose() * f_task;
 
-        // Null-space projector N = I - J^T (J J^T + eps I)^-1 J (tight eps so null-space never pulls EE off target)
-        let jjt = &j_full * j_full.transpose() + DMatrix::<f64>::identity(6, 6) * 1e-4;
-        let n_proj = if let Some(inv) = jjt.try_inverse() {
-            DMatrix::<f64>::identity(dof, dof) - j_full.transpose() * inv * &j_full
+        // Null-space projector only exists when arm has redundant DoFs (dof > 6, e.g. 7-DoF Panda).
+        // On 6-DoF arms (UR5e, xArm6, YAM), skip redundant 6x6 inversion completely!
+        let tau_null = if dof > 6 {
+            let jjt = &j_full * j_full.transpose() + DMatrix::<f64>::identity(6, 6) * 1e-4;
+            let n_proj = if let Some(inv) = jjt.try_inverse() {
+                DMatrix::<f64>::identity(dof, dof) - j_full.transpose() * inv * &j_full
+            } else {
+                DMatrix::<f64>::zeros(dof, dof)
+            };
+
+            let mut tau_null_des = DVector::<f64>::zeros(dof);
+            if let Some(qg) = q_guide {
+                for i in 0..dof {
+                    tau_null_des[i] += motion.fabric_nullspace_gain * (qg[i] - q[i]) - 2.0 * qdot[i];
+                }
+            } else {
+                for i in 0..dof {
+                    let q_mid = 0.5 * (spec.q_min[i] + spec.q_max[i]);
+                    tau_null_des[i] += 0.5 * motion.fabric_nullspace_gain * (q_mid - q[i]) - 2.0 * qdot[i];
+                }
+            }
+
+            let rep_margin = (mem.cfg.safety_clearance_m * 3.0) as f64;
+            for (_, link_pos, link_jac) in &fk.link_points {
+                let (d, g) = mem.esdf.query_distance_and_gradient(
+                    [link_pos.x as f32, link_pos.y as f32, link_pos.z as f32],
+                    excluded,
+                );
+                let d64 = d as f64;
+                if d64 < rep_margin {
+                    let mag = motion.fabric_repulsion_gain
+                        * ((rep_margin - d64) / rep_margin.max(1e-3)).powi(2);
+                    let f_rep = DVector::from_vec(vec![
+                        g[0] as f64 * mag,
+                        g[1] as f64 * mag,
+                        g[2] as f64 * mag,
+                    ]);
+                    tau_null_des += link_jac.transpose() * f_rep;
+                }
+            }
+            n_proj * tau_null_des
         } else {
-            DMatrix::<f64>::zeros(dof, dof)
+            DVector::<f64>::zeros(dof)
         };
 
-        // Null-space posture + ESDF elbow/forearm repulsion
-        let mut tau_null_des = DVector::<f64>::zeros(dof);
-        if let Some(qg) = q_guide {
-            for i in 0..dof {
-                tau_null_des[i] += motion.fabric_nullspace_gain * (qg[i] - q[i]) - 2.0 * qdot[i];
-            }
-        } else {
-            for i in 0..dof {
-                let q_mid = 0.5 * (spec.q_min[i] + spec.q_max[i]);
-                tau_null_des[i] += 0.5 * motion.fabric_nullspace_gain * (q_mid - q[i]) - 2.0 * qdot[i];
-            }
-        }
-
-        let rep_margin = (mem.cfg.safety_clearance_m * 3.0) as f64;
-        for (_, link_pos, link_jac) in &fk.link_points {
-            let (d, g) = mem.esdf.query_distance_and_gradient(
-                [link_pos.x as f32, link_pos.y as f32, link_pos.z as f32],
-                excluded,
-            );
-            let d64 = d as f64;
-            if d64 < rep_margin {
-                let mag = motion.fabric_repulsion_gain * ((rep_margin - d64) / rep_margin.max(1e-3)).powi(2);
-                let f_rep = DVector::from_vec(vec![g[0] as f64 * mag, g[1] as f64 * mag, g[2] as f64 * mag]);
-                tau_null_des += link_jac.transpose() * f_rep;
-            }
-        }
-
         let _ = m_mat;
-        let tau = tau_task + n_proj * tau_null_des + h_bias;
+        let tau = tau_task + tau_null + h_bias;
         (0..dof)
             .map(|i| tau[i].clamp(-spec.torque_limits_nm[i], spec.torque_limits_nm[i]))
             .collect()

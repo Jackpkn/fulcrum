@@ -8,14 +8,14 @@ use crate::skills::pick::execute_pick;
 use crate::skills::place::execute_place;
 use crate::skills::rearrange::{park_blocker_aside, run_with_optional_blocker_clear};
 use crate::skills::stack::execute_stack;
-use crate::skills::SkillContext;
+use crate::skills::{SkillContext, TraceRecorder};
 use crate::swept::{HeldVolume, SweptVerifier};
 use fulcrum_memory::WorldMemory;
 use fulcrum_shm::ShmBus;
 use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{
-    CommandOp, CommandPacket, CommandReceipt, ControllerMode, DeltaEventKind, FaultKind, GraspMode,
-    KernelConfig, MaterialClass, ObjectKey, SafetyFault,
+    CommandOp, CommandPacket, CommandReceipt, CommandTrace, ControllerMode, DeltaEventKind,
+    FaultKind, GraspMode, KernelConfig, MaterialClass, ObjectKey, SafetyFault,
 };
 use std::time::Instant;
 
@@ -26,6 +26,7 @@ pub struct ManipulationKernel {
     pub verifier: SweptVerifier,
     pub observer: MomentumObserver,
     pub held: Option<HeldVolume>,
+    pub last_trace: CommandTrace,
     cloud_scratch: PointCloudSoA,
 }
 
@@ -41,6 +42,7 @@ impl ManipulationKernel {
             verifier: SweptVerifier::new(),
             observer,
             held: None,
+            last_trace: CommandTrace::default(),
             cloud_scratch: PointCloudSoA::with_capacity(8192),
         })
     }
@@ -54,6 +56,8 @@ impl ManipulationKernel {
         shm: Option<&ShmBus>,
     ) -> CommandReceipt {
         let t0 = Instant::now();
+        let sim_start_ns = backend.state().timestamp_ns;
+        self.verifier.reset_counters();
         backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
         if let Some(bus) = shm {
             self.mem.publish_to_shm(bus);
@@ -70,6 +74,7 @@ impl ManipulationKernel {
             peak_force_n: 0.0,
             min_clearance_m: f32::MAX,
             cloud_scratch: &mut self.cloud_scratch,
+            trace: TraceRecorder::with_capacity(sim_start_ns),
         };
 
         let auto_clear = cmd.allow_auto_clear_blocker != 0;
@@ -153,7 +158,10 @@ impl ManipulationKernel {
             0.0
         };
 
-        let receipt = match outcome {
+        let total_wall_us = t0.elapsed().as_micros() as u64;
+        let sim_end_ns = backend.state().timestamp_ns;
+        let ccd_checks = ctx.verifier.ccd_checks;
+        let (receipt, trace) = match outcome {
             Ok(cleared) => {
                 ctx.publish_telemetry(
                     backend,
@@ -161,16 +169,33 @@ impl ManipulationKernel {
                     nalgebra::Vector3::zeros(),
                     SafetyFault::NONE,
                 );
-                CommandReceipt {
-                    cmd_id: cmd.cmd_id,
-                    ok: 1,
-                    auto_cleared_blocker: u8::from(cleared),
-                    _pad: [0; 2],
-                    duration_us: t0.elapsed().as_micros() as u64,
-                    peak_force_n: peak_force,
-                    min_clearance_m: min_clear,
-                    fault: SafetyFault::NONE,
-                }
+                let tr = ctx.trace.finalize(
+                    cmd.cmd_id,
+                    cmd.op,
+                    true,
+                    cleared,
+                    self.cfg.robot.dof as u8,
+                    total_wall_us,
+                    sim_end_ns,
+                    ccd_checks,
+                    peak_force,
+                    min_clear,
+                    SafetyFault::NONE,
+                    "",
+                );
+                (
+                    CommandReceipt {
+                        cmd_id: cmd.cmd_id,
+                        ok: 1,
+                        auto_cleared_blocker: u8::from(cleared),
+                        _pad: [0; 2],
+                        duration_us: total_wall_us,
+                        peak_force_n: peak_force,
+                        min_clearance_m: min_clear,
+                        fault: SafetyFault::NONE,
+                    },
+                    tr,
+                )
             }
             Err(fault) => {
                 ctx.mem.deltas.push(
@@ -182,21 +207,50 @@ impl ManipulationKernel {
                     fault.metric_a,
                     fault.kind,
                 );
-                CommandReceipt {
-                    cmd_id: cmd.cmd_id,
-                    ok: 0,
-                    auto_cleared_blocker: 0,
-                    _pad: [0; 2],
-                    duration_us: t0.elapsed().as_micros() as u64,
-                    peak_force_n: peak_force,
-                    min_clearance_m: min_clear,
+                let fault_link = if fault.kind == FaultKind::SweptCollision {
+                    self.cfg
+                        .robot
+                        .link_capsules
+                        .get(fault.link_or_code as usize)
+                        .map(|c| c.name_str())
+                        .unwrap_or("held_payload")
+                } else {
+                    ""
+                };
+                let tr = ctx.trace.finalize(
+                    cmd.cmd_id,
+                    cmd.op,
+                    false,
+                    false,
+                    self.cfg.robot.dof as u8,
+                    total_wall_us,
+                    sim_end_ns,
+                    ccd_checks,
+                    peak_force,
+                    min_clear,
                     fault,
-                }
+                    fault_link,
+                );
+                (
+                    CommandReceipt {
+                        cmd_id: cmd.cmd_id,
+                        ok: 0,
+                        auto_cleared_blocker: 0,
+                        _pad: [0; 2],
+                        duration_us: total_wall_us,
+                        peak_force_n: peak_force,
+                        min_clearance_m: min_clear,
+                        fault,
+                    },
+                    tr,
+                )
             }
         };
 
+        self.last_trace = trace;
         if let Some(bus) = shm {
             self.mem.publish_to_shm(bus);
+            bus.publish_trace(&trace);
             let _ = bus.push_receipt(receipt);
         }
         receipt

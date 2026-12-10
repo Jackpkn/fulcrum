@@ -10,38 +10,14 @@
 //! - If neither strategy passes strict swept CCD + reachability verification -> hard `SafetyFault`.
 
 use crate::backend::RobotBackend;
-use crate::skills::pick::execute_pick;
+use crate::skills::pick::{execute_pick, execute_pick_with_rot};
 use crate::skills::{SkillContext, rotate_around_axis};
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, SafetyFault};
 use nalgebra::Vector3;
 
 fn release_and_settle(ctx: &mut SkillContext<'_>, backend: &mut dyn RobotBackend, target_key: ObjectKey) {
     let open_w = ctx.cfg.robot.gripper_max_width_m;
-    let q_hold = backend.state().q;
-    for step in 0..140 {
-        let st = backend.state();
-        let (_, h) = backend.dynamics(&st.q, &st.qdot);
-        let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
-            &ctx.cfg.robot,
-            &h,
-            &q_hold,
-            &st.q,
-            &st.qdot,
-        );
-        backend.step_torque(&tau, open_w);
-        if step % 16 == 0 {
-            backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-            if let Some(bus) = ctx.shm {
-                ctx.mem.publish_to_shm(bus);
-            }
-            ctx.publish_telemetry(
-                backend,
-                fulcrum_types::ControllerMode::Executing,
-                Vector3::zeros(),
-                SafetyFault::NONE,
-            );
-        }
-    }
+    ctx.settle_gripper(backend, open_w, 50, 120, true);
     ctx.held = None;
     ctx.mem
         .objects
@@ -82,9 +58,24 @@ fn update_slot_orientation(
     }
 }
 
-/// Execute one verified 90-degree quarter-turn stage: lift clear, rotate to tilted release angle
-/// (past 45° tip threshold while keeping palm/wrist strictly clear of the table), set gently,
-/// release so gravity settles cleanly onto the 90° face, and retract.
+/// Construct a top-down grasp frame whose wide palm Y-axis aligns with `axis_world` so
+/// rotating around `axis_world` keeps the wide gripper housing horizontal (never dipping a
+/// palm corner into the table!).
+fn flip_aligned_top_down(axis_world: Vector3<f64>) -> nalgebra::Matrix3<f64> {
+    let mut y_ee = Vector3::new(axis_world.x, axis_world.y, 0.0);
+    if y_ee.norm() < 1e-6 {
+        y_ee = Vector3::y();
+    } else {
+        y_ee = y_ee.normalize();
+    }
+    let z_ee = Vector3::new(0.0, 0.0, -1.0);
+    let x_ee = y_ee.cross(&z_ee).normalize();
+    nalgebra::Matrix3::from_columns(&[x_ee, y_ee, z_ee])
+}
+
+/// Execute one verified 90-degree quarter-turn stage: lift clear, align wide palm along flip axis,
+/// rotate past 45° tip threshold while keeping wrist & palm strictly clear of the table, release
+/// cleanly from low height so gravity settles flat onto the 90° face, and retract.
 fn execute_quarter_flip_stage(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
@@ -95,38 +86,29 @@ fn execute_quarter_flip_stage(
     table_z: f64,
     obj_half_extents: [f32; 3],
 ) -> Result<[f32; 3], SafetyFault> {
+    let aligned_rot = flip_aligned_top_down(axis);
     if ctx.held.map(|h| h.key) != Some(target_key) {
-        execute_pick(ctx, backend, target_key, GraspMode::TopPinch)?;
+        execute_pick_with_rot(ctx, backend, target_key, GraspMode::TopPinch, aligned_rot)?;
     }
     let held = ctx
         .held
         .ok_or_else(|| SafetyFault::simple(FaultKind::GripperEmpty))?;
     let excluded = [target_key];
-    let base_rot = SkillContext::top_down_rot();
+    let base_rot = aligned_rot;
     let jaw_hold = held.grip_cmd_width_m;
-    let palm_clear = ctx.cfg.robot.gripper_finger_length_m + ctx.cfg.robot.gripper_palm_radius_m;
+    let palm_clear = ctx
+        .cfg
+        .robot
+        .wrist_length_m
+        .max(ctx.cfg.robot.gripper_finger_length_m + ctx.cfg.robot.gripper_palm_radius_m);
 
-    // 1. Lift to verified free-space rotation height.
-    let lift_z = table_z + palm_clear + (held.half_z_m as f64) * 2.0 + 0.05;
+    // 1. Lift to verified free-space rotation height (respects true auto-derived wrist length!).
+    let lift_z = table_z + palm_clear + (held.half_z_m as f64) * 1.5 + 0.03;
     let lift_pos = Vector3::new(center_xy[0], center_xy[1], lift_z);
 
-    // Rotate 62 deg (strictly past 45 deg tipping diagonal so cube settles cleanly onto 90 deg face,
-    // while keeping wrist & palm elevated above the table!).
+    // Tilt 62 deg cleanly around `axis` (palm Y-axis ALREADY aligned with `axis` — zero yaw spin!).
     let tilt_angle = sign * (62.0_f64.to_radians());
-    let rot_mid = rotate_around_axis(base_rot, axis, 0.5 * tilt_angle);
-    let rot_tilt = rotate_around_axis(base_rot, axis, tilt_angle);
-
-    let (mid_path, _) = ctx.plan_verified_to_pose(backend, lift_pos, rot_mid, target_key, &excluded)?;
-    ctx.execute_verified_path(
-        backend,
-        &mid_path,
-        jaw_hold,
-        &excluded,
-        None,
-        false,
-        ctx.cfg.safety.default_force_limit_n,
-        700,
-    )?;
+    let rot_tilt = rotate_around_axis(aligned_rot, axis, tilt_angle);
 
     let (tilt_path, _) = ctx.plan_verified_to_pose(backend, lift_pos, rot_tilt, target_key, &excluded)?;
     ctx.execute_verified_path(
@@ -140,11 +122,10 @@ fn execute_quarter_flip_stage(
         700,
     )?;
 
-    // 2. Descend gently toward the table until cube bottom clears table cleanly (or MIHC Touchdown),
-    // keeping tilted palm well above table plane.
+    // 2. Descend gently to low release height (~1.4 cm above table) so the object settles cleanly
+    // onto its 90° face without bouncing, while keeping the aligned palm & upper wrist clear.
     let diag_half = (obj_half_extents[0].hypot(obj_half_extents[2])) as f64;
-    let release_z = (table_z + diag_half + 2.5 * ctx.cfg.spatial.safety_clearance_m as f64)
-        .max(table_z + ctx.cfg.robot.gripper_palm_radius_m * 1.15);
+    let release_z = table_z + diag_half + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64;
     let release_pos = Vector3::new(center_xy[0], center_xy[1], release_z);
     let (desc_path, _) =
         ctx.plan_verified_to_pose(backend, release_pos, rot_tilt, target_key, &excluded)?;
@@ -180,32 +161,8 @@ fn execute_quarter_flip_stage(
         );
     }
 
-    // Allow object to come completely to rest on the table before System 2 locks its new pose.
-    let q_rest = backend.state().q;
-    for step in 0..160 {
-        let st = backend.state();
-        let (_, h) = backend.dynamics(&st.q, &st.qdot);
-        let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
-            &ctx.cfg.robot,
-            &h,
-            &q_rest,
-            &st.q,
-            &st.qdot,
-        );
-        backend.step_torque(&tau, open_w);
-        if step % 16 == 0 {
-            backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-            if let Some(bus) = ctx.shm {
-                ctx.mem.publish_to_shm(bus);
-            }
-            ctx.publish_telemetry(
-                backend,
-                fulcrum_types::ControllerMode::Executing,
-                Vector3::zeros(),
-                SafetyFault::NONE,
-            );
-        }
-    }
+    // Allow object to come cleanly to rest on the table before System 2 locks its new pose.
+    ctx.settle_gripper(backend, open_w, 90, 120, true);
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
     let settled = ctx
         .mem

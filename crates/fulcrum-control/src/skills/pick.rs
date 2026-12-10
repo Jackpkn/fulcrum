@@ -13,6 +13,16 @@ pub fn execute_pick(
     target_key: ObjectKey,
     requested_mode: GraspMode,
 ) -> Result<(), SafetyFault> {
+    execute_pick_with_rot(ctx, backend, target_key, requested_mode, SkillContext::top_down_rot())
+}
+
+pub fn execute_pick_with_rot(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+    rot: nalgebra::Matrix3<f64>,
+) -> Result<(), SafetyFault> {
     if ctx.held.is_some() {
         return Err(SafetyFault::simple(FaultKind::GripperOccupied));
     }
@@ -54,10 +64,11 @@ pub fn execute_pick(
         grasp_z,
     );
     let pre_pos = Vector3::new(grasp_pos.x, grasp_pos.y, top_z + approach_clear);
-    let rot = SkillContext::top_down_rot();
     let excluded = [target_key];
 
     // 1. Verified pre-grasp approach (returns BlockedBy(blocker) if clutter blocks corridor!).
+    let t_pre = std::time::Instant::now();
+    let sim_pre = backend.state().timestamp_ns;
     let (pre_path, _) = ctx.plan_verified_to_pose(backend, pre_pos, rot, target_key, &excluded)?;
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     ctx.execute_verified_path(
@@ -73,8 +84,15 @@ pub fn execute_pick(
         ctx.cfg.safety.default_force_limit_n,
         900,
     )?;
+    ctx.trace.push_stage(
+        "pick_pre",
+        t_pre.elapsed().as_micros() as u64,
+        backend.state().timestamp_ns.saturating_sub(sim_pre) / 1_000_000,
+    );
 
     // 2. Re-read live pose from System 2 (handles mid-approach human nudge with ZERO VLM call!).
+    let t_desc = std::time::Instant::now();
+    let sim_desc = backend.state().timestamp_ns;
     let live_slot = *ctx.mem.objects.require_tracked(
         target_key,
         backend.state().timestamp_ns,
@@ -102,30 +120,22 @@ pub fn execute_pick(
         ctx.cfg.safety.default_force_limit_n,
         600,
     )?;
+    ctx.trace.push_stage(
+        "pick_desc",
+        t_desc.elapsed().as_micros() as u64,
+        backend.state().timestamp_ns.saturating_sub(sim_desc) / 1_000_000,
+    );
 
-    // 3. Close gripper compliantly and verify non-empty jaw engagement.
+    // 3. Close gripper compliantly (early-exit settle once jaws grip) and verify engagement.
+    let t_grip = std::time::Instant::now();
+    let sim_grip = backend.state().timestamp_ns;
     let close_w = (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m);
-    let q_hold = backend.state().q;
-    for step in 0..160 {
-        let st = backend.state();
-        let (_, h) = backend.dynamics(&st.q, &st.qdot);
-        let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
-            &ctx.cfg.robot,
-            &h,
-            &q_hold,
-            &st.q,
-            &st.qdot,
-        );
-        backend.step_torque(&tau, close_w);
-        if step % 16 == 0 {
-            ctx.publish_telemetry(
-                backend,
-                fulcrum_types::ControllerMode::Executing,
-                Vector3::zeros(),
-                SafetyFault::NONE,
-            );
-        }
-    }
+    ctx.settle_gripper(backend, close_w, 45, 160, false);
+    ctx.trace.push_stage(
+        "pick_close",
+        t_grip.elapsed().as_micros() as u64,
+        backend.state().timestamp_ns.saturating_sub(sim_grip) / 1_000_000,
+    );
 
     let post_jaw = backend.state().jaw_width_m;
     if post_jaw < ctx.cfg.safety.slip_jaw_collapse_m {
@@ -154,24 +164,13 @@ pub fn execute_pick(
         .objects
         .set_held(target_key, true, backend.state().timestamp_ns);
 
+    let t_lift = std::time::Instant::now();
+    let sim_lift = backend.state().timestamp_ns;
     let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, live_top_z + approach_clear);
     let (lift_path, _) = match ctx.plan_verified_to_pose(backend, lift_pos, rot, target_key, &excluded) {
         Ok(p) => p,
         Err(fault) => {
-            // Release jaws cleanly before returning fault so gripper is never stranded occupied.
-            let q_rel = backend.state().q;
-            for _ in 0..100 {
-                let st = backend.state();
-                let (_, h) = backend.dynamics(&st.q, &st.qdot);
-                let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
-                    &ctx.cfg.robot,
-                    &h,
-                    &q_rel,
-                    &st.q,
-                    &st.qdot,
-                );
-                backend.step_torque(&tau, open_w);
-            }
+            ctx.settle_gripper(backend, open_w, 35, 100, false);
             ctx.held = None;
             ctx.mem
                 .objects
@@ -202,6 +201,11 @@ pub fn execute_pick(
         }
         return Err(fault);
     }
+    ctx.trace.push_stage(
+        "pick_lift",
+        t_lift.elapsed().as_micros() as u64,
+        backend.state().timestamp_ns.saturating_sub(sim_lift) / 1_000_000,
+    );
 
     ctx.mem.skills.record_success(
         target_key.class_hash,

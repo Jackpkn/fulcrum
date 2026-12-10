@@ -35,8 +35,30 @@ pub trait RobotBackend {
     fn spec(&self) -> &RobotSpec;
     fn state(&self) -> ArmState;
     fn forward_kinematics(&self, q: &[f64]) -> KinematicsFrame;
+    /// Fast kinematics-only collision capsule evaluation (skips Jacobians & dynamics for 10x faster CCD).
+    fn forward_kinematics_capsules(&self, q: &[f64], out: &mut CapsuleSetSoA) -> (Vector3<f64>, Matrix3<f64>) {
+        let fk = self.forward_kinematics(q);
+        out.clear();
+        for i in 0..fk.link_capsules.len() {
+            out.push_tagged(
+                [fk.link_capsules.ax[i], fk.link_capsules.ay[i], fk.link_capsules.az[i]],
+                [fk.link_capsules.bx[i], fk.link_capsules.by[i], fk.link_capsules.bz[i]],
+                fk.link_capsules.rad[i],
+                fk.link_capsules.group[i],
+                fk.link_capsules.is_finger[i] != 0,
+            );
+        }
+        (fk.ee_pos, fk.ee_rot)
+    }
     /// Nominal rigid-body inertia matrix `M(q)` (`dof x dof`) and gravity/Coriolis bias `h(q, qdot)`.
     fn dynamics(&self, q: &[f64], qdot: &[f64]) -> (DMatrix<f64>, DVector<f64>);
+    /// Fast zero-copy read of current `(state, fk, M, h)` directly from the live simulator step.
+    fn live_kin_and_dyn(&self) -> (ArmState, KinematicsFrame, DMatrix<f64>, DVector<f64>) {
+        let st = self.state();
+        let fk = self.forward_kinematics(&st.q);
+        let (m, h) = self.dynamics(&st.q, &st.qdot);
+        (st, fk, m, h)
+    }
     /// Send 1 kHz joint torque command (Nm) and desired gripper opening (m).
     fn step_torque(&mut self, tau_nm: &[f64], gripper_width_m: f64);
     /// Sample current 3D foreground cloud + clusters from calibrated depth sensors into `WorldMemory`.
