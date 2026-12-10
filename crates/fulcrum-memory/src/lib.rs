@@ -295,4 +295,93 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind, fulcrum_types::FaultKind::TrackingLost);
     }
+
+    #[test]
+    fn global_visual_sig_reidentifies_45cm_workspace_jump_without_vlm() {
+        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
+        let mut mem = WorldMemory::new(cfg);
+        let key = mem
+            .objects
+            .upsert_object(
+                "long_bar",
+                1,
+                [0.40, -0.22, 0.03],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.060, 0.018, 0.025],
+                MaterialClass::Wood,
+                0.2,
+                1.0,
+                false,
+                10_000_000,
+            )
+            .unwrap();
+        let orig_track = mem.objects.get(key).unwrap().track_id;
+        assert!(orig_track >= 1);
+
+        // Human picks up the bar and sets it 46 cm across the table rotated 90 deg, next to a distractor cube.
+        let cloud = PointCloudSoA::default();
+        let clusters = [
+            ObservedCluster {
+                centroid: [0.42, 0.24, 0.03],
+                half_extents: [0.018, 0.060, 0.025], // rotated 90 deg!
+                quat: Some([0.7071, 0.0, 0.0, 0.7071]),
+                point_count: 45,
+            },
+            ObservedCluster {
+                centroid: [0.55, 0.10, 0.06],
+                half_extents: [0.065, 0.065, 0.060], // big distractor box
+                quat: None,
+                point_count: 180,
+            },
+        ];
+        let relocated = mem.tick(&cloud, &clusters, 40_000_000, None);
+        assert_eq!(relocated.len(), 1);
+        assert_eq!(relocated[0].0, key);
+        let slot = mem.objects.require_tracked(key, 40_000_000, cfg.tracking_max_age_ns).unwrap();
+        assert_eq!(slot.track_id, orig_track);
+        assert!((slot.pos_world[1] - 0.24).abs() < 1e-4);
+    }
+
+    #[test]
+    fn global_signature_refuses_ambiguous_identical_clones() {
+        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
+        let mut mem = WorldMemory::new(cfg);
+        let key = mem
+            .objects
+            .upsert_object(
+                "mug",
+                1,
+                [0.40, -0.25, 0.04],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.035, 0.035, 0.045],
+                MaterialClass::Ceramic,
+                0.7,
+                0.5,
+                true,
+                10_000_000,
+            )
+            .unwrap();
+        let cloud = PointCloudSoA::default();
+        // Two identical unowned mugs appear far away -> refuse silent swap (TrackingLost after timeout)!
+        let clones = [
+            ObservedCluster {
+                centroid: [0.42, 0.22, 0.04],
+                half_extents: [0.035, 0.035, 0.045],
+                quat: None,
+                point_count: 50,
+            },
+            ObservedCluster {
+                centroid: [0.52, 0.26, 0.04],
+                half_extents: [0.035, 0.035, 0.045],
+                quat: None,
+                point_count: 50,
+            },
+        ];
+        mem.tick(&cloud, &clones, 160_000_000, None);
+        let err = mem
+            .objects
+            .require_tracked(key, 160_000_000, cfg.tracking_max_age_ns)
+            .unwrap_err();
+        assert_eq!(err.kind, fulcrum_types::FaultKind::TrackingLost);
+    }
 }

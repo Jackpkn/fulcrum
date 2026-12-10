@@ -140,20 +140,27 @@ class ObjectSlotC(ctypes.Structure):
         ("is_container", ctypes.c_uint8),
         ("has_liquid", ctypes.c_uint8),
         ("label", ctypes.c_char * 32),
+        ("track_id", ctypes.c_uint32),
+        ("_pad_sig", ctypes.c_uint32),
+        ("visual_sig", ctypes.c_float * 8),
     ]
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "label": self.label.decode("utf-8", errors="replace"),
+            "track_id": int(self.track_id),
             "class_hash": hex(self.key.class_hash),
             "instance_id": int(self.key.instance_id),
             "pos_world": [round(float(v), 4) for v in self.pos_world],
             "quat_world": [round(float(v), 5) for v in self.quat_world],
+            "vel_world": [round(float(v), 4) for v in self.vel_world],
             "half_extents": [round(float(v), 4) for v in self.half_extents],
             "top_normal_world": [round(float(v), 4) for v in self.top_normal_world],
             "visibility": VISIBILITY_NAMES.get(self.visibility, "Unknown"),
             "confidence": round(float(self.confidence), 3),
             "fragility": round(float(self.fragility), 2),
+            "is_container": bool(self.is_container),
+            "has_liquid": bool(self.has_liquid),
         }
 
 

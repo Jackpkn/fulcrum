@@ -19,7 +19,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SHM_MAGIC: u64 = 0x4655_4C43_5255_4D31; // "FULCRUM1"
-pub const SHM_VERSION: u32 = 3;
+pub const SHM_VERSION: u32 = 4;
 pub const CMD_RING_CAP: usize = 32;
 
 #[repr(C)]

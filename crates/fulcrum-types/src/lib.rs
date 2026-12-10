@@ -40,6 +40,6 @@ mod tests {
         slot.key = ObjectKey::from_label("ceramic_mug", 1);
         slot.set_label("ceramic_mug");
         assert_eq!(slot.label_str(), "ceramic_mug");
-        assert!(std::mem::size_of::<ObjectSlot>() <= 160);
+        assert!(std::mem::size_of::<ObjectSlot>() <= 192);
     }
 }

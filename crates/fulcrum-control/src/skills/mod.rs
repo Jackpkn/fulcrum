@@ -359,10 +359,13 @@ impl<'a> SkillContext<'a> {
                 ((seg_dist / motion_cfg.fabric_max_speed_m_s.max(0.05)) * 2.2 / dt) as usize + 450;
             let step_budget = max_steps_per_wp.max(dyn_steps);
 
+            let mut tracked_vel = Vector3::zeros();
             for step in 0..step_budget {
-                // Live System 2 perception tick during transit (~16 Hz: fast even under CPU depth raycast,
-                // while still re-locking human disturbances mid-motion with ZERO VLM calls!).
-                if step % 64 == 0 {
+                // Adaptive live System 2 perception cadence: 62.5 Hz when intercepting a moving
+                // target (`|v| > 1.5 cm/s`), 15.6 Hz during normal static transit.
+                let moving_target = live_track_key.is_some() && tracked_vel.norm() > 0.015;
+                let perceive_stride = if moving_target { 16 } else { 64 };
+                if step % perceive_stride == 0 {
                     if let Some(h) = self.held {
                         let fk_cur = backend.forward_kinematics(&backend.state().q);
                         let off_local = Vector3::new(
@@ -388,16 +391,43 @@ impl<'a> SkillContext<'a> {
                                 now_ns,
                                 self.cfg.spatial.tracking_max_age_ns,
                             )?;
-                            tgt_pos = Vector3::new(
+                            let base_pos = Vector3::new(
                                 slot.pos_world[0] as f64 + offset.x,
                                 slot.pos_world[1] as f64 + offset.y,
                                 slot.pos_world[2] as f64 + offset.z,
                             );
+                            let vel = Vector3::new(
+                                slot.vel_world[0] as f64,
+                                slot.vel_world[1] as f64,
+                                slot.vel_world[2] as f64,
+                            );
+                            tracked_vel = vel;
+                            if vel.norm() > 0.015 {
+                                let cur_ee = backend.forward_kinematics(&backend.state().q).ee_pos;
+                                let lead_s = ((base_pos - cur_ee).norm()
+                                    / motion_cfg.fabric_max_speed_m_s.max(0.25))
+                                    .clamp(0.0, 0.25);
+                                let mut shift = vel * lead_s;
+                                // Cap predictive lead displacement & keep strictly above table clearance.
+                                if shift.norm() > 0.14 {
+                                    shift = shift.normalize() * 0.14;
+                                }
+                                let min_z = self.mem.esdf.table_z().unwrap_or(0.0) as f64
+                                    + self.cfg.robot.gripper_tip_overhang_m
+                                    + self.cfg.spatial.safety_clearance_m as f64;
+                                let pred = base_pos + shift;
+                                tgt_pos = Vector3::new(pred.x, pred.y, pred.z.max(min_z));
+                            } else {
+                                tgt_pos = base_pos;
+                            }
                         }
                     }
                     if let Some(bus) = self.shm {
                         self.mem.publish_to_shm(bus);
                     }
+                } else if moving_target && is_last {
+                    // Smooth 1 kHz dead-reckoning between perception ticks for zero staircase lag.
+                    tgt_pos += tracked_vel * dt;
                 }
 
                 // Measure pure 1 kHz control tick (zero-reset live state + FK + dynamics + G3F torque).

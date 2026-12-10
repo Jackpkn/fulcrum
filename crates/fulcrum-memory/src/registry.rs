@@ -9,6 +9,7 @@ use fulcrum_types::{
 pub struct ObjectRegistry {
     slots: [ObjectSlot; MAX_OBJECT_SLOTS],
     count: usize,
+    next_track_id: u32,
 }
 
 impl Default for ObjectRegistry {
@@ -22,6 +23,7 @@ impl ObjectRegistry {
         Self {
             slots: [ObjectSlot::default(); MAX_OBJECT_SLOTS],
             count: 0,
+            next_track_id: 1,
         }
     }
 
@@ -41,16 +43,23 @@ impl ObjectRegistry {
         timestamp_ns: u64,
     ) -> Result<ObjectKey, SafetyFault> {
         let key = ObjectKey::new(class_hash(label), instance_id);
-        let idx = match self.find_index(key) {
-            Some(i) => i,
+        let (idx, is_new) = match self.find_index(key) {
+            Some(i) => (i, false),
             None => {
                 if self.count >= MAX_OBJECT_SLOTS {
                     return Err(SafetyFault::invalid_target(key));
                 }
                 let i = self.count;
                 self.count += 1;
-                i
+                (i, true)
             }
+        };
+        let assigned_track = if is_new {
+            let tid = self.next_track_id;
+            self.next_track_id = self.next_track_id.saturating_add(1).max(1);
+            tid
+        } else {
+            self.slots[idx].track_id.max(1)
         };
         let slot = &mut self.slots[idx];
         slot.key = key;
@@ -68,6 +77,8 @@ impl ObjectRegistry {
         slot.occluded_by_slot = -1;
         slot.visibility = VisibilityState::Visible as u8;
         slot.is_container = u8::from(is_container);
+        slot.track_id = assigned_track;
+        slot.visual_sig = crate::tracker::compute_shape_signature(pos_world, half_extents);
         Ok(key)
     }
 
