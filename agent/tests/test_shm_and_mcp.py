@@ -4,7 +4,9 @@ and model-agnostic VLM providers against a live 1 kHz Rust/MuJoCo daemon process
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -23,10 +25,13 @@ from agent.shm_client import FulcrumShmClient, class_hash
 DAEMON_BIN = REPO_ROOT / "target" / "release" / "fulcrum_daemon"
 
 
-def _spawn_daemon(scene: str, shm_path: Path) -> subprocess.Popen[str]:
+def _spawn_daemon(scene: str, shm_path: Path, export_xml: Path | None = None) -> subprocess.Popen[str]:
     assert DAEMON_BIN.is_file(), f"Missing {DAEMON_BIN}; run `cargo build --release` first."
+    cmd = [str(DAEMON_BIN), "--scene", scene, "--shm-path", str(shm_path)]
+    if export_xml is not None:
+        cmd.extend(["--export-xml", str(export_xml)])
     proc = subprocess.Popen(
-        [str(DAEMON_BIN), "--scene", scene, "--shm-path", str(shm_path)],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -234,3 +239,218 @@ def test_cross_process_mcp_blocker_refusal_and_auto_clear(live_blocker_daemon: P
         rec_auto = json.loads(auto_resp["result"]["content"][0]["text"])
         assert rec_auto["ok"] is True, f"cross-process auto-clear failed: {rec_auto}"
         assert rec_auto["auto_cleared_blocker"] is True
+
+
+@pytest.fixture()
+def live_benchmark_daemon(tmp_path: Path) -> Iterator[tuple[Path, Path]]:
+    shm_path = tmp_path / "fulcrum_benchmark.shm"
+    xml_path = tmp_path / "fulcrum_benchmark.xml"
+    proc = _spawn_daemon("benchmark", shm_path, export_xml=xml_path)
+    try:
+        yield shm_path, xml_path
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_cross_process_open_world_vision_tag_push_pull_and_rotated_pick(
+    live_benchmark_daemon: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shm_path, xml_path = live_benchmark_daemon
+    monkeypatch.setenv("FULCRUM_SCENE_XML", str(xml_path))
+
+    with FulcrumShmClient(shm_path) as client:
+        # 1. Verify benchmark starts 100% untagged with unlabeled 3D clusters discovered live.
+        world0 = client.observe_world()
+        assert world0["objects"] == [], f"expected zero pre-registered labels, got {world0['objects']}"
+        clusters = world0["clusters"]
+        assert len(clusters) == 5, f"expected 5 unlabeled foreground clusters, got {len(clusters)}"
+
+        # 2. Verify multimodal MCP `capture_view` returns real RGB PNG + Set-of-Mark pixel projections.
+        for cam_name in ("overhead_cam", "wrist_cam"):
+            view_resp = handle_rpc(
+                client,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 30,
+                    "method": "tools/call",
+                    "params": {"name": "capture_view", "arguments": {"camera": cam_name}},
+                },
+            )
+            assert view_resp is not None
+            blocks = view_resp["result"]["content"]
+            assert blocks[0]["type"] == "image" and blocks[0]["mimeType"] == "image/png"
+            png_bytes = base64.b64decode(blocks[0]["data"])
+            assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n") and len(png_bytes) > 1000
+            meta = json.loads(blocks[1]["text"])
+            assert meta["camera"] == cam_name
+            if cam_name == "overhead_cam":
+                projected = [c for c in meta["clusters"] if c["pixel_uv"] is not None]
+                assert len(projected) >= 4, f"expected >=4 projected badges on overhead_cam, got {meta['clusters']}"
+
+        # 3. Discover objects purely by live cluster geometry (zero hardcoded names/coords) & tag via MCP.
+        bowl_cl = next(c for c in clusters if max(c["half_extents"][0], c["half_extents"][1]) > 0.072)
+        crate_cl = next(
+            c
+            for c in clusters
+            if c["cluster_id"] != bowl_cl["cluster_id"]
+            and min(c["half_extents"][0], c["half_extents"][1]) > 0.045
+        )
+        pitcher_cl = next(
+            c
+            for c in clusters
+            if c["half_extents"][2] > 0.030 and max(c["half_extents"][0], c["half_extents"][1]) < 0.040
+        )
+        bar_cl = next(
+            c
+            for c in clusters
+            if max(c["half_extents"][0], c["half_extents"][1]) > 0.045
+            and min(c["half_extents"][0], c["half_extents"][1]) < 0.025
+        )
+        handle_cl = next(c for c in clusters if abs(c["half_extents"][2] - 0.014) < 0.004)
+
+        for req_id, cid, lbl, is_cont, has_liq in (
+            (31, crate_cl["cluster_id"], "heavy_box", False, False),
+            (32, bar_cl["cluster_id"], "red_bar", False, False),
+            (33, handle_cl["cluster_id"], "cabinet_handle", False, False),
+            (34, pitcher_cl["cluster_id"], "water_pitcher", True, True),
+            (35, bowl_cl["cluster_id"], "catch_bowl", True, False),
+        ):
+            tag_resp = handle_rpc(
+                client,
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "tag_object",
+                        "arguments": {
+                            "cluster_id": cid,
+                            "label": lbl,
+                            "material": "wood",
+                            "is_container": is_cont,
+                            "has_liquid": has_liq,
+                        },
+                    },
+                },
+            )
+            assert tag_resp is not None
+            rec = json.loads(tag_resp["result"]["content"][0]["text"])
+            assert rec["ok"] is True, f"tag_object failed for {lbl}: {rec}"
+
+        world1 = client.observe_world()
+        assert {o["label"] for o in world1["objects"]} == {
+            "heavy_box",
+            "red_bar",
+            "cabinet_handle",
+            "water_pitcher",
+            "catch_bowl",
+        }
+
+        # 4. Non-prehensile `push` slides the wide ungraspable crate cleanly along -Y.
+        c0 = crate_cl["centroid"]
+        push_resp = handle_rpc(
+            client,
+            {
+                "jsonrpc": "2.0",
+                "id": 36,
+                "method": "tools/call",
+                "params": {
+                    "name": "push",
+                    "arguments": {"label": "heavy_box", "target_xyz": [c0[0], c0[1] - 0.08, c0[2]]},
+                },
+            },
+        )
+        assert push_resp is not None
+        rec_push = json.loads(push_resp["result"]["content"][0]["text"])
+        assert rec_push["ok"] is True, f"cross-process push failed: {rec_push}"
+        after_push = {o["label"]: o for o in client.observe_world()["objects"]}
+        moved_crate = math.hypot(
+            after_push["heavy_box"]["pos_world"][0] - c0[0],
+            after_push["heavy_box"]["pos_world"][1] - c0[1],
+        )
+        assert moved_crate >= 0.035, f"expected crate to slide >=3.5cm, moved {moved_crate:.3f}m"
+
+        # 5. Compliant `pull_articulated` opens the +18 deg rotated wooden drawer with zero yaw knowledge.
+        h0 = handle_cl["centroid"]
+        pull_resp = handle_rpc(
+            client,
+            {
+                "jsonrpc": "2.0",
+                "id": 37,
+                "method": "tools/call",
+                "params": {
+                    "name": "pull_articulated",
+                    "arguments": {
+                        "handle_label": "cabinet_handle",
+                        "pull_axis_hint": [0.0, -1.0, 0.0],
+                        "distance_m": 0.11,
+                    },
+                },
+            },
+        )
+        assert pull_resp is not None
+        rec_pull = json.loads(pull_resp["result"]["content"][0]["text"])
+        assert rec_pull["ok"] is True, f"cross-process pull_articulated failed: {rec_pull}"
+        after_pull = {o["label"]: o for o in client.observe_world()["objects"]}
+        moved_drawer = math.hypot(
+            after_pull["cabinet_handle"]["pos_world"][0] - h0[0],
+            after_pull["cabinet_handle"]["pos_world"][1] - h0[1],
+        )
+        assert moved_drawer >= 0.05, f"expected drawer to open >=5cm, moved {moved_drawer:.3f}m"
+
+        # 6. Verified SO(3) `pour` from hollow pitcher into catching bowl.
+        pour_resp = handle_rpc(
+            client,
+            {
+                "jsonrpc": "2.0",
+                "id": 38,
+                "method": "tools/call",
+                "params": {
+                    "name": "pour",
+                    "arguments": {"source_label": "water_pitcher", "target_label": "catch_bowl"},
+                },
+            },
+        )
+        assert pour_resp is not None
+        rec_pour = json.loads(pour_resp["result"]["content"][0]["text"])
+        assert rec_pour["ok"] is True, f"cross-process pour failed: {rec_pour}"
+
+        # Place pitcher cleanly back onto table before picking rotated bar.
+        p0 = pitcher_cl["centroid"]
+        place_resp = handle_rpc(
+            client,
+            {
+                "jsonrpc": "2.0",
+                "id": 39,
+                "method": "tools/call",
+                "params": {"name": "place", "arguments": {"xyz": [p0[0], p0[1], p0[2]]}},
+            },
+        )
+        assert place_resp is not None
+        assert json.loads(place_resp["result"]["content"][0]["text"])["ok"] is True
+
+        # 7. Orientation-aware `pick` aligns gripper jaws to the +34 deg rotated bar.
+        pick_resp = handle_rpc(
+            client,
+            {
+                "jsonrpc": "2.0",
+                "id": 40,
+                "method": "tools/call",
+                "params": {"name": "pick", "arguments": {"label": "red_bar"}},
+            },
+        )
+        assert pick_resp is not None
+        rec_pick = json.loads(pick_resp["result"]["content"][0]["text"])
+        assert rec_pick["ok"] is True, f"cross-process rotated pick failed: {rec_pick}"
+        after_pick = {o["label"]: o for o in client.observe_world()["objects"]}
+        assert after_pick["red_bar"]["visibility"] == "HeldByGripper"
+        assert after_pick["red_bar"]["pos_world"][2] > 0.065
+        print(
+            f"\n[OPEN-WORLD] clusters=5 -> capture_view OK -> tag_object x5 -> "
+            f"push={moved_crate * 100:.1f}cm -> drawer_pull={moved_drawer * 100:.1f}cm -> pour OK -> rotated_pick OK"
+        )

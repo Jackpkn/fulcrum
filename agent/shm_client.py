@@ -16,6 +16,7 @@ MAX_DOF = 8
 MAX_OBJECT_SLOTS = 128
 MAX_SKILL_ENTRIES = 64
 DELTA_RING_CAPACITY = 256
+MAX_CLUSTERS = 64
 MAX_TRACE_STAGES = 12
 TRACE_RING_CAPACITY = 32
 
@@ -53,6 +54,20 @@ OP_STACK = 4
 OP_FLIP = 5
 OP_CLEAR_BLOCKER = 6
 OP_EMERGENCY_STOP = 8
+OP_PUSH = 9
+OP_POUR = 10
+OP_PULL_ARTICULATED = 11
+
+MATERIAL_IDS = {
+    "unknown": 0,
+    "plastic": 1,
+    "rigid_plastic": 1,
+    "wood": 2,
+    "metal": 3,
+    "ceramic": 4,
+    "glass": 5,
+    "soft": 6,
+}
 
 
 def class_hash(label: str) -> int:
@@ -243,6 +258,30 @@ class StageTimingC(ctypes.Structure):
         }
 
 
+class UnlabeledClusterC(ctypes.Structure):
+    _fields_ = [
+        ("cluster_id", ctypes.c_uint32),
+        ("point_count", ctypes.c_uint32),
+        ("centroid", ctypes.c_float * 3),
+        ("half_extents", ctypes.c_float * 3),
+        ("quat_world", ctypes.c_float * 4),
+        ("tagged_key", ObjectKeyC),
+    ]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "cluster_id": int(self.cluster_id),
+            "point_count": int(self.point_count),
+            "centroid": [round(float(v), 4) for v in self.centroid],
+            "half_extents": [round(float(v), 4) for v in self.half_extents],
+            "quat_world": [round(float(v), 5) for v in self.quat_world],
+            "tagged_key": {
+                "class_hash": hex(self.tagged_key.class_hash),
+                "instance_id": int(self.tagged_key.instance_id),
+            },
+        }
+
+
 class CommandTraceC(ctypes.Structure):
     _fields_ = [
         ("cmd_id", ctypes.c_uint64),
@@ -326,6 +365,7 @@ class FulcrumShmClient:
         self._skills_buf = (SkillEntryC * MAX_SKILL_ENTRIES)()
         self._deltas_buf = (DeltaEventC * DELTA_RING_CAPACITY)()
         self._traces_buf = (CommandTraceC * TRACE_RING_CAPACITY)()
+        self._clusters_buf = (UnlabeledClusterC * MAX_CLUSTERS)()
 
     def _configure_signatures(self) -> None:
         self._lib.fulcrum_shm_attach.argtypes = [ctypes.c_char_p]
@@ -354,6 +394,12 @@ class FulcrumShmClient:
             ctypes.c_uint32,
         ]
         self._lib.fulcrum_shm_read_traces.restype = ctypes.c_int32
+        self._lib.fulcrum_shm_read_clusters.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(UnlabeledClusterC),
+            ctypes.c_uint32,
+        ]
+        self._lib.fulcrum_shm_read_clusters.restype = ctypes.c_int32
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
@@ -378,6 +424,8 @@ class FulcrumShmClient:
 
         deltas_buf = self._deltas_buf
         n_ev = self._lib.fulcrum_shm_read_deltas(self._handle, self._last_delta_seq, deltas_buf, DELTA_RING_CAPACITY)
+        clusters_buf = self._clusters_buf
+        n_cl = self._lib.fulcrum_shm_read_clusters(self._handle, clusters_buf, MAX_CLUSTERS)
         events = []
         for i in range(max(0, n_ev)):
             ev = deltas_buf[i]
@@ -396,6 +444,7 @@ class FulcrumShmClient:
                 "active_fault": telem.active_fault.to_dict(),
             },
             "objects": [objs_buf[i].to_dict() for i in range(max(0, n_obj))],
+            "clusters": [clusters_buf[i].to_dict() for i in range(max(0, n_cl))],
             "skills": [skills_buf[i].to_dict() for i in range(max(0, n_sk))],
             "recent_deltas": events,
         }
@@ -473,6 +522,78 @@ class FulcrumShmClient:
 
     def emergency_stop(self) -> dict[str, Any]:
         return self.send_command(CommandPacketC(op=OP_EMERGENCY_STOP))
+
+    def tag_object(
+        self,
+        cluster_id: int,
+        label: str,
+        instance_id: int = 1,
+        *,
+        material: str = "unknown",
+        fragility: float = 0.3,
+        is_container: bool = False,
+        has_liquid: bool = False,
+    ) -> dict[str, Any]:
+        raw_label = label.strip().encode("utf-8")[:31]
+        cmd = CommandPacketC(
+            op=OP_TAG_OBJECT,
+            grasp_mode=MATERIAL_IDS.get(material.strip().lower(), 0),
+            primary=ObjectKeyC(class_hash(label), instance_id, 0),
+            secondary=ObjectKeyC(0, int(cluster_id), 0),
+            upright_lock=1 if has_liquid else 0,
+            fragility=max(0, min(255, int(round(fragility * 255.0)))),
+            is_container=1 if is_container else 0,
+            label=raw_label,
+        )
+        return self.send_command(cmd)
+
+    def push(
+        self,
+        label: str,
+        target_xyz: tuple[float, float, float],
+        instance_id: int = 1,
+    ) -> dict[str, Any]:
+        cmd = CommandPacketC(
+            op=OP_PUSH,
+            primary=ObjectKeyC(class_hash(label), instance_id, 0),
+            target_pos=(ctypes.c_float * 3)(*target_xyz),
+        )
+        return self.send_command(cmd)
+
+    def pour(
+        self,
+        source_label: str,
+        target_label: str,
+        source_instance: int = 1,
+        target_instance: int = 1,
+        *,
+        angle_rad: float = 1.82,
+        allow_auto_clear: bool = True,
+    ) -> dict[str, Any]:
+        cmd = CommandPacketC(
+            op=OP_POUR,
+            primary=ObjectKeyC(class_hash(source_label), source_instance, 0),
+            secondary=ObjectKeyC(class_hash(target_label), target_instance, 0),
+            angle_rad=float(angle_rad),
+            allow_auto_clear_blocker=1 if allow_auto_clear else 0,
+        )
+        return self.send_command(cmd)
+
+    def pull_articulated(
+        self,
+        handle_label: str,
+        *,
+        instance_id: int = 1,
+        pull_axis_hint: tuple[float, float, float] = (0.0, -1.0, 0.0),
+        distance_m: float = 0.12,
+    ) -> dict[str, Any]:
+        cmd = CommandPacketC(
+            op=OP_PULL_ARTICULATED,
+            primary=ObjectKeyC(class_hash(handle_label), instance_id, 0),
+            target_axis=(ctypes.c_float * 3)(*pull_axis_hint),
+            angle_rad=float(distance_m),
+        )
+        return self.send_command(cmd)
 
     def get_traces(self, *, cmd_id: int = 0, limit: int = 5) -> list[dict[str, Any]]:
         buf = self._traces_buf

@@ -18,6 +18,7 @@ import time
 import mujoco
 import mujoco.viewer
 
+from agent.scene_sync import SceneSyncHandles
 from agent.shm_client import FulcrumShmClient
 
 
@@ -30,24 +31,6 @@ def _wait_for_files(shm_path: Path, xml_path: Path, timeout_s: float = 15.0) -> 
     raise FileNotFoundError(
         f"Timed out waiting for {shm_path} and {xml_path}. Start fulcrum_daemon first."
     )
-
-
-def _resolve_joint_addrs(model: mujoco.MjModel) -> tuple[list[int], list[int], dict[str, int]]:
-    """Auto-discover arm hinge joints (any DOF), finger slide joints, and free objects from mjModel."""
-    arm_qpos: list[int] = []
-    finger_qpos: list[int] = []
-    free_qpos: dict[str, int] = {}
-    for j in range(model.njnt):
-        jtype = int(model.jnt_type[j])
-        jname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
-        adr = int(model.jnt_qposadr[j])
-        if jtype == int(mujoco.mjtJoint.mjJNT_HINGE):
-            arm_qpos.append(adr)
-        elif jtype == int(mujoco.mjtJoint.mjJNT_SLIDE):
-            finger_qpos.append(adr)
-        elif jtype == int(mujoco.mjtJoint.mjJNT_FREE) and jname.startswith("free_"):
-            free_qpos[jname[len("free_") :]] = adr
-    return arm_qpos, finger_qpos, free_qpos
 
 
 def main() -> int:
@@ -63,12 +46,15 @@ def main() -> int:
 
     model = mujoco.MjModel.from_xml_path(str(xml_path))
     data = mujoco.MjData(model)
-    arm_qpos, finger_qpos, free_qpos = _resolve_joint_addrs(model)
+    handles = SceneSyncHandles.from_model(model)
     shm_inode = os.stat(shm_path).st_ino
     client = FulcrumShmClient(shm_path)
 
     frame_dt = 1.0 / max(10.0, args.fps)
-    print(f"[fulcrum-viewer] live 3D window attached | shm={shm_path} | objects={list(free_qpos)}")
+    print(
+        f"[fulcrum-viewer] live 3D window attached | shm={shm_path} | "
+        f"free={[o.label for o in handles.free_objs]} | slides={[s.label for s in handles.slide_objs]}"
+    )
 
     try:
         with mujoco.viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False) as viewer:
@@ -87,25 +73,7 @@ def main() -> int:
                         shm_inode = cur_inode
 
                 world = client.observe_world()
-                telem = world["telemetry"]
-                q = telem.get("q", [])
-                for i, adr in enumerate(arm_qpos):
-                    if i < len(q):
-                        data.qpos[adr] = q[i]
-                half_w = max(0.0, min(0.04, 0.5 * float(telem.get("jaw_width_m", 0.0))))
-                for adr in finger_qpos:
-                    data.qpos[adr] = half_w
-
-                for obj in world["objects"]:
-                    adr = free_qpos.get(obj["label"])
-                    if adr is None:
-                        continue
-                    pos = obj["pos_world"]
-                    quat = obj.get("quat_world", [1.0, 0.0, 0.0, 0.0])
-                    data.qpos[adr : adr + 3] = pos
-                    data.qpos[adr + 3 : adr + 7] = quat
-
-                mujoco.mj_forward(model, data)
+                handles.apply(model, data, world)
                 viewer.sync()
 
                 elapsed = time.monotonic() - t0

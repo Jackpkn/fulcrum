@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from agent.camera_sensor import capture_camera_png_b64
 from agent.shm_client import FulcrumShmClient
 
 
@@ -48,8 +49,35 @@ class LazyShmSession:
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "observe_world",
-        "description": "Read live 60-200 Hz ObjectSlot registry, SkillCache priors, delta events, and 1 kHz robot telemetry from shared memory (~100 ns).",
+        "description": "Read live 60-200 Hz tagged ObjectSlots, unlabeled foreground 3D clusters ([1],[2],...), SkillCache priors, delta events, and 1 kHz robot telemetry from shared memory (~30 us).",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "capture_view",
+        "description": "Capture a live calibrated RGB camera image (`overhead_cam` or `wrist_cam`) with Set-of-Mark unlabeled cluster badges `[1], [2], ...` projected from 3D sensors so you can visually discover unknown objects and call `tag_object`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "camera": {"type": "string", "default": "overhead_cam", "enum": ["overhead_cam", "wrist_cam"]},
+            },
+        },
+    },
+    {
+        "name": "tag_object",
+        "description": "Bind a semantic label and physical priors to a live unlabeled 3D cluster (`cluster_id`) discovered via `capture_view` or `observe_world` (zero hardcoded coordinates!). System 2 tracks it automatically even if a human slides or rotates it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cluster_id": {"type": "integer"},
+                "label": {"type": "string"},
+                "instance_id": {"type": "integer", "default": 1},
+                "material": {"type": "string", "default": "unknown"},
+                "fragility": {"type": "number", "default": 0.3},
+                "is_container": {"type": "boolean", "default": False},
+                "has_liquid": {"type": "boolean", "default": False},
+            },
+            "required": ["cluster_id", "label"],
+        },
     },
     {
         "name": "pick",
@@ -104,6 +132,49 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "push",
+        "description": "Non-prehensile compliant push/slide for wide or heavy objects that cannot fit in the gripper jaws.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string"},
+                "target_xyz": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                "instance_id": {"type": "integer", "default": 1},
+            },
+            "required": ["label", "target_xyz"],
+        },
+    },
+    {
+        "name": "pour",
+        "description": "Verified SO(3) liquid/particle pour from `source_label` container into `target_label` container (respecting wrist length & live target pose).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_label": {"type": "string"},
+                "target_label": {"type": "string"},
+                "source_instance": {"type": "integer", "default": 1},
+                "target_instance": {"type": "integer", "default": 1},
+                "angle_rad": {"type": "number", "default": 1.82},
+                "allow_auto_clear": {"type": "boolean", "default": True},
+            },
+            "required": ["source_label", "target_label"],
+        },
+    },
+    {
+        "name": "pull_articulated",
+        "description": "Compliant articulated pull for drawers or sliding doors at ANY unknown yaw angle (adapts slide axis online from constrained motion).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "handle_label": {"type": "string"},
+                "instance_id": {"type": "integer", "default": 1},
+                "pull_axis_hint": {"type": "array", "items": {"type": "number"}, "default": [0.0, -1.0, 0.0]},
+                "distance_m": {"type": "number", "default": 0.12},
+            },
+            "required": ["handle_label"],
+        },
+    },
+    {
         "name": "emergency_stop",
         "description": "Engage immediate 1 ms gravity-compensated SafeHold.",
         "inputSchema": {"type": "object", "properties": {}},
@@ -151,6 +222,27 @@ def handle_rpc(
             )
             if name == "observe_world":
                 payload = client.observe_world()
+            elif name == "capture_view":
+                cam = str(args.get("camera", "overhead_cam"))
+                xml_path = os.environ.get("FULCRUM_SCENE_XML", "/tmp/fulcrum_scene.xml")
+                b64, meta = capture_camera_png_b64(client, xml_path=xml_path, camera=cam)
+                result = {
+                    "content": [
+                        {"type": "image", "data": b64, "mimeType": "image/png"},
+                        {"type": "text", "text": json.dumps(meta)},
+                    ]
+                }
+                return {"jsonrpc": "2.0", "id": req_id, "result": result}
+            elif name == "tag_object":
+                payload = client.tag_object(
+                    int(args["cluster_id"]),
+                    str(args["label"]),
+                    int(args.get("instance_id", 1)),
+                    material=str(args.get("material", "unknown")),
+                    fragility=float(args.get("fragility", 0.3)),
+                    is_container=bool(args.get("is_container", False)),
+                    has_liquid=bool(args.get("has_liquid", False)),
+                )
             elif name == "pick":
                 payload = client.pick(
                     args["label"],
@@ -176,6 +268,30 @@ def handle_rpc(
                     axis=(float(ax[0]), float(ax[1]), float(ax[2])),
                     angle_rad=float(args.get("angle_rad", 3.14159265)),
                     allow_auto_clear=bool(args.get("allow_auto_clear", True)),
+                )
+            elif name == "push":
+                xyz = args["target_xyz"]
+                payload = client.push(
+                    args["label"],
+                    (float(xyz[0]), float(xyz[1]), float(xyz[2])),
+                    int(args.get("instance_id", 1)),
+                )
+            elif name == "pour":
+                payload = client.pour(
+                    args["source_label"],
+                    args["target_label"],
+                    int(args.get("source_instance", 1)),
+                    int(args.get("target_instance", 1)),
+                    angle_rad=float(args.get("angle_rad", 1.82)),
+                    allow_auto_clear=bool(args.get("allow_auto_clear", True)),
+                )
+            elif name == "pull_articulated":
+                ax = args.get("pull_axis_hint", [0.0, -1.0, 0.0])
+                payload = client.pull_articulated(
+                    args["handle_label"],
+                    instance_id=int(args.get("instance_id", 1)),
+                    pull_axis_hint=(float(ax[0]), float(ax[1]), float(ax[2])),
+                    distance_m=float(args.get("distance_m", 0.12)),
                 )
             elif name == "emergency_stop":
                 payload = client.emergency_stop()
