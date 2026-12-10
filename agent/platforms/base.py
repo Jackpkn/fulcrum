@@ -68,7 +68,9 @@ class _RgbdClusterC(ctypes.Structure):
         ("centroid", ctypes.c_float * 3),
         ("half_extents", ctypes.c_float * 3),
         ("quat_world", ctypes.c_float * 4),
+        ("mean_rgb", ctypes.c_float * 3),
         ("point_count", ctypes.c_uint32),
+        ("has_rgb", ctypes.c_uint32),
         ("_pad", ctypes.c_uint32),
     ]
 
@@ -95,6 +97,7 @@ class NativeRgbdPerception:
         self._lib.fulcrum_rgbd_extract_clusters.argtypes = [
             ctypes.POINTER(ctypes.c_float),
             ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
             ctypes.POINTER(_DepthCameraSpecC),
             ctypes.POINTER(ctypes.c_float),
             ctypes.POINTER(ctypes.c_float),
@@ -104,6 +107,23 @@ class NativeRgbdPerception:
             ctypes.c_uint32,
         ]
         self._lib.fulcrum_rgbd_extract_clusters.restype = ctypes.c_int32
+
+        self._lib.fulcrum_check_capsules_against_depth_cloud.argtypes = [
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(_DepthCameraSpecC),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_float,
+            ctypes.c_float,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        self._lib.fulcrum_check_capsules_against_depth_cloud.restype = ctypes.c_float
 
     def extract_clusters(
         self,
@@ -134,13 +154,21 @@ class NativeRgbdPerception:
         table_z = ctypes.c_float(profile.table_z_m)
         out_buf = (_RgbdClusterC * MAX_RGBD_CLUSTERS)()
 
+        rgb_ptr: Any = None
+        rgb_arr: np.ndarray | None = None
+        if frame.rgb is not None and frame.rgb.shape[:2] == (h, w) and frame.rgb.ndim == 3 and frame.rgb.shape[2] >= 3:
+            rgb_arr = np.ascontiguousarray(frame.rgb[:, :, :3], dtype=np.uint8)
+            rgb_ptr = rgb_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+
         mask_ptr: Any = None
+        m_arr: np.ndarray | None = None
         if mask_u8 is not None:
             m_arr = np.ascontiguousarray(mask_u8, dtype=np.uint8)
             mask_ptr = m_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
 
         n = self._lib.fulcrum_rgbd_extract_clusters(
             depth.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            rgb_ptr,
             mask_ptr,
             ctypes.byref(cam),
             ws_min,
@@ -153,16 +181,80 @@ class NativeRgbdPerception:
         clusters: list[dict[str, Any]] = []
         for i in range(max(0, n)):
             c = out_buf[i]
-            clusters.append(
-                {
-                    "cluster_id": i + 1,
-                    "point_count": int(c.point_count),
-                    "centroid": [round(float(v), 4) for v in c.centroid],
-                    "half_extents": [round(float(v), 4) for v in c.half_extents],
-                    "quat_world": [round(float(v), 5) for v in c.quat_world],
-                }
-            )
+            entry: dict[str, Any] = {
+                "cluster_id": i + 1,
+                "point_count": int(c.point_count),
+                "centroid": [round(float(v), 4) for v in c.centroid],
+                "half_extents": [round(float(v), 4) for v in c.half_extents],
+                "quat_world": [round(float(v), 5) for v in c.quat_world],
+            }
+            if c.has_rgb:
+                entry["mean_rgb"] = [round(float(v), 4) for v in c.mean_rgb]
+            clusters.append(entry)
         return float(table_z.value), clusters
+
+    def check_capsules_clearance(
+        self,
+        frame: RgbdFrame,
+        profile: RobotProfile,
+        *,
+        table_z: float,
+        cur_arm_caps: np.ndarray,
+        query_caps: np.ndarray,
+        exclude_aabbs: np.ndarray | None = None,
+        stride_px: int = 2,
+        robot_pad_m: float = 0.018,
+    ) -> tuple[float, int]:
+        """Run C11/NEON whole-arm swept-capsule clearance check against a live depth frame."""
+        depth = np.ascontiguousarray(frame.depth_m, dtype=np.float32)
+        h, w = depth.shape[:2]
+        cam = _DepthCameraSpecC(
+            width=w,
+            height=h,
+            stride_px=max(1, int(stride_px)),
+            fx=float(frame.fx),
+            fy=float(frame.fy),
+            cx=float(frame.cx),
+            cy=float(frame.cy),
+            z_sign=float(frame.z_sign),
+            cam_rot=(ctypes.c_float * 9)(*[float(v) for v in frame.cam_rot]),
+            cam_pos=(ctypes.c_float * 3)(*[float(v) for v in frame.cam_pos]),
+        )
+        ws_min = (ctypes.c_float * 3)(*[float(v) for v in profile.workspace_min_m])
+        ws_max = (ctypes.c_float * 3)(*[float(v) for v in profile.workspace_max_m])
+        cur_c = np.ascontiguousarray(cur_arm_caps, dtype=np.float32).reshape(-1, 7)
+        qry_c = np.ascontiguousarray(query_caps, dtype=np.float32).reshape(-1, 7)
+        if qry_c.shape[0] == 0:
+            raise ValueError("query_caps must contain at least one capsule")
+
+        cur_ptr = cur_c.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if cur_c.shape[0] > 0 else None
+        excl_ptr: Any = None
+        n_excl = 0
+        excl_arr: np.ndarray | None = None
+        if exclude_aabbs is not None and len(exclude_aabbs) > 0:
+            excl_arr = np.ascontiguousarray(exclude_aabbs, dtype=np.float32).reshape(-1, 6)
+            excl_ptr = excl_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+            n_excl = int(excl_arr.shape[0])
+
+        worst_idx = ctypes.c_int32(-1)
+        min_d = float(
+            self._lib.fulcrum_check_capsules_against_depth_cloud(
+                depth.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                ctypes.byref(cam),
+                ws_min,
+                ws_max,
+                float(table_z),
+                float(robot_pad_m),
+                cur_ptr,
+                int(cur_c.shape[0]),
+                qry_c.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                int(qry_c.shape[0]),
+                excl_ptr,
+                n_excl,
+                ctypes.byref(worst_idx),
+            )
+        )
+        return min_d, int(worst_idx.value)
 
 
 class PlatformAdapter(ABC):

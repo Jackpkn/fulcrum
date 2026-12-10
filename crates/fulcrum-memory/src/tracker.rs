@@ -19,11 +19,18 @@ pub struct ObservedCluster {
     pub half_extents: [f32; 3],
     pub quat: Option<[f32; 4]>,
     pub point_count: u32,
+    /// Optional calibrated mean RGB color in `[0.0, 1.0]` for identical-shape color re-ID.
+    pub mean_rgb: Option<[f32; 3]>,
 }
 
-/// Compute a rotation-invariant 8-float physical signature for sub-2us System 2 re-identification.
+/// Compute a rotation-invariant 8-float physical (+ optional RGB appearance) signature
+/// for sub-2us System 2 re-identification.
 #[inline]
-pub fn compute_shape_signature(centroid: [f32; 3], half_extents: [f32; 3]) -> [f32; 8] {
+pub fn compute_visual_signature(
+    centroid: [f32; 3],
+    half_extents: [f32; 3],
+    mean_rgb: Option<[f32; 3]>,
+) -> [f32; 8] {
     let (e_major, e_minor) = if half_extents[0] >= half_extents[1] {
         (half_extents[0].max(1e-4), half_extents[1].max(1e-4))
     } else {
@@ -32,18 +39,39 @@ pub fn compute_shape_signature(centroid: [f32; 3], half_extents: [f32; 3]) -> [f
     let ez = half_extents[2].max(1e-4);
     let vol = (8.0 * e_major * e_minor * ez).max(1e-7);
     let aspect_xy = (e_major / e_minor).min(10.0);
-    let aspect_zx = (ez / e_major).min(10.0);
-    let top_z = centroid[2] + ez;
-    [
-        e_major,
-        e_minor,
-        ez,
-        0.02 * vol.ln(),
-        0.03 * aspect_xy,
-        0.03 * aspect_zx,
-        0.10 * top_z,
-        2.0 * ez,
-    ]
+    if let Some([r, g, b]) = mean_rgb {
+        // Weight RGB into slots 5..8 so identically-sized objects of distinct color separate
+        // cleanly (> 0.08 L2) while staying robust to +/-10% illumination shifts (~0.014 L2).
+        [
+            e_major,
+            e_minor,
+            ez,
+            0.02 * vol.ln(),
+            0.03 * aspect_xy,
+            0.14 * r.clamp(0.0, 1.0),
+            0.14 * g.clamp(0.0, 1.0),
+            0.14 * b.clamp(0.0, 1.0),
+        ]
+    } else {
+        let aspect_zx = (ez / e_major).min(10.0);
+        let top_z = centroid[2] + ez;
+        [
+            e_major,
+            e_minor,
+            ez,
+            0.02 * vol.ln(),
+            0.03 * aspect_xy,
+            0.03 * aspect_zx,
+            0.10 * top_z,
+            2.0 * ez,
+        ]
+    }
+}
+
+/// Depth-only 8-float shape signature (convenience wrapper when RGB is unavailable).
+#[inline]
+pub fn compute_shape_signature(centroid: [f32; 3], half_extents: [f32; 3]) -> [f32; 8] {
+    compute_visual_signature(centroid, half_extents, None)
 }
 
 /// Auto-vectorized 8-float L2 signature distance (< 5 ns on Apple Silicon NEON).
@@ -98,7 +126,7 @@ impl LiveDisturbanceTracker {
         let mut used_cluster = vec![false; clusters.len()];
         let cluster_sigs: Vec<[f32; 8]> = clusters
             .iter()
-            .map(|c| compute_shape_signature(c.centroid, c.half_extents))
+            .map(|c| compute_visual_signature(c.centroid, c.half_extents, c.mean_rgb))
             .collect();
 
         // Pass 1: Verify stationary slots directly in their cached OBBs via NEON SIMD.

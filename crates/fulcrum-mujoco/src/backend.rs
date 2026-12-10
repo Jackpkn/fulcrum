@@ -857,6 +857,7 @@ impl RobotBackend for MujocoBackend {
                         half_extents: b.half_extents,
                         quat: Some(b.quat),
                         point_count: pts,
+                        mean_rgb: None,
                     });
                 }
 

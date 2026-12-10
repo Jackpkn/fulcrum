@@ -19,6 +19,10 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from agent.platforms.arm_collision import (
+    check_swept_wrist_clearance,
+    compute_visual_sig_py,
+)
 from agent.platforms.base import (
     NativeRgbdPerception,
     PlatformAdapter,
@@ -141,6 +145,8 @@ class LiberoAdapter(PlatformAdapter):
         self._held_label: str | None = None
         self._active_skill = "init"
         self._record_stride = max(1, int(record_stride))
+        self._record_cam_size = min(256, int(camera_size))
+        self._last_preview_write_t = 0.0
         self._live_preview_path = Path(live_preview_path) if live_preview_path else None
         # LIBERO steps at 20 Hz; matching fps = 20 / stride guarantees true 1.0x real-time playback.
         rec_fps = max(1, round(20 / self._record_stride))
@@ -298,8 +304,16 @@ class LiberoAdapter(PlatformAdapter):
             return
         if not force and (self._total_steps % self._record_stride) != 0:
             return
-        ov = self._render_rgb_only("agentview", self._cam_size)
-        wr = self._render_rgb_only("robot0_eye_in_hand", self._cam_size)
+        if self._recorder is None and self._live_preview_path is not None and not force:
+            import time as _time
+
+            now = _time.monotonic()
+            if (now - self._last_preview_write_t) < 0.16:
+                return
+            self._last_preview_write_t = now
+        rsize = self._record_cam_size
+        ov = self._render_rgb_only("agentview", rsize)
+        wr = self._render_rgb_only("robot0_eye_in_hand", rsize)
         frame = compose_side_by_side(ov, wr)
         ok = self.check_success()
         title = f"LIBERO-Long | {self.task_language}"
@@ -317,7 +331,7 @@ class LiberoAdapter(PlatformAdapter):
 
             stamped = stamp_hud(frame, title=title, subtitle=sub, badge=badge, badge_ok=badge_ok)
             tmp = self._live_preview_path.with_suffix(".tmp.jpg")
-            Image.fromarray(stamped).save(tmp, format="JPEG", quality=88)
+            Image.fromarray(stamped).save(tmp, format="JPEG", quality=85)
             os.replace(tmp, self._live_preview_path)
 
     def _step_env(self, action: np.ndarray) -> None:
@@ -385,17 +399,75 @@ class LiberoAdapter(PlatformAdapter):
         self._table_z = table_z
         self._last_clusters = clusters
 
-        # Re-lock tagged labels to nearest live depth cluster automatically.
+        # Pass 1: Local re-lock (< 10cm) + Pass 2: Global RGB+shape visual_sig workspace re-ID.
+        cl_sigs = [
+            compute_visual_sig_py(c["centroid"], c["half_extents"], c.get("mean_rgb"))
+            for c in clusters
+        ]
+        used_cl = [False] * len(clusters)
+        unmatched_labels: list[str] = []
         for label, meta in self._tags.items():
-            best = min(
-                clusters,
-                key=lambda c: float(np.linalg.norm(np.asarray(c["centroid"]) - np.asarray(meta["pos_world"]))),
-                default=None,
+            ref_pos = np.asarray(meta["pos_world"], dtype=np.float64)
+            ref_sig = np.asarray(
+                meta.get("visual_sig")
+                or compute_visual_sig_py(meta["pos_world"], meta["half_extents"], meta.get("mean_rgb")),
+                dtype=np.float32,
             )
-            if best is not None and float(np.linalg.norm(np.asarray(best["centroid"]) - np.asarray(meta["pos_world"]))) < 0.10:
+            best_i = -1
+            best_score = 1e9
+            for i, c in enumerate(clusters):
+                if used_cl[i]:
+                    continue
+                d = float(np.linalg.norm(np.asarray(c["centroid"]) - ref_pos))
+                if d >= 0.10:
+                    continue
+                sig_err = float(np.linalg.norm(ref_sig - cl_sigs[i]))
+                if sig_err > 0.065:
+                    continue
+                sc = d + 0.8 * sig_err
+                if sc < best_score:
+                    best_score = sc
+                    best_i = i
+            if best_i >= 0:
+                used_cl[best_i] = True
+                best = clusters[best_i]
                 meta["pos_world"] = list(best["centroid"])
                 meta["half_extents"] = list(best["half_extents"])
                 meta["quat_world"] = list(best["quat_world"])
+                if best.get("mean_rgb") is not None:
+                    meta["mean_rgb"] = list(best["mean_rgb"])
+            else:
+                unmatched_labels.append(label)
+
+        # Pass 2: Workspace-wide RGB+shape global re-ID with strict ambiguity refusal.
+        for label in unmatched_labels:
+            meta = self._tags[label]
+            ref_sig = np.asarray(
+                meta.get("visual_sig")
+                or compute_visual_sig_py(meta["pos_world"], meta["half_extents"], meta.get("mean_rgb")),
+                dtype=np.float32,
+            )
+            best_i, best_err, second_err = -1, 1e9, 1e9
+            for i, c in enumerate(clusters):
+                if used_cl[i]:
+                    continue
+                err = float(np.linalg.norm(ref_sig - cl_sigs[i]))
+                if err < best_err:
+                    second_err = best_err
+                    best_err = err
+                    best_i = i
+                elif err < second_err:
+                    second_err = err
+            if best_i >= 0 and best_err <= 0.036:
+                if second_err < 1e8 and second_err < max(best_err * 1.35, best_err + 0.008):
+                    continue  # Ambiguous identical clones -> refuse silent swap!
+                used_cl[best_i] = True
+                best = clusters[best_i]
+                meta["pos_world"] = list(best["centroid"])
+                meta["half_extents"] = list(best["half_extents"])
+                meta["quat_world"] = list(best["quat_world"])
+                if best.get("mean_rgb") is not None:
+                    meta["mean_rgb"] = list(best["mean_rgb"])
 
         jaw_w = self._jaw_width_m()
         objects_out = []
@@ -581,6 +653,62 @@ class LiberoAdapter(PlatformAdapter):
             p += np.asarray(args["offset_xyz"], dtype=np.float64)
         return p, obj
 
+    def check_swept_clearance(
+        self,
+        ee_end: np.ndarray,
+        *,
+        exclude_labels: list[str] | None = None,
+        n_samples: int = 5,
+    ) -> tuple[float, str]:
+        """Run C11/NEON swept-volume wrist/hand/finger collision check against live depth."""
+        frame = self._last_ov_frame
+        if frame is None:
+            frame = self.capture_rgbd("agentview", self._cam_size, self._cam_size)
+            self._last_ov_frame = frame
+        excl: list[list[float]] = []
+        for lbl in exclude_labels or []:
+            meta = self._tags.get(lbl)
+            if meta is not None:
+                c = meta["pos_world"]
+                he = meta["half_extents"]
+                excl.append([float(c[0]), float(c[1]), float(c[2]), float(he[0]) + 0.015, float(he[1]) + 0.015, float(he[2]) + 0.015])
+        return check_swept_wrist_clearance(
+            self._rgbd,
+            frame,
+            self.profile,
+            table_z=self._table_z,
+            sim=self._env.env.sim,
+            grip_site_id=self._grip_site_id,
+            ee_start=self._ee_pos(),
+            ee_end=ee_end,
+            exclude_aabbs=excl,
+            n_samples=n_samples,
+        )
+
+    def _plan_clear_hover_z(
+        self,
+        xy: tuple[float, float],
+        base_hover_z: float,
+        *,
+        exclude_labels: list[str] | None = None,
+        min_clearance_m: float = 0.006,
+    ) -> tuple[float | None, float, str]:
+        """Verify free-space transit clearance via C11/NEON; raise altitude if obstacles intrude."""
+        max_z = float(self.profile.workspace_max_m[2]) + 0.34
+        best_d, best_link = -1.0, "none"
+        for lift in (0.0, 0.06, 0.12, 0.18):
+            cand_z = min(base_hover_z + lift, max_z)
+            d, link = self.check_swept_clearance(
+                np.array([xy[0], xy[1], cand_z], dtype=np.float64),
+                exclude_labels=exclude_labels,
+            )
+            best_d, best_link = d, link
+            if d >= min_clearance_m:
+                return cand_z, d, link
+            if cand_z >= max_z - 1e-4:
+                break
+        return None, best_d, best_link
+
     def execute_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self._active_skill = name
         if name == "tag_object":
@@ -588,13 +716,17 @@ class LiberoAdapter(PlatformAdapter):
             cl = next((c for c in self._last_clusters if c["cluster_id"] == cid), None)
             if cl is None:
                 return {"ok": False, "fault": {"kind": "InvalidTarget"}}
+            rgb = cl.get("mean_rgb")
+            sig = compute_visual_sig_py(cl["centroid"], cl["half_extents"], rgb)
             self._tags[str(args["label"])] = {
                 "pos_world": list(cl["centroid"]),
                 "half_extents": list(cl["half_extents"]),
                 "quat_world": list(cl["quat_world"]),
+                "mean_rgb": list(rgb) if rgb is not None else None,
+                "visual_sig": sig.tolist(),
                 "is_container": bool(args.get("is_container", False)),
             }
-            return {"ok": True, "tagged": args["label"], "pos_world": cl["centroid"]}
+            return {"ok": True, "tagged": args["label"], "pos_world": cl["centroid"], "mean_rgb": rgb}
 
         if name == "pick":
             resolved = self._resolve_point(args, "label")
@@ -657,6 +789,14 @@ class LiberoAdapter(PlatformAdapter):
                 else max(self._table_z + 0.014, p[2] + min(0.012, hz * 0.15) + float(args.get("grasp_z_offset", 0.0)))
             )
             self._set_gripper(False, 8)
+            excl = [str(args["label"])] if args.get("label") is not None else []
+            clear_hz, min_d, worst_link = self._plan_clear_hover_z((float(p[0]), float(p[1])), hover_z, exclude_labels=excl)
+            if clear_hz is None:
+                return {
+                    "ok": False,
+                    "fault": {"kind": "SweptCollision", "link": worst_link, "clearance_m": round(min_d, 4)},
+                }
+            hover_z = clear_hz
             reached, stalled = self._move_cartesian(
                 np.array([p[0], p[1], hover_z]),
                 target_yaw_rad=yaw,
@@ -754,6 +894,16 @@ class LiberoAdapter(PlatformAdapter):
                 self._move_cartesian(self._home_ee, target_yaw_rad=self._home_yaw, target_tilt_deg=0.0, allow_contact_stall=True)
             else:
                 hover_z = max(dst[2] + 0.16, self._table_z + 0.28)
+                excl_p = [self._held_label] if self._held_label else []
+                clear_hz, min_d, worst_link = self._plan_clear_hover_z(
+                    (float(dst[0]), float(dst[1])), hover_z, exclude_labels=excl_p
+                )
+                if clear_hz is None:
+                    return {
+                        "ok": False,
+                        "fault": {"kind": "SweptCollision", "link": worst_link, "clearance_m": round(min_d, 4)},
+                    }
+                hover_z = clear_hz
                 reached, stalled = self._move_cartesian(
                     np.array([dst[0], dst[1], hover_z]),
                     target_yaw_rad=yaw,

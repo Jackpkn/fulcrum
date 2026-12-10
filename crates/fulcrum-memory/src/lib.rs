@@ -9,11 +9,16 @@ pub use delta_log::EpisodicDeltaLog;
 pub use esdf::SparseEsdf;
 pub use perception::{
     DepthPerceptionConfig, RgbdClusterC, estimate_table_z, extract_foreground_clusters,
-    fit_oriented_cluster, localize_from_masks, perceive_from_depth_frames,
+    extract_foreground_clusters_rgb, fit_oriented_cluster,
+    fulcrum_check_capsules_against_depth_cloud, fulcrum_rgbd_extract_clusters, localize_from_masks,
+    perceive_from_depth_frames, sample_cluster_rgb,
 };
 pub use registry::{ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat};
 pub use skill_cache::SkillCache;
-pub use tracker::{LiveDisturbanceTracker, ObservedCluster};
+pub use tracker::{
+    LiveDisturbanceTracker, ObservedCluster, compute_shape_signature, compute_visual_signature,
+    signature_l2,
+};
 
 use fulcrum_shm::{ClusterTableSnapshot, ShmBus};
 use fulcrum_simd::PointCloudSoA;
@@ -33,6 +38,7 @@ pub struct WorldMemory {
     pub deltas: EpisodicDeltaLog,
     pub tracker: LiveDisturbanceTracker,
     pub clusters: Vec<UnlabeledCluster>,
+    cluster_rgbs: Vec<Option<[f32; 3]>>,
     next_cluster_id: u32,
 }
 
@@ -47,6 +53,7 @@ impl WorldMemory {
             deltas: EpisodicDeltaLog::new(),
             tracker: LiveDisturbanceTracker::new(4),
             clusters: Vec::with_capacity(MAX_CLUSTERS),
+            cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),
             next_cluster_id: 1,
         }
     }
@@ -82,6 +89,7 @@ impl WorldMemory {
     /// tagged `ObjectKey` (if a VLM has tagged it) or `ObjectKey::EMPTY` (open-world unlabeled).
     fn sync_clusters(&mut self, observed: &[ObservedCluster]) {
         let prev = std::mem::take(&mut self.clusters);
+        self.cluster_rgbs.clear();
         let mut used_prev = vec![false; prev.len()];
         let assoc_r = self.cfg.disturbance_reacquire_radius_m.max(0.12);
 
@@ -141,6 +149,7 @@ impl WorldMemory {
                 quat_world: normalize_quat(obs.quat.unwrap_or([1.0, 0.0, 0.0, 0.0])),
                 tagged_key,
             });
+            self.cluster_rgbs.push(obs.mean_rgb);
         }
     }
 
@@ -158,12 +167,13 @@ impl WorldMemory {
         has_liquid: bool,
         now_ns: u64,
     ) -> Result<ObjectKey, SafetyFault> {
-        let cl = self
+        let idx = self
             .clusters
             .iter()
-            .copied()
-            .find(|c| c.cluster_id == cluster_id)
+            .position(|c| c.cluster_id == cluster_id)
             .ok_or_else(|| SafetyFault::invalid_target(ObjectKey::new(0, cluster_id)))?;
+        let cl = self.clusters[idx];
+        let rgb = self.cluster_rgbs.get(idx).copied().flatten();
         let key = self.objects.upsert_object(
             label,
             instance_id.max(1),
@@ -176,12 +186,13 @@ impl WorldMemory {
             is_container,
             now_ns,
         )?;
+        if let Some(c_rgb) = rgb {
+            self.objects.set_visual_rgb(key, c_rgb);
+        }
         if let Some(slot) = self.objects.get_mut(key) {
             slot.has_liquid = u8::from(has_liquid);
         }
-        if let Some(c) = self.clusters.iter_mut().find(|c| c.cluster_id == cluster_id) {
-            c.tagged_key = key;
-        }
+        self.clusters[idx].tagged_key = key;
         Ok(key)
     }
 
@@ -228,6 +239,7 @@ mod tests {
             half_extents: [0.035, 0.035, 0.04],
             quat: Some([1.0, 0.0, 0.0, 0.0]),
             point_count: 25,
+            mean_rgb: None,
         }];
         mem.tick(&cloud0, &obs0, 10_000_000, None);
         assert_eq!(mem.clusters.len(), 1);
@@ -254,6 +266,7 @@ mod tests {
             half_extents: [0.035, 0.035, 0.04],
             quat: Some(q45),
             point_count: 25,
+            mean_rgb: None,
         }];
 
         let relocated = mem.tick(&cloud, &clusters, 30_000_000, None);
@@ -326,12 +339,14 @@ mod tests {
                 half_extents: [0.018, 0.060, 0.025], // rotated 90 deg!
                 quat: Some([0.7071, 0.0, 0.0, 0.7071]),
                 point_count: 45,
+                mean_rgb: None,
             },
             ObservedCluster {
                 centroid: [0.55, 0.10, 0.06],
                 half_extents: [0.065, 0.065, 0.060], // big distractor box
                 quat: None,
                 point_count: 180,
+                mean_rgb: None,
             },
         ];
         let relocated = mem.tick(&cloud, &clusters, 40_000_000, None);
@@ -369,12 +384,14 @@ mod tests {
                 half_extents: [0.035, 0.035, 0.045],
                 quat: None,
                 point_count: 50,
+                mean_rgb: None,
             },
             ObservedCluster {
                 centroid: [0.52, 0.26, 0.04],
                 half_extents: [0.035, 0.035, 0.045],
                 quat: None,
                 point_count: 50,
+                mean_rgb: None,
             },
         ];
         mem.tick(&cloud, &clones, 160_000_000, None);
@@ -383,5 +400,66 @@ mod tests {
             .require_tracked(key, 160_000_000, cfg.tracking_max_age_ns)
             .unwrap_err();
         assert_eq!(err.kind, fulcrum_types::FaultKind::TrackingLost);
+    }
+
+    #[test]
+    fn rgb_visual_sig_separates_identical_size_different_color_swap_45cm() {
+        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
+        let mut mem = WorldMemory::new(cfg);
+
+        // Two IDENTICALLY-SIZED cans: red soup vs blue beans.
+        let cloud0 = PointCloudSoA::default();
+        let obs0 = [
+            ObservedCluster {
+                centroid: [0.42, -0.22, 0.046],
+                half_extents: [0.032, 0.032, 0.046],
+                quat: None,
+                point_count: 60,
+                mean_rgb: Some([0.88, 0.16, 0.14]),
+            },
+            ObservedCluster {
+                centroid: [0.42, 0.22, 0.046],
+                half_extents: [0.032, 0.032, 0.046],
+                quat: None,
+                point_count: 60,
+                mean_rgb: Some([0.14, 0.26, 0.86]),
+            },
+        ];
+        mem.tick(&cloud0, &obs0, 10_000_000, None);
+        let red_id = mem.clusters.iter().find(|c| c.centroid[1] < 0.0).unwrap().cluster_id;
+        let blue_id = mem.clusters.iter().find(|c| c.centroid[1] > 0.0).unwrap().cluster_id;
+        let red_key = mem
+            .tag_cluster(red_id, "red_can", 1, MaterialClass::Metal, 0.2, false, false, 10_000_000)
+            .unwrap();
+        let blue_key = mem
+            .tag_cluster(blue_id, "blue_can", 1, MaterialClass::Metal, 0.2, false, false, 10_000_000)
+            .unwrap();
+        let red_tid = mem.objects.get(red_key).unwrap().track_id;
+        let blue_tid = mem.objects.get(blue_key).unwrap().track_id;
+
+        // Human SWAPS both identically-sized cans 44 cm across the table (with slight lighting drift)!
+        let swapped = [
+            ObservedCluster {
+                centroid: [0.42, 0.22, 0.046],
+                half_extents: [0.032, 0.032, 0.046],
+                quat: None,
+                point_count: 60,
+                mean_rgb: Some([0.84, 0.18, 0.16]),
+            },
+            ObservedCluster {
+                centroid: [0.42, -0.22, 0.046],
+                half_extents: [0.032, 0.032, 0.046],
+                quat: None,
+                point_count: 60,
+                mean_rgb: Some([0.16, 0.29, 0.82]),
+            },
+        ];
+        mem.tick(&cloud0, &swapped, 40_000_000, None);
+        let r_slot = mem.objects.require_tracked(red_key, 40_000_000, cfg.tracking_max_age_ns).unwrap();
+        let b_slot = mem.objects.require_tracked(blue_key, 40_000_000, cfg.tracking_max_age_ns).unwrap();
+        assert_eq!(r_slot.track_id, red_tid);
+        assert_eq!(b_slot.track_id, blue_tid);
+        assert!((r_slot.pos_world[1] - 0.22).abs() < 1e-4, "red_can should re-lock to +0.22, got {:?}", r_slot.pos_world);
+        assert!((b_slot.pos_world[1] + 0.22).abs() < 1e-4, "blue_can should re-lock to -0.22, got {:?}", b_slot.pos_world);
     }
 }

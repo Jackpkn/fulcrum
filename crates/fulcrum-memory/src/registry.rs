@@ -97,6 +97,14 @@ impl ObjectRegistry {
         self.find_index(key).map(|i| &mut self.slots[i])
     }
 
+    /// Attach calibrated RGB appearance (`[0..1]`) to an existing slot's `visual_sig[8]`.
+    pub fn set_visual_rgb(&mut self, key: ObjectKey, rgb: [f32; 3]) {
+        if let Some(slot) = self.get_mut(key) {
+            slot.visual_sig =
+                crate::tracker::compute_visual_signature(slot.pos_world, slot.half_extents, Some(rgb));
+        }
+    }
+
     /// Strict lookup: fails fast if object is missing or its tracking confidence is lost.
     pub fn require_tracked(
         &self,

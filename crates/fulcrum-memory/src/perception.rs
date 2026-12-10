@@ -9,7 +9,10 @@
 //! and real Intel RealSense / ZED cameras — also exported via C-ABI (`libfulcrum_memory.dylib`).
 
 use crate::ObservedCluster;
-use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA, unproject_depth_mask_robot};
+use fulcrum_simd::{
+    CapsuleSetSoA, DepthCameraSpec, PointCloudSoA, cloud_capsules_min_dist,
+    unproject_depth_mask_robot,
+};
 use std::collections::{HashMap, VecDeque};
 
 /// Tuning parameters derived from sensor spacing (zero hardcoded scene geometry).
@@ -154,7 +157,54 @@ pub fn fit_oriented_cluster(
         half_extents: [hx, hy, hz],
         quat: Some(quat),
         point_count: pts.len() as u32,
+        mean_rgb: None,
     })
+}
+
+/// Project 3D cluster points back into a calibrated `(H, W, 3)` RGB image to compute
+/// mean normalized color `[r, g, b]` in `[0.0, 1.0]` for appearance-aware global re-ID.
+pub fn sample_cluster_rgb(
+    pts: &[[f32; 3]],
+    rgb_u8: &[u8],
+    cam: &DepthCameraSpec,
+) -> Option<[f32; 3]> {
+    let w = cam.width.max(0) as usize;
+    let h = cam.height.max(0) as usize;
+    if pts.is_empty() || w == 0 || h == 0 || rgb_u8.len() < w * h * 3 {
+        return None;
+    }
+    let y_sign = if cam.z_sign < 0.0 { -1.0f32 } else { 1.0f32 };
+    let r = cam.cam_rot;
+    let t = cam.cam_pos;
+    let (mut sr, mut sg, mut sb) = (0.0f64, 0.0f64, 0.0f64);
+    let mut cnt = 0u32;
+    for p in pts {
+        let dx = p[0] - t[0];
+        let dy = p[1] - t[1];
+        let dz = p[2] - t[2];
+        // Camera coordinates p_c = R_c^T * (p_w - t_c)
+        let xc = r[0] * dx + r[3] * dy + r[6] * dz;
+        let yc = r[1] * dx + r[4] * dy + r[7] * dz;
+        let zc = r[2] * dx + r[5] * dy + r[8] * dz;
+        let d = cam.z_sign * zc;
+        if d <= 0.04 {
+            continue;
+        }
+        let u = (cam.fx * (xc / d) + cam.cx).round() as i32;
+        let v = (y_sign * cam.fy * (yc / d) + cam.cy).round() as i32;
+        if u >= 0 && u < cam.width && v >= 0 && v < cam.height {
+            let off = ((v as usize) * w + (u as usize)) * 3;
+            sr += rgb_u8[off] as f64;
+            sg += rgb_u8[off + 1] as f64;
+            sb += rgb_u8[off + 2] as f64;
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        return None;
+    }
+    let scale = 1.0 / (cnt as f64 * 255.0);
+    Some([(sr * scale) as f32, (sg * scale) as f32, (sb * scale) as f32])
 }
 
 /// Extract disconnected 3D foreground object clusters above `table_z` via fast 26-neighbor voxel BFS.
@@ -162,6 +212,16 @@ pub fn extract_foreground_clusters(
     cloud: &PointCloudSoA,
     table_z: f32,
     cfg: &DepthPerceptionConfig,
+) -> Vec<ObservedCluster> {
+    extract_foreground_clusters_rgb(cloud, table_z, cfg, None)
+}
+
+/// Extract disconnected 3D foreground clusters and optionally sample calibrated mean RGB color.
+pub fn extract_foreground_clusters_rgb(
+    cloud: &PointCloudSoA,
+    table_z: f32,
+    cfg: &DepthPerceptionConfig,
+    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
 ) -> Vec<ObservedCluster> {
     let cell = (cfg.voxel_size_m * 1.45).max(0.012);
     let inv_cell = 1.0 / cell;
@@ -219,9 +279,12 @@ pub fn extract_foreground_clusters(
         if comp_pts.len() < cfg.min_cluster_pts as usize {
             continue;
         }
-        if let Some(cl) = fit_oriented_cluster(&comp_pts, table_z) {
+        if let Some(mut cl) = fit_oriented_cluster(&comp_pts, table_z) {
             // Reject background walls/fixtures wider than 45 cm across a single axis.
             if cl.half_extents[0] < 0.24 && cl.half_extents[1] < 0.24 && cl.half_extents[2] < 0.24 {
+                if let Some((rgb_u8, cam)) = rgb_cam {
+                    cl.mean_rgb = sample_cluster_rgb(&comp_pts, rgb_u8, cam);
+                }
                 clusters.push(cl);
             }
         }
@@ -316,16 +379,19 @@ pub struct RgbdClusterC {
     pub centroid: [f32; 3],
     pub half_extents: [f32; 3],
     pub quat_world: [f32; 4],
+    pub mean_rgb: [f32; 3],
     pub point_count: u32,
+    pub has_rgb: u32,
     pub _pad: u32,
 }
 
-/// C-ABI entry point: process a single calibrated metric depth frame (+ optional 2D mask)
+/// C-ABI entry point: process a single calibrated metric depth frame (+ optional RGB + optional 2D mask)
 /// directly in native Rust + C11/NEON and return discovered 3D oriented clusters + `table_z`.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn fulcrum_rgbd_extract_clusters(
     depth_m: *const f32,
+    rgb_u8: *const u8,
     mask_u8: *const u8,
     cam: *const DepthCameraSpec,
     ws_min: *const f32,
@@ -344,6 +410,11 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
         return 0;
     }
     let depth_slice = unsafe { std::slice::from_raw_parts(depth_m, n_px) };
+    let rgb_slice = if rgb_u8.is_null() {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(rgb_u8, n_px * 3) })
+    };
     let mask_slice = if mask_u8.is_null() {
         None
     } else {
@@ -361,11 +432,22 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
     }
     let empty_caps = CapsuleSetSoA::default();
     let mut cloud = PointCloudSoA::default();
-    let (tz, clusters) = perceive_from_depth_frames(
-        &[(depth_slice, mask_slice, cam_spec)],
+    unproject_depth_mask_robot(
+        depth_slice,
+        mask_slice,
+        &cam_spec,
+        cfg.ws_min,
+        cfg.ws_max,
         &empty_caps,
-        &cfg,
+        cfg.robot_pad_m,
         &mut cloud,
+    );
+    let tz = estimate_table_z(&cloud, 0.008).unwrap_or(cfg.ws_min[2]);
+    let clusters = extract_foreground_clusters_rgb(
+        &cloud,
+        tz,
+        &cfg,
+        rgb_slice.map(|s| (s, &cam_spec)),
     );
     if !out_table_z.is_null() {
         unsafe {
@@ -374,15 +456,133 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
     }
     let count = clusters.len().min(max_clusters as usize);
     for (i, cl) in clusters.iter().take(count).enumerate() {
+        let (rgb_out, has_rgb) = match cl.mean_rgb {
+            Some(c) => (c, 1u32),
+            None => ([0.0; 3], 0u32),
+        };
         unsafe {
             *out_clusters.add(i) = RgbdClusterC {
                 centroid: cl.centroid,
                 half_extents: cl.half_extents,
                 quat_world: cl.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+                mean_rgb: rgb_out,
                 point_count: cl.point_count,
+                has_rgb,
                 _pad: 0,
             };
         }
     }
     count as i32
+}
+
+/// C-ABI whole-arm C11/NEON swept-capsule clearance check directly against a live calibrated depth frame.
+///
+/// Unprojects `depth_m` while masking out the robot's current body capsules (`cur_arm_caps`),
+/// strips the flat table surface (`z < table_z + 0.008`) and optional target/held exclusion AABBs,
+/// then computes exact minimum signed distance to every candidate `query_caps` via ARM64 NEON SIMD.
+/// Each capsule in `cur_arm_caps` / `query_caps` is packed as 7 floats: `[ax, ay, az, bx, by, bz, rad]`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn fulcrum_check_capsules_against_depth_cloud(
+    depth_m: *const f32,
+    cam: *const DepthCameraSpec,
+    ws_min: *const f32,
+    ws_max: *const f32,
+    table_z: f32,
+    robot_pad_m: f32,
+    cur_arm_caps: *const f32,
+    n_cur_caps: u32,
+    query_caps: *const f32,
+    n_query_caps: u32,
+    exclude_aabbs: *const f32,
+    n_exclude: u32,
+    out_worst_capsule: *mut i32,
+) -> f32 {
+    if depth_m.is_null() || cam.is_null() || query_caps.is_null() || n_query_caps == 0 {
+        return -1.0;
+    }
+    let cam_spec = unsafe { *cam };
+    let n_px = (cam_spec.width.max(0) as usize) * (cam_spec.height.max(0) as usize);
+    if n_px == 0 {
+        return f32::MAX;
+    }
+    let depth_slice = unsafe { std::slice::from_raw_parts(depth_m, n_px) };
+    let mn = if !ws_min.is_null() {
+        let s = unsafe { std::slice::from_raw_parts(ws_min, 3) };
+        [s[0], s[1], s[2]]
+    } else {
+        [-2.0, -2.0, -1.0]
+    };
+    let mx = if !ws_max.is_null() {
+        let s = unsafe { std::slice::from_raw_parts(ws_max, 3) };
+        [s[0], s[1], s[2]]
+    } else {
+        [2.0, 2.0, 2.5]
+    };
+
+    let mut cur_set = CapsuleSetSoA::default();
+    if !cur_arm_caps.is_null() && n_cur_caps > 0 {
+        let s = unsafe { std::slice::from_raw_parts(cur_arm_caps, (n_cur_caps as usize) * 7) };
+        for i in 0..(n_cur_caps as usize) {
+            let b = i * 7;
+            cur_set.push([s[b], s[b + 1], s[b + 2]], [s[b + 3], s[b + 4], s[b + 5]], s[b + 6]);
+        }
+    }
+
+    let mut cloud = PointCloudSoA::with_capacity(n_px / 4);
+    unproject_depth_mask_robot(
+        depth_slice,
+        None,
+        &cam_spec,
+        mn,
+        mx,
+        &cur_set,
+        robot_pad_m.max(0.012),
+        &mut cloud,
+    );
+
+    // Strip table plane and any caller-excluded target/held object AABBs (`[cx, cy, cz, hx, hy, hz]`).
+    let excl = if !exclude_aabbs.is_null() && n_exclude > 0 {
+        unsafe { std::slice::from_raw_parts(exclude_aabbs, (n_exclude as usize) * 6) }
+    } else {
+        &[]
+    };
+    let z_cut = table_z + 0.008;
+    let mut write = 0usize;
+    'pts: for r in 0..cloud.len() {
+        let (px, py, pz) = (cloud.x[r], cloud.y[r], cloud.z[r]);
+        if pz < z_cut {
+            continue;
+        }
+        for e in 0..(n_exclude as usize) {
+            let b = e * 6;
+            if (px - excl[b]).abs() <= excl[b + 3]
+                && (py - excl[b + 1]).abs() <= excl[b + 4]
+                && (pz - excl[b + 2]).abs() <= excl[b + 5]
+            {
+                continue 'pts;
+            }
+        }
+        cloud.x[write] = px;
+        cloud.y[write] = py;
+        cloud.z[write] = pz;
+        write += 1;
+    }
+    cloud.x.truncate(write);
+    cloud.y.truncate(write);
+    cloud.z.truncate(write);
+
+    let mut q_set = CapsuleSetSoA::default();
+    let qs = unsafe { std::slice::from_raw_parts(query_caps, (n_query_caps as usize) * 7) };
+    for i in 0..(n_query_caps as usize) {
+        let b = i * 7;
+        q_set.push([qs[b], qs[b + 1], qs[b + 2]], [qs[b + 3], qs[b + 4], qs[b + 5]], qs[b + 6]);
+    }
+    let (min_d, worst) = cloud_capsules_min_dist(&cloud, &q_set);
+    if !out_worst_capsule.is_null() {
+        unsafe {
+            *out_worst_capsule = if min_d == f32::MAX { -1 } else { worst as i32 };
+        }
+    }
+    min_d
 }

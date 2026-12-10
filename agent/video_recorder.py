@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import queue
 import shutil
 import subprocess
+import threading
+import time
 from typing import Any
 
 import numpy as np
@@ -83,7 +86,7 @@ def stamp_hud(
 
 
 class StreamingMp4Recorder:
-    """Streams RGB frames into `ffmpeg` to produce portable H.264 MP4 recordings."""
+    """Async streaming H.264 MP4 video recorder (background HUD/encode thread + throttled preview)."""
 
     def __init__(
         self,
@@ -91,14 +94,21 @@ class StreamingMp4Recorder:
         *,
         fps: int = 20,
         live_preview_path: str | Path | None = None,
+        preview_hz: float = 6.0,
     ) -> None:
         self.output_path = Path(output_path)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         self.fps = int(fps)
         self.live_preview_path = Path(live_preview_path) if live_preview_path else None
+        self._preview_interval = 1.0 / max(1.0, float(preview_hz))
+        self._last_preview_t = 0.0
         self._proc: subprocess.Popen[bytes] | None = None
         self._size: tuple[int, int] | None = None
         self.frame_count = 0
+        self._queue: queue.Queue[tuple[np.ndarray, str, str, str, bool | None] | None] = queue.Queue(maxsize=64)
+        self._error: BaseException | None = None
+        self._worker = threading.Thread(target=self._run_worker, daemon=True)
+        self._worker.start()
 
     def _ensure_started(self, width: int, height: int) -> None:
         if self._proc is not None:
@@ -130,9 +140,9 @@ class StreamingMp4Recorder:
             "-pix_fmt",
             "yuv420p",
             "-preset",
-            "veryfast",
+            "ultrafast",
             "-crf",
-            "20",
+            "21",
             "-movflags",
             "+faststart",
             str(self.output_path),
@@ -144,6 +154,33 @@ class StreamingMp4Recorder:
             stderr=subprocess.DEVNULL,
         )
 
+    def _run_worker(self) -> None:
+        try:
+            while True:
+                item = self._queue.get()
+                if item is None:
+                    break
+                rgb, title, subtitle, badge, badge_ok = item
+                frame = stamp_hud(rgb, title=title, subtitle=subtitle, badge=badge, badge_ok=badge_ok)
+                h, w, _ = frame.shape
+                self._ensure_started(w, h)
+                assert self._size is not None and self._proc is not None and self._proc.stdin is not None
+                ew, eh = self._size
+                if (w, h) != (ew, eh):
+                    frame = frame[:eh, :ew, :]
+                frame = np.ascontiguousarray(frame, dtype=np.uint8)
+                self._proc.stdin.write(frame.tobytes())
+                self.frame_count += 1
+                if self.live_preview_path is not None:
+                    now = time.monotonic()
+                    if (now - self._last_preview_t) >= self._preview_interval or badge == "PASS":
+                        self._last_preview_t = now
+                        tmp = self.live_preview_path.with_suffix(".tmp.jpg")
+                        Image.fromarray(frame).save(tmp, format="JPEG", quality=85)
+                        os.replace(tmp, self.live_preview_path)
+        except BaseException as exc:
+            self._error = exc
+
     def write_frame(
         self,
         rgb: np.ndarray,
@@ -153,22 +190,14 @@ class StreamingMp4Recorder:
         badge: str = "",
         badge_ok: bool | None = None,
     ) -> None:
-        frame = stamp_hud(rgb, title=title, subtitle=subtitle, badge=badge, badge_ok=badge_ok)
-        h, w, _ = frame.shape
-        self._ensure_started(w, h)
-        assert self._size is not None and self._proc is not None and self._proc.stdin is not None
-        ew, eh = self._size
-        if (w, h) != (ew, eh):
-            frame = frame[:eh, :ew, :]
-        frame = np.ascontiguousarray(frame, dtype=np.uint8)
-        self._proc.stdin.write(frame.tobytes())
-        self.frame_count += 1
-        if self.live_preview_path is not None:
-            tmp = self.live_preview_path.with_suffix(".tmp.jpg")
-            Image.fromarray(frame).save(tmp, format="JPEG", quality=88)
-            os.replace(tmp, self.live_preview_path)
+        if self._error is not None:
+            raise self._error
+        self._queue.put((rgb, title, subtitle, badge, badge_ok))
 
     def close(self) -> dict[str, Any]:
+        if self._worker.is_alive():
+            self._queue.put(None)
+            self._worker.join(timeout=30.0)
         if self._proc is not None:
             try:
                 if self._proc.stdin is not None:
@@ -179,6 +208,8 @@ class StreamingMp4Recorder:
                 self._proc.kill()
             finally:
                 self._proc = None
+        if self._error is not None:
+            raise self._error
         return {
             "path": str(self.output_path),
             "frames": self.frame_count,
