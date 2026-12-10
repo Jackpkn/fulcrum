@@ -125,6 +125,9 @@ pub const HOME_Q: [f64; 7] = [0.0, 0.25, 0.0, -1.85, 0.0, 1.04, 0.0];
 pub struct MujocoBackend {
     ptr: *mut FulcrumMj,
     spec: RobotSpec,
+    xml: String,
+    realtime_scale: f64,
+    pace_steps: u64,
 }
 
 unsafe impl Send for MujocoBackend {}
@@ -132,7 +135,7 @@ unsafe impl Send for MujocoBackend {}
 impl MujocoBackend {
     pub fn new(objects: &[SceneObjectSpec], dt_s: f64) -> Result<Self, String> {
         let xml = build_workcell_xml(objects, dt_s);
-        let c_xml = CString::new(xml).map_err(|e| e.to_string())?;
+        let c_xml = CString::new(xml.as_str()).map_err(|e| e.to_string())?;
         let mut err_buf = [0 as c_char; 512];
         let ptr = unsafe { fulcrum_mj_create_from_xml(c_xml.as_ptr(), err_buf.as_mut_ptr(), 512) };
         if ptr.is_null() {
@@ -177,7 +180,24 @@ impl MujocoBackend {
         };
         spec.validate()?;
 
-        Ok(Self { ptr, spec })
+        Ok(Self {
+            ptr,
+            spec,
+            xml,
+            realtime_scale: 0.0,
+            pace_steps: 0,
+        })
+    }
+
+    /// Return the exact MJCF XML loaded into MuJoCo (for zero-drift live 3D viewer sync).
+    pub fn model_xml(&self) -> &str {
+        &self.xml
+    }
+
+    /// Optional real-time pacing (`0.0` = max speed, `1.0` = 1x wall-clock speed, `0.5` = 2x speed).
+    pub fn set_realtime_scale(&mut self, scale: f64) {
+        self.realtime_scale = scale.max(0.0);
+        self.pace_steps = 0;
     }
 
     /// Ground-truth scene body inspector strictly for test assertions & live disturbance injection.
@@ -311,6 +331,15 @@ impl RobotBackend for MujocoBackend {
         unsafe {
             fulcrum_mj_step_torque(self.ptr, t7.as_ptr(), gripper_width_m);
         }
+        if self.realtime_scale > 0.0 {
+            self.pace_steps += 1;
+            if self.pace_steps % 4 == 0 {
+                let us = (4.0 * self.spec.control_dt_s * 1_000_000.0 * self.realtime_scale) as u64;
+                if us > 0 {
+                    std::thread::sleep(std::time::Duration::from_micros(us));
+                }
+            }
+        }
     }
 
     /// Synthesize unlabeled 3D surface point cloud + unlabeled foreground clusters (zero object names!)
@@ -349,6 +378,7 @@ impl RobotBackend for MujocoBackend {
             clusters.push(ObservedCluster {
                 centroid: b.center,
                 half_extents: b.half_extents,
+                quat: Some(b.quat),
                 point_count: pts,
             });
         }

@@ -71,7 +71,7 @@ pub fn execute_place(
     // 3. Open fingers cleanly and update System 2 memory.
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     let q_hold = backend.state().q;
-    for _ in 0..120 {
+    for step in 0..120 {
         let st = backend.state();
         let (_, h) = backend.dynamics(&st.q, &st.qdot);
         let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
@@ -82,6 +82,14 @@ pub fn execute_place(
             &st.qdot,
         );
         backend.step_torque(&tau, open_w);
+        if step % 16 == 0 {
+            ctx.publish_telemetry(
+                backend,
+                fulcrum_types::ControllerMode::Executing,
+                Vector3::zeros(),
+                SafetyFault::NONE,
+            );
+        }
     }
 
     let now_ns = backend.state().timestamp_ns;

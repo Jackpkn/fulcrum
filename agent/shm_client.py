@@ -128,6 +128,7 @@ class ObjectSlotC(ctypes.Structure):
             "class_hash": hex(self.key.class_hash),
             "instance_id": int(self.key.instance_id),
             "pos_world": [round(float(v), 4) for v in self.pos_world],
+            "quat_world": [round(float(v), 5) for v in self.quat_world],
             "half_extents": [round(float(v), 4) for v in self.half_extents],
             "top_normal_world": [round(float(v), 4) for v in self.top_normal_world],
             "visibility": VISIBILITY_NAMES.get(self.visibility, "Unknown"),
@@ -301,9 +302,12 @@ class FulcrumShmClient:
             self._last_delta_seq = max(self._last_delta_seq, int(ev.seq))
             events.append({"seq": int(ev.seq), "kind": int(ev.kind), "pos": [round(float(v), 4) for v in ev.pos_world]})
 
+        dof = max(0, min(MAX_DOF, int(telem.dof)))
         return {
             "telemetry": {
                 "timestamp_ns": int(telem.timestamp_ns),
+                "dof": dof,
+                "q": [round(float(telem.q[i]), 5) for i in range(dof)],
                 "ee_pos": [round(float(v), 4) for v in telem.ee_pos],
                 "jaw_width_m": round(float(telem.jaw_width_m), 4),
                 "ext_force_world": [round(float(v), 2) for v in telem.ext_force_world],

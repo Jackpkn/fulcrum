@@ -17,6 +17,7 @@ use fulcrum_types::{DeltaEventKind, FaultKind, ObjectKey, SpatialConfig, Visibil
 pub struct ObservedCluster {
     pub centroid: [f32; 3],
     pub half_extents: [f32; 3],
+    pub quat: Option<[f32; 4]>,
     pub point_count: u32,
 }
 
@@ -63,6 +64,11 @@ impl LiveDisturbanceTracker {
                 ) {
                     used_cluster[ci] = true;
                     slot.pos_world = clusters[ci].centroid;
+                    if let Some(q) = clusters[ci].quat {
+                        slot.quat_world = crate::registry::normalize_quat(q);
+                        slot.top_normal_world =
+                            crate::registry::rotate_vec_by_quat(slot.quat_world, [0.0, 0.0, 1.0]);
+                    }
                 }
                 continue;
             }
@@ -95,6 +101,11 @@ impl LiveDisturbanceTracker {
                     cfg.tracker_assoc_radius_m,
                 ) {
                     used_cluster[ci] = true;
+                    if let Some(q) = clusters[ci].quat {
+                        slot.quat_world = crate::registry::normalize_quat(q);
+                        slot.top_normal_world =
+                            crate::registry::rotate_vec_by_quat(slot.quat_world, [0.0, 0.0, 1.0]);
+                    }
                 }
             } else {
                 slot.visibility = VisibilityState::MovedUnconfirmed as u8;
@@ -119,6 +130,11 @@ impl LiveDisturbanceTracker {
                     slot.vel_world[axis] = (c.centroid[axis] - slot.pos_world[axis]) / dt_s;
                 }
                 slot.pos_world = c.centroid;
+                if let Some(q) = c.quat {
+                    slot.quat_world = crate::registry::normalize_quat(q);
+                    slot.top_normal_world =
+                        crate::registry::rotate_vec_by_quat(slot.quat_world, [0.0, 0.0, 1.0]);
+                }
                 slot.last_seen_ns = now_ns;
                 slot.confidence = 0.95;
                 slot.visibility = VisibilityState::Visible as u8;

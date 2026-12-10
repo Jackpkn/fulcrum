@@ -9,10 +9,41 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from pathlib import Path
 import sys
 from typing import Any
 
 from agent.shm_client import FulcrumShmClient
+
+
+class LazyShmSession:
+    """Lazily attaches to POSIX SHM and transparently re-attaches if fulcrum_daemon restarts."""
+
+    def __init__(self, shm_path: str | Path) -> None:
+        self._path = Path(shm_path)
+        self._client: FulcrumShmClient | None = None
+        self._inode: int | None = None
+
+    def get(self) -> FulcrumShmClient:
+        if not self._path.is_file():
+            self.close()
+            raise RuntimeError(
+                f"Fulcrum daemon is not running (missing {self._path}). "
+                f"Start it with: fulcrum_daemon --scene arena --realtime-scale 1.0 --shm-path {self._path}"
+            )
+        st = os.stat(self._path)
+        if self._client is None or self._inode != st.st_ino:
+            self.close()
+            self._client = FulcrumShmClient(self._path)
+            self._inode = st.st_ino
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+            self._inode = None
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -80,7 +111,10 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def handle_rpc(client: FulcrumShmClient, msg: dict[str, Any]) -> dict[str, Any] | None:
+def handle_rpc(
+    client_or_session: FulcrumShmClient | LazyShmSession,
+    msg: dict[str, Any],
+) -> dict[str, Any] | None:
     req_id = msg.get("id")
     method = msg.get("method", "")
     params = msg.get("params") or {}
@@ -98,39 +132,47 @@ def handle_rpc(client: FulcrumShmClient, msg: dict[str, Any]) -> dict[str, Any] 
     elif method == "tools/call":
         name = params.get("name", "")
         args = params.get("arguments") or {}
-        if name == "observe_world":
-            payload = client.observe_world()
-        elif name == "pick":
-            payload = client.pick(
-                args["label"],
-                int(args.get("instance_id", 1)),
-                allow_auto_clear=bool(args.get("allow_auto_clear", True)),
+        try:
+            client = (
+                client_or_session.get()
+                if isinstance(client_or_session, LazyShmSession)
+                else client_or_session
             )
-        elif name == "place":
-            xyz = args["xyz"]
-            payload = client.place((float(xyz[0]), float(xyz[1]), float(xyz[2])))
-        elif name == "stack":
-            payload = client.stack(
-                args["top_label"],
-                args["base_label"],
-                int(args.get("top_instance", 1)),
-                int(args.get("base_instance", 1)),
-                allow_auto_clear=bool(args.get("allow_auto_clear", True)),
-            )
-        elif name == "flip":
-            ax = args.get("axis", [1.0, 0.0, 0.0])
-            payload = client.flip(
-                args["label"],
-                int(args.get("instance_id", 1)),
-                axis=(float(ax[0]), float(ax[1]), float(ax[2])),
-                angle_rad=float(args.get("angle_rad", 3.14159265)),
-                allow_auto_clear=bool(args.get("allow_auto_clear", True)),
-            )
-        elif name == "emergency_stop":
-            payload = client.emergency_stop()
-        else:
-            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}}
-        result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
+            if name == "observe_world":
+                payload = client.observe_world()
+            elif name == "pick":
+                payload = client.pick(
+                    args["label"],
+                    int(args.get("instance_id", 1)),
+                    allow_auto_clear=bool(args.get("allow_auto_clear", True)),
+                )
+            elif name == "place":
+                xyz = args["xyz"]
+                payload = client.place((float(xyz[0]), float(xyz[1]), float(xyz[2])))
+            elif name == "stack":
+                payload = client.stack(
+                    args["top_label"],
+                    args["base_label"],
+                    int(args.get("top_instance", 1)),
+                    int(args.get("base_instance", 1)),
+                    allow_auto_clear=bool(args.get("allow_auto_clear", True)),
+                )
+            elif name == "flip":
+                ax = args.get("axis", [1.0, 0.0, 0.0])
+                payload = client.flip(
+                    args["label"],
+                    int(args.get("instance_id", 1)),
+                    axis=(float(ax[0]), float(ax[1]), float(ax[2])),
+                    angle_rad=float(args.get("angle_rad", 3.14159265)),
+                    allow_auto_clear=bool(args.get("allow_auto_clear", True)),
+                )
+            elif name == "emergency_stop":
+                payload = client.emergency_stop()
+            else:
+                return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}}
+            result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
+        except Exception as exc:
+            result = {"content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(exc)})}], "isError": True}
     else:
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown method: {method}"}}
 
@@ -142,15 +184,18 @@ def main() -> int:
     parser.add_argument("--shm-path", default="/tmp/fulcrum_bus.shm")
     args = parser.parse_args()
 
-    with FulcrumShmClient(args.shm_path) as client:
+    session = LazyShmSession(args.shm_path)
+    try:
         for line in sys.stdin:
             line = line.strip()
             if not line:
                 continue
-            resp = handle_rpc(client, json.loads(line))
+            resp = handle_rpc(session, json.loads(line))
             if resp is not None:
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
+    finally:
+        session.close()
     return 0
 
 

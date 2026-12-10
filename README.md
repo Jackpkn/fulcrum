@@ -64,13 +64,20 @@ What the Rust suite verifies live in 1 kHz MuJoCo rigid-body physics:
 - Cluttered scene strict `BlockedBy(tall_blocker)` refusal, followed by automatic park-aside and target pick
 - ARM64 NEON SIMD distance/OBB kernels and sub-microsecond SHM ring roundtrips
 
-### 2. Start the 1 kHz daemon
+### 2. Start the 1 kHz daemon (and optional live 3D viewer)
 
 ```bash
-./target/release/fulcrum_daemon --scene stack --shm-path /tmp/fulcrum_bus.shm
+./target/release/fulcrum_daemon --scene arena --realtime-scale 1.0 --shm-path /tmp/fulcrum_bus.shm
 ```
 
-Available scene presets: `stack`, `flip`, `blocker`.
+Available scene presets: `arena` (all 5 objects: stack pair + flip brick + blocker pair), `stack`, `flip`, `blocker`.
+
+To watch the robot move live at 60 FPS in an interactive 3D MuJoCo window (macOS):
+
+```bash
+PYTHONPATH=/Users/pawankumar/Projects/fulcrum mjpython -m agent.live_viewer \
+  --shm-path /tmp/fulcrum_bus.shm --xml-path /tmp/fulcrum_scene.xml
+```
 
 ### 3. Connect Claude Code / Gemini CLI / Codex via MCP
 

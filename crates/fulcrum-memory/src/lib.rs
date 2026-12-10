@@ -106,6 +106,7 @@ mod tests {
         let clusters = [ObservedCluster {
             centroid: [0.45, 0.14, 0.04],
             half_extents: [0.035, 0.035, 0.04],
+            quat: None,
             point_count: 25,
         }];
 

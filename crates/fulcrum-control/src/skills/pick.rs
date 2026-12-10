@@ -106,7 +106,7 @@ pub fn execute_pick(
     // 3. Close gripper compliantly and verify non-empty jaw engagement.
     let close_w = (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m);
     let q_hold = backend.state().q;
-    for _ in 0..160 {
+    for step in 0..160 {
         let st = backend.state();
         let (_, h) = backend.dynamics(&st.q, &st.qdot);
         let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
@@ -117,6 +117,14 @@ pub fn execute_pick(
             &st.qdot,
         );
         backend.step_torque(&tau, close_w);
+        if step % 16 == 0 {
+            ctx.publish_telemetry(
+                backend,
+                fulcrum_types::ControllerMode::Executing,
+                Vector3::zeros(),
+                SafetyFault::NONE,
+            );
+        }
     }
 
     let post_jaw = backend.state().jaw_width_m;

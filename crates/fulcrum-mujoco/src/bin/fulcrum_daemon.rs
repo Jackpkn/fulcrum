@@ -17,9 +17,15 @@ struct Args {
     /// Path to POSIX memory-mapped Blackboard file.
     #[arg(long, default_value = "/tmp/fulcrum_bus.shm")]
     shm_path: PathBuf,
-    /// Optional scene preset: stack | flip | blocker | disturbance
-    #[arg(long, default_value = "stack")]
+    /// Optional scene preset: stack | flip | blocker | arena
+    #[arg(long, default_value = "arena")]
     scene: String,
+    /// Path to export exact MJCF XML for live 3D viewer sync.
+    #[arg(long, default_value = "/tmp/fulcrum_scene.xml")]
+    export_xml: PathBuf,
+    /// Real-time pacing scale (0.0 = max speed, 1.0 = 1x real-time, 0.5 = 2x speed).
+    #[arg(long, default_value_t = 0.0)]
+    realtime_scale: f64,
     /// Maximum runtime seconds (0 = run until Ctrl-C).
     #[arg(long, default_value_t = 0)]
     max_seconds: u64,
@@ -27,6 +33,43 @@ struct Args {
 
 fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
     match name {
+        "arena" => vec![
+            SceneObjectSpec {
+                name: "tall_blocker".into(),
+                pos: [0.46, -0.176, 0.085],
+                half_extents: [0.032, 0.032, 0.085],
+                mass_kg: 0.16,
+                rgba: [0.18, 0.48, 0.88, 1.0],
+            },
+            SceneObjectSpec {
+                name: "target_cube".into(),
+                pos: [0.46, -0.105, 0.024],
+                half_extents: [0.024, 0.024, 0.024],
+                mass_kg: 0.12,
+                rgba: [0.95, 0.78, 0.15, 1.0],
+            },
+            SceneObjectSpec {
+                name: "brick_a".into(),
+                pos: [0.46, 0.02, 0.024],
+                half_extents: [0.024, 0.024, 0.024],
+                mass_kg: 0.12,
+                rgba: [0.92, 0.45, 0.16, 1.0],
+            },
+            SceneObjectSpec {
+                name: "top_cube".into(),
+                pos: [0.46, 0.14, 0.024],
+                half_extents: [0.024, 0.024, 0.024],
+                mass_kg: 0.12,
+                rgba: [0.88, 0.24, 0.22, 1.0],
+            },
+            SceneObjectSpec {
+                name: "base_block".into(),
+                pos: [0.46, 0.25, 0.025],
+                half_extents: [0.042, 0.042, 0.025],
+                mass_kg: 0.40,
+                rgba: [0.20, 0.68, 0.42, 1.0],
+            },
+        ],
         "flip" => vec![SceneObjectSpec {
             name: "brick_a".into(),
             pos: [0.46, 0.0, 0.025],
@@ -73,6 +116,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let objs = scene_objects(&args.scene);
     let mut backend = MujocoBackend::new(&objs, 0.001)?;
+    backend.set_realtime_scale(args.realtime_scale);
+    std::fs::write(&args.export_xml, backend.model_xml())?;
     let cfg = default_kernel_config(backend.spec().clone())?;
     let mut kernel = ManipulationKernel::new(cfg, 42)?;
 
@@ -125,9 +170,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     bus.publish_telemetry(&init_telem);
 
     println!(
-        "fulcrum-daemon ready | scene={} | shm={} | dof={} | voxel={:.4}m | neon={}",
+        "fulcrum-daemon ready | scene={} | shm={} | xml={} | pace={:.2}x | dof={} | voxel={:.4}m | neon={}",
         args.scene,
         args.shm_path.display(),
+        args.export_xml.display(),
+        args.realtime_scale,
         backend.spec().dof,
         kernel.cfg.spatial.voxel_size_m,
         fulcrum_simd::has_neon_simd(),

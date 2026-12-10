@@ -18,7 +18,7 @@ use nalgebra::Vector3;
 fn release_and_settle(ctx: &mut SkillContext<'_>, backend: &mut dyn RobotBackend, target_key: ObjectKey) {
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     let q_hold = backend.state().q;
-    for _ in 0..140 {
+    for step in 0..140 {
         let st = backend.state();
         let (_, h) = backend.dynamics(&st.q, &st.qdot);
         let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
@@ -29,6 +29,18 @@ fn release_and_settle(ctx: &mut SkillContext<'_>, backend: &mut dyn RobotBackend
             &st.qdot,
         );
         backend.step_torque(&tau, open_w);
+        if step % 16 == 0 {
+            backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+            if let Some(bus) = ctx.shm {
+                ctx.mem.publish_to_shm(bus);
+            }
+            ctx.publish_telemetry(
+                backend,
+                fulcrum_types::ControllerMode::Executing,
+                Vector3::zeros(),
+                SafetyFault::NONE,
+            );
+        }
     }
     ctx.held = None;
     ctx.mem
@@ -170,7 +182,7 @@ fn execute_quarter_flip_stage(
 
     // Allow object to come completely to rest on the table before System 2 locks its new pose.
     let q_rest = backend.state().q;
-    for _ in 0..160 {
+    for step in 0..160 {
         let st = backend.state();
         let (_, h) = backend.dynamics(&st.q, &st.qdot);
         let tau = crate::fabric::GeometricFabricController::safe_hold_torque(
@@ -181,6 +193,18 @@ fn execute_quarter_flip_stage(
             &st.qdot,
         );
         backend.step_torque(&tau, open_w);
+        if step % 16 == 0 {
+            backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+            if let Some(bus) = ctx.shm {
+                ctx.mem.publish_to_shm(bus);
+            }
+            ctx.publish_telemetry(
+                backend,
+                fulcrum_types::ControllerMode::Executing,
+                Vector3::zeros(),
+                SafetyFault::NONE,
+            );
+        }
     }
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
     let settled = ctx
@@ -322,6 +346,12 @@ pub fn execute_flip(
     // Strategy B: Physically exact 2-stage 90° + 90° tabletop flip (zero palm-table collision).
     let sign = if angle >= 0.0 { 1.0 } else { -1.0 };
     let quarter = sign * std::f64::consts::FRAC_PI_2;
+    let q_before_1 = ctx
+        .mem
+        .objects
+        .get(target_key)
+        .map(|s| s.quat_world)
+        .unwrap_or([1.0, 0.0, 0.0, 0.0]);
     let p1 = execute_quarter_flip_stage(
         ctx,
         backend,
@@ -332,8 +362,17 @@ pub fn execute_flip(
         table_z,
         slot.half_extents,
     )?;
-    update_slot_orientation(ctx, target_key, axis, quarter, p1);
+    // If the perception backend doesn't report live orientation quaternions, advance orientation analytically.
+    if ctx.mem.objects.get(target_key).map(|s| s.quat_world) == Some(q_before_1) {
+        update_slot_orientation(ctx, target_key, axis, quarter, p1);
+    }
 
+    let q_before_2 = ctx
+        .mem
+        .objects
+        .get(target_key)
+        .map(|s| s.quat_world)
+        .unwrap_or([1.0, 0.0, 0.0, 0.0]);
     let p2 = execute_quarter_flip_stage(
         ctx,
         backend,
@@ -344,7 +383,9 @@ pub fn execute_flip(
         table_z,
         slot.half_extents,
     )?;
-    update_slot_orientation(ctx, target_key, axis, quarter, p2);
+    if ctx.mem.objects.get(target_key).map(|s| s.quat_world) == Some(q_before_2) {
+        update_slot_orientation(ctx, target_key, axis, quarter, p2);
+    }
 
     ctx.mem.deltas.push(
         backend.state().timestamp_ns,
