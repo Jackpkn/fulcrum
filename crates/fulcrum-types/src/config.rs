@@ -7,16 +7,28 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DOF: usize = 8;
-pub const MAX_LINK_CAPSULES: usize = 16;
+pub const MAX_LINK_CAPSULES: usize = 32;
 
-/// Link collision capsule defined in its parent link's local frame (derived from robot model).
+/// Link collision capsule defined in its parent link's local frame (auto-extracted from robot model).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct LinkCapsule {
     pub link_index: u32,
+    /// Kinematic chain group index for non-adjacent self-collision checks (`|g_a - g_b| >= 2`).
+    pub body_group: u16,
+    pub is_finger: u8,
+    pub _pad: u8,
     pub radius_m: f32,
     pub p0_local: [f32; 3],
     pub p1_local: [f32; 3],
+    pub name: [u8; 20],
+}
+
+impl LinkCapsule {
+    pub fn name_str(&self) -> &str {
+        let len = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        std::str::from_utf8(&self.name[..len]).unwrap_or("link")
+    }
 }
 
 /// Robot hardware geometry and limits populated from URDF/MJCF or vendor datasheet.
@@ -35,6 +47,10 @@ pub struct RobotSpec {
     pub gripper_tip_overhang_m: f64,
     pub gripper_finger_half_thick_m: f64,
     pub gripper_palm_radius_m: f64,
+    /// Auto-derived distance from the last wrist joint to `ee_tip` (upper wrist + palm clearance).
+    pub wrist_length_m: f64,
+    /// Auto-derived lateral half-width of the gripper palm housing.
+    pub palm_half_width_m: f64,
     pub link_capsules: Vec<LinkCapsule>,
     pub workspace_min_m: [f64; 3],
     pub workspace_max_m: [f64; 3],

@@ -7,8 +7,9 @@
 use crate::ring::SpscRing;
 use crate::seqlock::SeqLock;
 use fulcrum_types::{
-    CommandPacket, CommandReceipt, DELTA_RING_CAPACITY, DeltaEvent, MAX_OBJECT_SLOTS,
-    MAX_SKILL_ENTRIES, ObjectSlot, RobotTelemetry, SkillEntry,
+    CommandPacket, CommandReceipt, CommandTrace, DELTA_RING_CAPACITY, DeltaEvent,
+    MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, ObjectSlot, RobotTelemetry, SkillEntry,
+    TRACE_RING_CAPACITY,
 };
 use std::fs::OpenOptions;
 use std::io;
@@ -18,7 +19,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SHM_MAGIC: u64 = 0x4655_4C43_5255_4D31; // "FULCRUM1"
-pub const SHM_VERSION: u32 = 1;
+pub const SHM_VERSION: u32 = 2;
 pub const CMD_RING_CAP: usize = 32;
 
 #[repr(C)]
@@ -44,6 +45,13 @@ pub struct DeltaLogSnapshot {
     pub events: [DeltaEvent; DELTA_RING_CAPACITY],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TraceRingSnapshot {
+    pub write_seq: u64,
+    pub traces: [CommandTrace; TRACE_RING_CAPACITY],
+}
+
 /// Exact `#[repr(C, align(64))]` shared-memory layout mapped directly by Rust, C, and Python.
 #[repr(C, align(64))]
 pub struct BlackboardLayout {
@@ -55,6 +63,7 @@ pub struct BlackboardLayout {
     pub objects: SeqLock<ObjectTableSnapshot>,
     pub skills: SeqLock<SkillTableSnapshot>,
     pub deltas: SeqLock<DeltaLogSnapshot>,
+    pub traces: SeqLock<TraceRingSnapshot>,
     pub commands: SpscRing<CommandPacket, CMD_RING_CAP>,
     pub receipts: SpscRing<CommandReceipt, CMD_RING_CAP>,
 }
@@ -213,6 +222,20 @@ impl ShmBus {
     #[inline]
     pub fn read_deltas(&self) -> DeltaLogSnapshot {
         self.layout().deltas.read()
+    }
+
+    #[inline]
+    pub fn publish_trace(&self, trace: &CommandTrace) {
+        let mut snap = self.layout().traces.read();
+        let slot = (snap.write_seq as usize) % TRACE_RING_CAPACITY;
+        snap.traces[slot] = *trace;
+        snap.write_seq = snap.write_seq.wrapping_add(1);
+        self.layout().traces.write(&snap);
+    }
+
+    #[inline]
+    pub fn read_traces(&self) -> TraceRingSnapshot {
+        self.layout().traces.read()
     }
 
     #[inline]

@@ -82,6 +82,10 @@ pub struct CapsuleSetSoA {
     pub by: Vec<f32>,
     pub bz: Vec<f32>,
     pub rad: Vec<f32>,
+    /// Kinematic chain group index for non-adjacent self-collision checks.
+    pub group: Vec<u16>,
+    /// 1 if capsule belongs to an active moving finger pad (skipped against table/grasp target when appropriate).
+    pub is_finger: Vec<u8>,
 }
 
 impl CapsuleSetSoA {
@@ -93,9 +97,15 @@ impl CapsuleSetSoA {
         self.by.clear();
         self.bz.clear();
         self.rad.clear();
+        self.group.clear();
+        self.is_finger.clear();
     }
 
     pub fn push(&mut self, a: [f32; 3], b: [f32; 3], r: f32) {
+        self.push_tagged(a, b, r, self.rad.len() as u16, false);
+    }
+
+    pub fn push_tagged(&mut self, a: [f32; 3], b: [f32; 3], r: f32, group: u16, is_finger: bool) {
         self.ax.push(a[0]);
         self.ay.push(a[1]);
         self.az.push(a[2]);
@@ -103,6 +113,8 @@ impl CapsuleSetSoA {
         self.by.push(b[1]);
         self.bz.push(b[2]);
         self.rad.push(r);
+        self.group.push(group);
+        self.is_finger.push(u8::from(is_finger));
     }
 
     #[inline]
@@ -114,6 +126,101 @@ impl CapsuleSetSoA {
     pub fn is_empty(&self) -> bool {
         self.rad.is_empty()
     }
+}
+
+/// Exact closest distance between two 3D line segments `(a0, a1)` and `(b0, b1)`.
+#[inline]
+fn seg_seg_dist_sq(a0: [f32; 3], a1: [f32; 3], b0: [f32; 3], b1: [f32; 3]) -> f32 {
+    let u = [a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]];
+    let v = [b1[0] - b0[0], b1[1] - b0[1], b1[2] - b0[2]];
+    let w = [a0[0] - b0[0], a0[1] - b0[1], a0[2] - b0[2]];
+    let a = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+    let b = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let c = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    let d = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+    let e = v[0] * w[0] + v[1] * w[1] + v[2] * w[2];
+    let denom = a * c - b * b;
+
+    let (mut sn, mut sd);
+    let (mut tn, mut td);
+
+    if denom < 1e-8 {
+        sn = 0.0;
+        sd = 1.0;
+        tn = e;
+        td = c;
+    } else {
+        sd = denom;
+        td = denom;
+        sn = b * e - c * d;
+        tn = a * e - b * d;
+        if sn < 0.0 {
+            sn = 0.0;
+            tn = e;
+            td = c;
+        } else if sn > sd {
+            sn = sd;
+            tn = e + b;
+            td = c;
+        }
+    }
+
+    if tn < 0.0 {
+        tn = 0.0;
+        if -d < 0.0 {
+            sn = 0.0;
+        } else if -d > a {
+            sn = sd;
+        } else {
+            sn = -d;
+            sd = a;
+        }
+    } else if tn > td {
+        tn = td;
+        if (-d + b) < 0.0 {
+            sn = 0.0;
+        } else if (-d + b) > a {
+            sn = sd;
+        } else {
+            sn = -d + b;
+            sd = a;
+        }
+    }
+
+    let sc = if sn.abs() < 1e-8 || sd.abs() < 1e-8 { 0.0 } else { sn / sd };
+    let tc = if tn.abs() < 1e-8 || td.abs() < 1e-8 { 0.0 } else { tn / td };
+    let dx = w[0] + sc * u[0] - tc * v[0];
+    let dy = w[1] + sc * u[1] - tc * v[1];
+    let dz = w[2] + sc * u[2] - tc * v[2];
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Minimum signed surface distance among non-adjacent link groups (`|group[i] - group[j]| >= 2`).
+/// Catches self-collisions (e.g., upper wrist/hand housing clipping shoulder or base during flips).
+pub fn self_collision_min_dist(caps: &CapsuleSetSoA, arm_count: usize) -> (f32, u32) {
+    let n = arm_count.min(caps.len());
+    let mut best_d = f32::MAX;
+    let mut worst = 0u32;
+    for i in 0..n {
+        let gi = caps.group[i];
+        let a0 = [caps.ax[i], caps.ay[i], caps.az[i]];
+        let a1 = [caps.bx[i], caps.by[i], caps.bz[i]];
+        let ri = caps.rad[i];
+        for j in (i + 1)..n {
+            let gj = caps.group[j];
+            if gi.abs_diff(gj) < 3 {
+                continue;
+            }
+            let b0 = [caps.ax[j], caps.ay[j], caps.az[j]];
+            let b1 = [caps.bx[j], caps.by[j], caps.bz[j]];
+            let d = seg_seg_dist_sq(a0, a1, b0, b1).sqrt() - (ri + caps.rad[j]);
+            if d < best_d {
+                best_d = d;
+                worst = j as u32;
+            }
+        }
+    }
+    (best_d, worst)
 }
 
 /// Returns true when compiled with ARM64 NEON SIMD intrinsics active.

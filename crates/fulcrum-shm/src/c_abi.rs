@@ -3,8 +3,9 @@
 
 use crate::region::ShmBus;
 use fulcrum_types::{
-    CommandPacket, CommandReceipt, DELTA_RING_CAPACITY, DeltaEvent, MAX_OBJECT_SLOTS,
-    MAX_SKILL_ENTRIES, ObjectSlot, RobotTelemetry, SkillEntry,
+    CommandPacket, CommandReceipt, CommandTrace, DELTA_RING_CAPACITY, DeltaEvent,
+    MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, ObjectSlot, RobotTelemetry, SkillEntry,
+    TRACE_RING_CAPACITY,
 };
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -134,4 +135,27 @@ pub extern "C" fn fulcrum_shm_pop_receipt(
         }
         None => 0,
     }
+}
+
+/// Read stored command flight-recorder traces (ordered newest-first) out of shared memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_read_traces(
+    handle: *const ShmBus,
+    out_traces: *mut CommandTrace,
+    max_traces: u32,
+) -> i32 {
+    if handle.is_null() || out_traces.is_null() {
+        return -1;
+    }
+    let snap = unsafe { &*handle }.read_traces();
+    let total = (snap.write_seq as usize).min(TRACE_RING_CAPACITY);
+    let count = total.min(max_traces as usize);
+    for i in 0..count {
+        let seq = snap.write_seq.wrapping_sub(1 + i as u64);
+        let idx = (seq as usize) % TRACE_RING_CAPACITY;
+        unsafe {
+            *out_traces.add(i) = snap.traces[idx];
+        }
+    }
+    count as i32
 }

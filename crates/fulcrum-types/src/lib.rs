@@ -2,6 +2,7 @@ pub mod config;
 pub mod fault;
 pub mod hash;
 pub mod state;
+pub mod trace;
 
 pub use config::{KernelConfig, LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
 pub use fault::{FaultKind, SafetyFault};
@@ -11,6 +12,7 @@ pub use state::{
     DeltaEventKind, GraspMode, MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, MaterialClass, ObjectSlot,
     RobotTelemetry, SkillEntry, VisibilityState,
 };
+pub use trace::{CommandTrace, MAX_TRACE_STAGES, StageTiming, TRACE_RING_CAPACITY, TraceSummaryJson};
 
 #[cfg(test)]
 mod tests {

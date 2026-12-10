@@ -5,7 +5,7 @@ pub mod seqlock;
 
 pub use region::{
     BlackboardLayout, CMD_RING_CAP, DeltaLogSnapshot, ObjectTableSnapshot, SHM_MAGIC, SHM_VERSION,
-    ShmBus, SkillTableSnapshot,
+    ShmBus, SkillTableSnapshot, TraceRingSnapshot,
 };
 
 #[cfg(test)]
@@ -46,6 +46,17 @@ mod tests {
         let avg_ns = t0.elapsed().as_nanos() / (iters as u128);
         let snap = client.read_telemetry();
         assert_eq!(snap.timestamp_ns, 1_234_567);
+        let mut tr = fulcrum_types::CommandTrace::default();
+        tr.cmd_id = 99;
+        tr.ok = 1;
+        tr.tick_avg_us = 42;
+        tr.set_fault_link_name("hand");
+        tr.push_stage("pre_grasp", 1200, 180);
+        server.publish_trace(&tr);
+        let tsnap = client.read_traces();
+        assert_eq!(tsnap.write_seq, 1);
+        assert_eq!(tsnap.traces[0].cmd_id, 99);
+        assert_eq!(tsnap.traces[0].fault_link_str(), "hand");
         assert!(avg_ns < 5_000, "expected sub-5us roundtrip, got {avg_ns} ns");
     }
 }
