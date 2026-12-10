@@ -119,6 +119,8 @@ typedef struct {
     double gripper_palm_radius_m;
     double wrist_length_m;
     double palm_half_width_m;
+    double base_pos[3];
+    double max_reach_m;
     FulcrumMjCapsuleMeta capsules[MAX_COLLISION_CAPSULES];
 } FulcrumMjLimits;
 
@@ -496,21 +498,41 @@ void fulcrum_mj_get_limits(const FulcrumMj* ctx, FulcrumMjLimits* out) {
     // Approach axis (+Z of ee_site in world frame)
     double z_ee[3] = {ee_mat[2], ee_mat[5], ee_mat[8]};
 
-    // Wrist length: distance from wrist joint body (parent of hand, or last hinge body) to ee_tip.
+    // Wrist length: exact kinematic distance from wrist joint body to ee_tip.
     int wrist_bid = (ctx->n_chain_bodies >= 2) ? ctx->chain_body_id[ctx->n_chain_bodies - 2] : ctx->ee_body_id;
     const double* wrist_pos = ctx->d->xpos + 3 * wrist_bid;
     double dwx = ee_pos[0] - wrist_pos[0];
     double dwy = ee_pos[1] - wrist_pos[1];
     double dwz = ee_pos[2] - wrist_pos[2];
     out->wrist_length_m = sqrt(dwx * dwx + dwy * dwy + dwz * dwz);
-    if (out->wrist_length_m < 0.05) out->wrist_length_m = 0.14;
+
+    // Base position and kinematic reach directly from the loaded MuJoCo link chain.
+    if (ctx->n_chain_bodies > 0) {
+        const double* b0 = ctx->d->xpos + 3 * ctx->chain_body_id[0];
+        out->base_pos[0] = b0[0];
+        out->base_pos[1] = b0[1];
+        out->base_pos[2] = b0[2];
+        double reach = 0.0;
+        // Skip vertical base pedestal (body 0 -> shoulder body 1) when summing horizontal reach.
+        int start_idx = (ctx->n_chain_bodies >= 3) ? 1 : 0;
+        for (int i = start_idx; i + 1 < ctx->n_chain_bodies; ++i) {
+            const double* pa = ctx->d->xpos + 3 * ctx->chain_body_id[i];
+            const double* pb = ctx->d->xpos + 3 * ctx->chain_body_id[i + 1];
+            double dx = pb[0] - pa[0], dy = pb[1] - pa[1], dz = pb[2] - pa[2];
+            reach += sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        const double* plast = ctx->d->xpos + 3 * ctx->chain_body_id[ctx->n_chain_bodies - 1];
+        double ex = ee_pos[0] - plast[0], ey = ee_pos[1] - plast[1], ez = ee_pos[2] - plast[2];
+        reach += sqrt(ex * ex + ey * ey + ez * ez);
+        out->max_reach_m = reach;
+    }
 
     // Palm half-width & palm radius directly from ee_body's extracted collision capsules.
-    double max_palm_half = 0.035;
-    double palm_rad = 0.025;
+    double max_palm_half = 0.0;
+    double palm_rad = 0.0;
     double min_finger_z_along_ee = 1e9;
     double max_finger_z_along_ee = -1e9;
-    double finger_half_thick = 0.006;
+    double finger_half_thick = 0.0;
 
     for (int i = 0; i < ctx->n_capsules; ++i) {
         const LocalCapsule* lc = &ctx->capsules[i];
@@ -549,7 +571,7 @@ void fulcrum_mj_get_limits(const FulcrumMj* ctx, FulcrumMjLimits* out) {
     out->gripper_finger_half_thick_m = finger_half_thick;
 
     // Usable finger throat depth from finger mounting base (hand palm bottom) to ee_tip.
-    double throat_depth = (min_finger_z_along_ee < 0.0) ? fabs(min_finger_z_along_ee) : 0.035;
+    double throat_depth = (min_finger_z_along_ee < 0.0) ? fabs(min_finger_z_along_ee) : 0.0;
     if (ctx->n_fingers > 0) {
         const double* fpos = ctx->d->xpos + 3 * ctx->finger_body_id[0];
         double df = (ee_pos[0] - fpos[0]) * z_ee[0] + (ee_pos[1] - fpos[1]) * z_ee[1] + (ee_pos[2] - fpos[2]) * z_ee[2];
@@ -557,7 +579,7 @@ void fulcrum_mj_get_limits(const FulcrumMj* ctx, FulcrumMjLimits* out) {
     }
     out->gripper_finger_length_m = throat_depth;
     // Finger tip protrusion past ee_tip along +Z_ee (never lets tips smack the table!).
-    out->gripper_tip_overhang_m = (max_finger_z_along_ee > 0.0) ? max_finger_z_along_ee : 0.015;
+    out->gripper_tip_overhang_m = (max_finger_z_along_ee > 0.0) ? max_finger_z_along_ee : 0.0;
 }
 
 void fulcrum_mj_get_state(const FulcrumMj* ctx, FulcrumMjState* out) {
@@ -958,4 +980,19 @@ int fulcrum_mj_render_depth_raycast(
         for (int i = 0; i < 9; ++i) out_cam_rot[i] = (float)cmat[i];
     }
     return 0;
+}
+
+/* Discover all world-mounted fixed depth cameras directly from mjModel (zero hardcoded camera names). */
+int fulcrum_mj_list_fixed_cameras(const FulcrumMj* ctx, char out_names[][32], int max_count) {
+    if (!ctx || !out_names || max_count <= 0) return 0;
+    int count = 0;
+    for (int c = 0; c < ctx->m->ncam && count < max_count; ++c) {
+        if (ctx->m->cam_bodyid[c] != 0) continue;
+        const char* cname = mj_id2name(ctx->m, mjOBJ_CAMERA, c);
+        if (!cname || !cname[0]) continue;
+        memset(out_names[count], 0, 32);
+        strncpy(out_names[count], cname, 31);
+        count++;
+    }
+    return count;
 }

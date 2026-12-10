@@ -34,8 +34,8 @@ struct Args {
     /// Randomize object XY positions and yaw orientations (0 = deterministic).
     #[arg(long, default_value_t = 0)]
     randomize_seed: u64,
-    /// Perception pipeline: oracle (direct surface sampling) | rgbd (real pinhole depth + NEON robot masking).
-    #[arg(long, default_value = "oracle")]
+    /// Perception pipeline: rgbd (real pinhole depth + NEON robot masking) | oracle (test surface sampling).
+    #[arg(long, default_value = "rgbd")]
     perception: String,
     /// Path to export exact MJCF XML for live 3D viewer sync.
     #[arg(long, default_value = "/tmp/fulcrum_scene.xml")]
@@ -202,9 +202,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let preset = parse_robot(&args.robot);
     let (objs, yaws, extras) = build_scene_setup(&args.scene, args.randomize_seed);
     let mut backend = MujocoBackend::new_benchmark(preset, &objs, &yaws, &extras, 0.001)?;
-    if args.perception.eq_ignore_ascii_case("rgbd") || args.perception.eq_ignore_ascii_case("depth")
-    {
-        backend.set_perception_mode(PerceptionMode::DepthRaycast);
+    match args.perception.to_ascii_lowercase().as_str() {
+        "rgbd" | "depth" => backend.set_perception_mode(PerceptionMode::DepthRaycast),
+        "oracle" => backend.set_perception_mode(PerceptionMode::SimOracle),
+        other => return Err(format!("unknown --perception mode '{other}' (expected 'rgbd' or 'oracle')").into()),
     }
     backend.set_realtime_scale(args.realtime_scale);
     std::fs::write(&args.export_xml, backend.model_xml())?;
