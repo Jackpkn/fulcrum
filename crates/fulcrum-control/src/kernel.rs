@@ -6,6 +6,9 @@ use crate::planner::GlobalPlanner;
 use crate::skills::flip::execute_flip;
 use crate::skills::pick::execute_pick;
 use crate::skills::place::execute_place;
+use crate::skills::pour::execute_pour;
+use crate::skills::pull::execute_pull_articulated;
+use crate::skills::push::execute_push;
 use crate::skills::rearrange::{park_blocker_aside, run_with_optional_blocker_clear};
 use crate::skills::stack::execute_stack;
 use crate::skills::{SkillContext, TraceRecorder};
@@ -89,37 +92,68 @@ impl ManipulationKernel {
             x if x == CommandOp::TagObject as u32 => {
                 let len = cmd.label.iter().position(|&b| b == 0).unwrap_or(cmd.label.len());
                 let label = std::str::from_utf8(&cmd.label[..len]).unwrap_or("object");
-                let ext = if cmd.target_axis[0] > 0.0 {
-                    cmd.target_axis
-                } else {
-                    [ctx.cfg.spatial.voxel_size_m * 2.0; 3]
+                let now_ns = backend.state().timestamp_ns;
+                let mat = match cmd.grasp_mode {
+                    1 => MaterialClass::RigidPlastic,
+                    2 => MaterialClass::Wood,
+                    3 => MaterialClass::Metal,
+                    4 => MaterialClass::Ceramic,
+                    5 => MaterialClass::Glass,
+                    6 => MaterialClass::SoftDeformable,
+                    _ => MaterialClass::Unknown,
                 };
-                ctx.mem
-                    .objects
-                    .upsert_object(
+                let frag = cmd.fragility as f32 / 255.0;
+                let is_cont = cmd.is_container != 0;
+                let has_liq = cmd.upright_lock != 0;
+                // Open-world cluster tagging: secondary.instance_id holds live unlabeled cluster_id!
+                let tagged = if cmd.secondary.instance_id > 0 {
+                    ctx.mem.tag_cluster(
+                        cmd.secondary.instance_id,
+                        label,
+                        cmd.primary.instance_id.max(1),
+                        mat,
+                        frag,
+                        is_cont,
+                        has_liq,
+                        now_ns,
+                    )
+                } else {
+                    let ext = if cmd.target_axis[0] > 0.0 {
+                        cmd.target_axis
+                    } else {
+                        [ctx.cfg.spatial.voxel_size_m * 2.0; 3]
+                    };
+                    ctx.mem.objects.upsert_object(
                         label,
                         cmd.primary.instance_id.max(1),
                         cmd.target_pos,
                         [1.0, 0.0, 0.0, 0.0],
                         ext,
-                        MaterialClass::Unknown,
-                        cmd.fragility as f32 / 255.0,
+                        mat,
+                        frag,
                         0.35,
-                        cmd.is_container != 0,
-                        backend.state().timestamp_ns,
+                        is_cont,
+                        now_ns,
                     )
-                    .map(|k| {
-                        ctx.mem.deltas.push(
-                            backend.state().timestamp_ns,
-                            DeltaEventKind::ObjectTagged,
-                            k,
-                            ObjectKey::EMPTY,
-                            cmd.target_pos,
-                            0.0,
-                            FaultKind::None,
-                        );
-                        false
-                    })
+                };
+                tagged.map(|k| {
+                    let pos = ctx
+                        .mem
+                        .objects
+                        .get(k)
+                        .map(|s| s.pos_world)
+                        .unwrap_or(cmd.target_pos);
+                    ctx.mem.deltas.push(
+                        now_ns,
+                        DeltaEventKind::ObjectTagged,
+                        k,
+                        ObjectKey::EMPTY,
+                        pos,
+                        cmd.secondary.instance_id as f32,
+                        FaultKind::None,
+                    );
+                    false
+                })
             }
             x if x == CommandOp::Pick as u32 => {
                 run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
@@ -138,6 +172,18 @@ impl ManipulationKernel {
                 run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
                     execute_flip(c, b, cmd.primary, cmd.target_axis, cmd.angle_rad)
                 })
+            }
+            x if x == CommandOp::Push as u32 => {
+                execute_push(&mut ctx, backend, cmd.primary, cmd.target_pos).map(|()| false)
+            }
+            x if x == CommandOp::Pour as u32 => {
+                run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
+                    execute_pour(c, b, cmd.primary, cmd.secondary, cmd.angle_rad)
+                })
+            }
+            x if x == CommandOp::PullArticulated as u32 => {
+                execute_pull_articulated(&mut ctx, backend, cmd.primary, cmd.target_axis, cmd.angle_rad)
+                    .map(|()| false)
             }
             x if x == CommandOp::ClearBlocker as u32 => {
                 park_blocker_aside(&mut ctx, backend, cmd.primary, cmd.target_pos).map(|()| true)

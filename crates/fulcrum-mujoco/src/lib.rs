@@ -1,8 +1,13 @@
 pub mod backend;
 pub mod scene;
+pub mod scene_extras;
 
 pub use backend::{HOME_Q, MujocoBackend, SceneBodyPose};
-pub use scene::{RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for, default_home_q};
+pub use scene::{
+    RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
+    build_workcell_xml_full, default_home_q,
+};
+pub use scene_extras::{DrawerSpec, PourSpec, SceneExtras};
 
 use fulcrum_types::{KernelConfig, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
 
@@ -466,5 +471,233 @@ mod tests {
         let b = bodies.iter().find(|b| b.name_str() == "obj_bolt_box").unwrap();
         let xy_err = (b.center[0] - 0.46).hypot(b.center[1] - 0.12);
         assert!(xy_err < 0.04, "6-DoF placed xy_err={xy_err:.4}");
+    }
+
+    fn tag_cmd(cluster_id: u32, label: &str, is_container: bool) -> CommandPacket {
+        let mut cmd = CommandPacket {
+            cmd_id: cluster_id as u64,
+            op: CommandOp::TagObject as u32,
+            primary: ObjectKey::from_label(label, 1),
+            secondary: ObjectKey::new(0, cluster_id),
+            is_container: u8::from(is_container),
+            ..Default::default()
+        };
+        let bytes = label.as_bytes();
+        let n = bytes.len().min(31);
+        cmd.label[..n].copy_from_slice(&bytes[..n]);
+        cmd
+    }
+
+    #[test]
+    fn open_world_untagged_cluster_discovery_and_rotated_human_disturbance_pick() {
+        let objs = vec![SceneObjectSpec {
+            name: "mystery_bar".into(),
+            pos: [0.46, -0.06, 0.024],
+            half_extents: [0.052, 0.018, 0.024], // 10.4 cm long x 3.6 cm wide: MUST align yaw!
+            mass_kg: 0.14,
+            rgba: [0.9, 0.3, 0.2, 1.0],
+        }];
+        let mut backend = MujocoBackend::new_benchmark(
+            RobotPreset::FrankaPanda,
+            &objs,
+            &[36.0_f64.to_radians()],
+            &SceneExtras::default(),
+            0.001,
+        )
+        .unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 101).unwrap();
+
+        // ZERO pre-registered objects! System 2 discovers unlabeled cluster [1] purely from sensors.
+        assert_eq!(kernel.mem.objects.active_slots().len(), 0);
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(2048);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+        assert_eq!(kernel.mem.clusters.len(), 1);
+        assert!(kernel.mem.clusters[0].tagged_key.is_empty());
+        let cid = kernel.mem.clusters[0].cluster_id;
+
+        // VLM tags cluster [1] by cluster_id ONLY (zero coordinates passed!).
+        let tag_rec = kernel.execute_command(&mut backend, tag_cmd(cid, "red_bar", false), None);
+        assert_eq!(tag_rec.ok, 1, "tag_object failed: {}", tag_rec.fault);
+
+        // Human slides the bar 12 cm AND rotates it from +36 deg to -28 deg!
+        backend
+            .simulate_human_nudge_pose("mystery_bar", [0.46, 0.06, 0.024], -28.0_f64.to_radians())
+            .unwrap();
+        // Pick immediately (ZERO VLM re-tag!): System 2 tracks new pose + yaw & pick aligns jaws!
+        let k_bar = ObjectKey::from_label("red_bar", 1);
+        let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, k_bar), None);
+        assert_eq!(pick_rec.ok, 1, "oriented disturbance pick failed: {}", pick_rec.fault);
+        let bodies = backend.inspect_scene_bodies();
+        let bar = bodies.iter().find(|b| b.name_str() == "obj_mystery_bar").unwrap();
+        assert!(bar.center[2] > 0.06, "expected lifted rotated bar, z={:.4}", bar.center[2]);
+    }
+
+    #[test]
+    fn non_prehensile_push_slides_wide_ungraspable_crate() {
+        let objs = vec![SceneObjectSpec {
+            name: "wide_crate".into(),
+            pos: [0.42, -0.10, 0.028],
+            half_extents: [0.068, 0.058, 0.028], // 13.6cm x 11.6cm (> 8cm gripper max!)
+            mass_kg: 0.35,
+            rgba: [0.55, 0.36, 0.85, 1.0],
+        }];
+        let mut backend = MujocoBackend::new_benchmark(
+            RobotPreset::FrankaPanda,
+            &objs,
+            &[15.0_f64.to_radians()],
+            &SceneExtras::default(),
+            0.001,
+        )
+        .unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 102).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(2048);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+        let cid = kernel.mem.clusters[0].cluster_id;
+        kernel.execute_command(&mut backend, tag_cmd(cid, "crate", false), None);
+        let k_crate = ObjectKey::from_label("crate", 1);
+
+        // Pick MUST refuse (wider than gripper, zero fallback!).
+        let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, k_crate), None);
+        assert_eq!(pick_rec.ok, 0);
+        assert_eq!(pick_rec.fault.kind, FaultKind::UnreachablePose);
+
+        // Push slides the wide crate cleanly to [0.42, +0.06, 0.028]!
+        let mut push_cmd = make_cmd(CommandOp::Push, k_crate);
+        push_cmd.cmd_id = 2;
+        push_cmd.target_pos = [0.42, 0.06, 0.028];
+        let push_rec = kernel.execute_command(&mut backend, push_cmd, None);
+        assert_eq!(push_rec.ok, 1, "push failed: {}", push_rec.fault);
+        let bodies = backend.inspect_scene_bodies();
+        let crate_b = bodies.iter().find(|b| b.name_str() == "obj_wide_crate").unwrap();
+        assert!(
+            crate_b.center[1] > -0.01,
+            "expected crate slid toward +Y, got pos={:?}",
+            crate_b.center
+        );
+    }
+
+    #[test]
+    fn compliant_articulated_drawer_pull_at_unknown_rotated_yaw() {
+        let extras = SceneExtras {
+            drawer: Some(DrawerSpec {
+                pos: [0.36, 0.24],
+                yaw_deg: 18.0, // unknown +18 deg rotated cabinet!
+                rail_friction: 1.5,
+                max_slide: 0.14,
+            }),
+            pour: None,
+        };
+        let mut backend = MujocoBackend::new_benchmark(
+            RobotPreset::FrankaPanda,
+            &[],
+            &[],
+            &extras,
+            0.001,
+        )
+        .unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 103).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(2048);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+        assert_eq!(kernel.mem.clusters.len(), 1);
+        let cid = kernel.mem.clusters[0].cluster_id;
+        kernel.execute_command(&mut backend, tag_cmd(cid, "drawer_handle", false), None);
+
+        // Pass an approximate 0-deg hint [0, -1, 0]; online adaptation handles the real +18 deg rail!
+        let mut pull_cmd = make_cmd(CommandOp::PullArticulated, ObjectKey::from_label("drawer_handle", 1));
+        pull_cmd.cmd_id = 2;
+        pull_cmd.target_axis = [0.0, -1.0, 0.0];
+        pull_cmd.angle_rad = 0.11;
+        let pull_rec = kernel.execute_command(&mut backend, pull_cmd, None);
+        assert_eq!(pull_rec.ok, 1, "drawer pull failed: {}", pull_rec.fault);
+        let slide = backend.joint_qpos("drawer_slide");
+        assert!(slide > 0.06, "expected drawer physically pulled open (>6cm), got {slide:.4}m");
+    }
+
+    #[test]
+    fn real_liquid_pour_transfers_physical_beads_from_pitcher_to_bowl() {
+        let extras = SceneExtras {
+            drawer: None,
+            pour: Some(PourSpec {
+                pitcher_pos: [0.46, -0.14],
+                bowl_pos: [0.46, 0.14],
+                n_beads: 8,
+            }),
+        };
+        let mut backend = MujocoBackend::new_benchmark(
+            RobotPreset::FrankaPanda,
+            &[],
+            &[],
+            &extras,
+            0.001,
+        )
+        .unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 104).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(4096);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+        assert_eq!(kernel.mem.clusters.len(), 2);
+
+        // Identify pitcher vs bowl purely by cluster Y coordinate (open-world untagged discovery!)
+        let mut c_pitcher = 0u32;
+        let mut c_bowl = 0u32;
+        for c in &kernel.mem.clusters {
+            if c.centroid[1] < 0.0 {
+                c_pitcher = c.cluster_id;
+            } else {
+                c_bowl = c.cluster_id;
+            }
+        }
+        kernel.execute_command(&mut backend, tag_cmd(c_pitcher, "blue_pitcher", true), None);
+        kernel.execute_command(&mut backend, tag_cmd(c_bowl, "yellow_bowl", true), None);
+
+        let mut pour_cmd = make_cmd(CommandOp::Pour, ObjectKey::from_label("blue_pitcher", 1));
+        pour_cmd.cmd_id = 3;
+        pour_cmd.secondary = ObjectKey::from_label("yellow_bowl", 1);
+        pour_cmd.angle_rad = 118.0_f32.to_radians();
+        let pour_rec = kernel.execute_command(&mut backend, pour_cmd, None);
+        assert_eq!(pour_rec.ok, 1, "pour failed: {}", pour_rec.fault);
+        let transferred = backend.count_beads_in_region(0.46, 0.14, 0.075, 0.08);
+        let pitcher_b = backend
+            .inspect_scene_bodies()
+            .into_iter()
+            .find(|b| b.name_str() == "obj_blue_pitcher")
+            .unwrap();
+        let in_pitcher = backend.count_beads_in_region(
+            pitcher_b.center[0] as f64,
+            pitcher_b.center[1] as f64,
+            0.05,
+            0.40,
+        );
+        let at_start = backend.count_beads_in_region(0.46, -0.14, 0.30, 0.40);
+        let near_table = backend.count_beads_in_region(0.46, 0.14, 0.35, 0.10);
+        assert!(
+            transferred >= 3,
+            "expected physical liquid spheres poured into yellow_bowl (>=3/8), got transferred={transferred} in_pitcher={in_pitcher} at_start={at_start} near_bowl_35cm={near_table} pitcher_pos={:?}",
+            pitcher_b.center
+        );
+    }
+
+    #[test]
+    fn bimanual_cross_arm_swept_collision_guard_and_coupled_carry() {
+        let arm_a = MujocoBackend::new_with_preset(RobotPreset::FrankaPanda, &[], 0.001).unwrap();
+        let arm_b = MujocoBackend::new_with_preset(RobotPreset::FrankaPanda, &[], 0.001).unwrap();
+        let qa = arm_a.state().q;
+        let qb = arm_b.state().q;
+        // Identical overlapping poses MUST trigger hard cross-arm SweptCollision (zero silent fallback!).
+        let err = fulcrum_control::BimanualCoordinator::verify_cross_arm_clearance(
+            &arm_a, &qa, &arm_b, &qb, 0.01,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, FaultKind::SweptCollision);
+
+        let (left_p, right_p) = fulcrum_control::BimanualCoordinator::coupled_carry_poses(
+            nalgebra::Vector3::new(0.45, 0.0, 0.25),
+            nalgebra::Matrix3::identity(),
+            0.18,
+        );
+        assert!(((left_p - right_p).norm() - 0.36).abs() < 1e-6);
     }
 }

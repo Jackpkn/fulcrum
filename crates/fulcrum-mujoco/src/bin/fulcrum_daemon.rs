@@ -4,7 +4,10 @@
 
 use clap::Parser;
 use fulcrum_control::{ManipulationKernel, RobotBackend};
-use fulcrum_mujoco::{MujocoBackend, RobotPreset, SceneObjectSpec, default_kernel_config};
+use fulcrum_mujoco::{
+    DrawerSpec, MujocoBackend, PourSpec, RobotPreset, SceneExtras, SceneObjectSpec,
+    default_kernel_config,
+};
 use fulcrum_shm::ShmBus;
 use fulcrum_types::{MaterialClass, TraceSummaryJson};
 use std::fs::OpenOptions;
@@ -22,9 +25,15 @@ struct Args {
     /// Robot model preset: panda (real 7-DoF Franka Menagerie) | ur6 (6-DoF) | capsule (7-DoF)
     #[arg(long, default_value = "panda")]
     robot: String,
-    /// Optional scene preset: arena | stack | flip | blocker
+    /// Optional scene preset: benchmark | arena | stack | flip | blocker
     #[arg(long, default_value = "arena")]
     scene: String,
+    /// Start with ZERO pre-registered labels in ObjectRegistry (pure open-world VLM cluster tagging!).
+    #[arg(long, default_value_t = false)]
+    start_untagged: bool,
+    /// Randomize object XY positions and yaw orientations (0 = deterministic).
+    #[arg(long, default_value_t = 0)]
+    randomize_seed: u64,
     /// Path to export exact MJCF XML for live 3D viewer sync.
     #[arg(long, default_value = "/tmp/fulcrum_scene.xml")]
     export_xml: PathBuf,
@@ -128,38 +137,100 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
     }
 }
 
+fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, SceneExtras) {
+    let mut objs = match name {
+        "benchmark" => vec![
+            SceneObjectSpec {
+                name: "rotated_bar".into(),
+                pos: [0.46, -0.02, 0.024],
+                half_extents: [0.052, 0.018, 0.024],
+                mass_kg: 0.14,
+                rgba: [0.90, 0.28, 0.22, 1.0],
+            },
+            SceneObjectSpec {
+                name: "wide_crate".into(),
+                pos: [0.36, -0.18, 0.028],
+                half_extents: [0.068, 0.058, 0.028],
+                mass_kg: 0.38,
+                rgba: [0.55, 0.36, 0.85, 1.0],
+            },
+        ],
+        _ => scene_objects(name),
+    };
+    let mut yaws = vec![0.0; objs.len()];
+    if name == "benchmark" {
+        yaws[0] = 34.0_f64.to_radians();
+        yaws[1] = -15.0_f64.to_radians();
+    }
+    if seed != 0 {
+        let mut s = seed;
+        let mut next_f = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 33) as f64) / ((1u64 << 31) as f64) - 0.5
+        };
+        for i in 0..objs.len() {
+            objs[i].pos[0] += next_f() * 0.05;
+            objs[i].pos[1] += next_f() * 0.05;
+            yaws[i] += next_f() * 1.1;
+        }
+    }
+    let extras = if name == "benchmark" {
+        SceneExtras {
+            drawer: Some(DrawerSpec {
+                pos: [0.34, 0.28],
+                yaw_deg: 18.0,
+                rail_friction: 1.5,
+                max_slide: 0.14,
+            }),
+            pour: Some(PourSpec {
+                pitcher_pos: [0.52, -0.18],
+                bowl_pos: [0.54, 0.16],
+                n_beads: 8,
+            }),
+        }
+    } else {
+        SceneExtras::default()
+    };
+    (objs, yaws, extras)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let preset = parse_robot(&args.robot);
-    let objs = scene_objects(&args.scene);
-    let mut backend = MujocoBackend::new_with_preset(preset, &objs, 0.001)?;
+    let (objs, yaws, extras) = build_scene_setup(&args.scene, args.randomize_seed);
+    let mut backend = MujocoBackend::new_benchmark(preset, &objs, &yaws, &extras, 0.001)?;
     backend.set_realtime_scale(args.realtime_scale);
     std::fs::write(&args.export_xml, backend.model_xml())?;
     let cfg = default_kernel_config(backend.spec().clone())?;
     let mut kernel = ManipulationKernel::new(cfg, 42)?;
 
-    let now_ns = backend.state().timestamp_ns;
-    let mut per_class_count: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
-    for o in &objs {
-        let ch = fulcrum_types::class_hash(&o.name);
-        let inst = per_class_count.entry(ch).or_insert(0);
-        *inst += 1;
-        let _ = kernel.mem.objects.upsert_object(
-            &o.name,
-            *inst,
-            [o.pos[0] as f32, o.pos[1] as f32, o.pos[2] as f32],
-            [1.0, 0.0, 0.0, 0.0],
-            [
-                o.half_extents[0] as f32,
-                o.half_extents[1] as f32,
-                o.half_extents[2] as f32,
-            ],
-            MaterialClass::RigidPlastic,
-            0.3,
-            0.35,
-            false,
-            now_ns,
-        );
+    let untagged = args.start_untagged || args.scene == "benchmark";
+    if !untagged {
+        let now_ns = backend.state().timestamp_ns;
+        let mut per_class_count: std::collections::HashMap<u64, u32> =
+            std::collections::HashMap::new();
+        for (idx, o) in objs.iter().enumerate() {
+            let ch = fulcrum_types::class_hash(&o.name);
+            let inst = per_class_count.entry(ch).or_insert(0);
+            *inst += 1;
+            let yaw = yaws.get(idx).copied().unwrap_or(0.0) as f32;
+            let _ = kernel.mem.objects.upsert_object(
+                &o.name,
+                *inst,
+                [o.pos[0] as f32, o.pos[1] as f32, o.pos[2] as f32],
+                [(0.5 * yaw).cos(), 0.0, 0.0, (0.5 * yaw).sin()],
+                [
+                    o.half_extents[0] as f32,
+                    o.half_extents[1] as f32,
+                    o.half_extents[2] as f32,
+                ],
+                MaterialClass::RigidPlastic,
+                0.3,
+                0.35,
+                false,
+                now_ns,
+            );
+        }
     }
 
     let bus = ShmBus::create(&args.shm_path, true)?;

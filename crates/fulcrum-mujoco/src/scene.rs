@@ -4,6 +4,7 @@
 //!   - `RobotPreset::Ur6Dof`: True 6-DoF industrial arm (zero null-space DoF) proving DOF-generic control.
 //!   - `RobotPreset::Capsule7Dof`: Lightweight self-contained 7-DoF arm (zero mesh dependency).
 
+use crate::scene_extras::{SceneExtras, build_extras_xml};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,11 +42,14 @@ pub fn panda_mesh_dir() -> Option<PathBuf> {
     if cand.is_dir() { Some(cand) } else { None }
 }
 
-fn build_objects_xml(objects: &[SceneObjectSpec]) -> String {
+fn build_objects_xml(objects: &[SceneObjectSpec], yaws_rad: &[f64]) -> String {
     let mut obj_xml = String::new();
-    for o in objects {
+    for (i, o) in objects.iter().enumerate() {
+        let yaw = yaws_rad.get(i).copied().unwrap_or(0.0);
+        let qw = (0.5 * yaw).cos();
+        let qz = (0.5 * yaw).sin();
         obj_xml.push_str(&format!(
-            r#"    <body name="obj_{name}" pos="{x:.4} {y:.4} {z:.4}">
+            r#"    <body name="obj_{name}" pos="{x:.4} {y:.4} {z:.4}" quat="{qw:.5} 0 0 {qz:.5}">
       <freejoint name="free_{name}"/>
       <geom name="geom_{name}" type="box" size="{hx:.4} {hy:.4} {hz:.4}" mass="{m:.4}"
             friction="1.1 0.02 0.002" condim="4" rgba="{r:.2} {g:.2} {b:.2} {a:.2}"/>
@@ -69,7 +73,7 @@ fn build_objects_xml(objects: &[SceneObjectSpec]) -> String {
 }
 
 pub fn build_workcell_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
-    build_workcell_xml_for(RobotPreset::FrankaPanda, objects, dt_s)
+    build_workcell_xml_full(RobotPreset::FrankaPanda, objects, &[], &SceneExtras::default(), dt_s)
 }
 
 pub fn build_workcell_xml_for(
@@ -77,21 +81,32 @@ pub fn build_workcell_xml_for(
     objects: &[SceneObjectSpec],
     dt_s: f64,
 ) -> String {
+    build_workcell_xml_full(preset, objects, &[], &SceneExtras::default(), dt_s)
+}
+
+pub fn build_workcell_xml_full(
+    preset: RobotPreset,
+    objects: &[SceneObjectSpec],
+    yaws_rad: &[f64],
+    extras: &SceneExtras,
+    dt_s: f64,
+) -> String {
+    let mut props_xml = build_objects_xml(objects, yaws_rad);
+    props_xml.push_str(&build_extras_xml(extras));
     match preset {
         RobotPreset::FrankaPanda => {
             if let Some(dir) = panda_mesh_dir() {
-                build_franka_panda_xml(&dir.to_string_lossy(), objects, dt_s)
+                build_franka_panda_xml(&dir.to_string_lossy(), &props_xml, dt_s)
             } else {
-                build_capsule_7dof_xml(objects, dt_s)
+                build_capsule_7dof_xml(&props_xml, dt_s)
             }
         }
-        RobotPreset::Ur6Dof => build_ur_6dof_xml(objects, dt_s),
-        RobotPreset::Capsule7Dof => build_capsule_7dof_xml(objects, dt_s),
+        RobotPreset::Ur6Dof => build_ur_6dof_xml(&props_xml, dt_s),
+        RobotPreset::Capsule7Dof => build_capsule_7dof_xml(&props_xml, dt_s),
     }
 }
 
-fn build_franka_panda_xml(meshdir: &str, objects: &[SceneObjectSpec], dt_s: f64) -> String {
-    let obj_xml = build_objects_xml(objects);
+fn build_franka_panda_xml(meshdir: &str, obj_xml: &str, dt_s: f64) -> String {
     format!(
         r#"<mujoco model="fulcrum_franka_panda">
   <compiler angle="radian" meshdir="{meshdir}" autolimits="true"/>
@@ -155,6 +170,7 @@ fn build_franka_panda_xml(meshdir: &str, objects: &[SceneObjectSpec], dt_s: f64)
 
   <worldbody>
     <light pos="0.50 0.0 1.8" dir="0 0 -1" directional="true"/>
+    <camera name="overhead_cam" pos="0.72 0.00 1.24" mode="fixed" fovy="46" xyaxes="0 1 0 -0.985 0 0.172"/>
     <geom name="table" type="plane" size="2.0 2.0 0.05" pos="0 0 0" friction="0.9 0.01 0.001" rgba="0.86 0.88 0.90 1"/>
 
     <body name="link0" pos="0 0 0" childclass="panda">
@@ -256,6 +272,7 @@ fn build_franka_panda_xml(meshdir: &str, objects: &[SceneObjectSpec], dt_s: f64)
                       <geom mesh="hand_4" material="off_white" class="panda/visual"/>
                       <geom name="hand_palm_housing" mesh="hand_c" class="panda/collision"/>
                       <site name="ee_tip" pos="0 0 0.103" size="0.006" rgba="0.1 0.8 1.0 0.45"/>
+                      <camera name="wrist_cam" pos="0.048 0 0.020" mode="fixed" fovy="58" xyaxes="0 1 0 0.96 0 -0.28"/>
                       <body name="left_finger" pos="0 0 0.0584">
                         <inertial mass="0.03" pos="0 0.005 0.03" diaginertia="2.4e-6 2.4e-6 1.0e-6"/>
                         <joint name="finger_joint1" class="finger"/>
@@ -307,8 +324,7 @@ fn build_franka_panda_xml(meshdir: &str, objects: &[SceneObjectSpec], dt_s: f64)
     )
 }
 
-fn build_ur_6dof_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
-    let obj_xml = build_objects_xml(objects);
+fn build_ur_6dof_xml(obj_xml: &str, dt_s: f64) -> String {
     format!(
         r#"<mujoco model="fulcrum_6dof_industrial">
   <compiler angle="radian" autolimits="true"/>
@@ -319,6 +335,7 @@ fn build_ur_6dof_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
   </default>
   <worldbody>
     <light pos="0.5 0.0 1.8" dir="0 0 -1"/>
+    <camera name="overhead_cam" pos="0.72 0.00 1.24" mode="fixed" fovy="46" xyaxes="0 1 0 -0.985 0 0.172"/>
     <geom name="table" type="plane" size="2.0 2.0 0.05" pos="0 0 0" friction="0.9 0.01 0.001" rgba="0.88 0.89 0.91 1"/>
 
     <body name="base_link" pos="0 0 0">
@@ -384,8 +401,7 @@ fn build_ur_6dof_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
     )
 }
 
-fn build_capsule_7dof_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
-    let obj_xml = build_objects_xml(objects);
+fn build_capsule_7dof_xml(obj_xml: &str, dt_s: f64) -> String {
     format!(
         r#"<mujoco model="fulcrum_workcell">
   <compiler angle="radian" autolimits="true"/>
@@ -396,6 +412,7 @@ fn build_capsule_7dof_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
   </default>
   <worldbody>
     <light pos="0.5 0.0 1.8" dir="0 0 -1"/>
+    <camera name="overhead_cam" pos="0.72 0.00 1.24" mode="fixed" fovy="46" xyaxes="0 1 0 -0.985 0 0.172"/>
     <geom name="table" type="plane" size="2.0 2.0 0.05" pos="0 0 0" friction="0.9 0.01 0.001" rgba="0.88 0.89 0.91 1"/>
 
     <body name="link0" pos="0 0 0">

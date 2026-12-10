@@ -749,21 +749,52 @@ void fulcrum_mj_step_torque(FulcrumMj* ctx, const double* tau, double gripper_wi
 
 int fulcrum_mj_list_scene_objects(const FulcrumMj* ctx, FulcrumMjSceneBody* out, int max_count) {
     int n = 0;
-    for (int b = 1; b < ctx->m->nbody && n < max_count; ++b) {
-        const char* name = mj_id2name(ctx->m, mjOBJ_BODY, b);
+    const mjModel* m = ctx->m;
+    for (int b = 1; b < m->nbody && n < max_count; ++b) {
+        const char* name = mj_id2name(m, mjOBJ_BODY, b);
         if (!name || strncmp(name, "obj_", 4) != 0) continue;
-        int g = ctx->m->body_geomadr[b];
-        if (g < 0 || ctx->m->body_geomnum[b] <= 0) continue;
-        out[n].center[0] = (float)ctx->d->xpos[3 * b + 0];
-        out[n].center[1] = (float)ctx->d->xpos[3 * b + 1];
-        out[n].center[2] = (float)ctx->d->xpos[3 * b + 2];
+        int gstart = m->body_geomadr[b];
+        int gnum = m->body_geomnum[b];
+        if (gstart < 0 || gnum <= 0) continue;
+
+        // Compute exact body-local bounding box across all geoms on this object (handles boxes,
+        // cylinders, hollow multi-stave pitchers/bowls, and articulated drawer handles!).
+        double bmin[3] = {1e9, 1e9, 1e9};
+        double bmax[3] = {-1e9, -1e9, -1e9};
+        for (int g = gstart; g < gstart + gnum; ++g) {
+            const double* gp = m->geom_pos + 3 * g;
+            const double* gs = m->geom_size + 3 * g;
+            double hx = gs[0], hy = gs[1], hz = gs[2];
+            if (m->geom_type[g] == mjGEOM_CYLINDER || m->geom_type[g] == mjGEOM_CAPSULE) {
+                hx = gs[0];
+                hy = gs[0];
+                hz = gs[1] + (m->geom_type[g] == mjGEOM_CAPSULE ? gs[0] : 0.0);
+            } else if (m->geom_type[g] == mjGEOM_SPHERE) {
+                hx = gs[0];
+                hy = gs[0];
+                hz = gs[0];
+            }
+            if (gp[0] - hx < bmin[0]) bmin[0] = gp[0] - hx;
+            if (gp[0] + hx > bmax[0]) bmax[0] = gp[0] + hx;
+            if (gp[1] - hy < bmin[1]) bmin[1] = gp[1] - hy;
+            if (gp[1] + hy > bmax[1]) bmax[1] = gp[1] + hy;
+            if (gp[2] - hz < bmin[2]) bmin[2] = gp[2] - hz;
+            if (gp[2] + hz > bmax[2]) bmax[2] = gp[2] + hz;
+        }
+        double lc[3] = {0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2])};
+        double he[3] = {0.5 * (bmax[0] - bmin[0]), 0.5 * (bmax[1] - bmin[1]), 0.5 * (bmax[2] - bmin[2])};
+        const double* bpos = ctx->d->xpos + 3 * b;
+        const double* bmat = ctx->d->xmat + 9 * b;
+        out[n].center[0] = (float)(bpos[0] + bmat[0] * lc[0] + bmat[1] * lc[1] + bmat[2] * lc[2]);
+        out[n].center[1] = (float)(bpos[1] + bmat[3] * lc[0] + bmat[4] * lc[1] + bmat[5] * lc[2]);
+        out[n].center[2] = (float)(bpos[2] + bmat[6] * lc[0] + bmat[7] * lc[1] + bmat[8] * lc[2]);
         out[n].quat[0] = (float)ctx->d->xquat[4 * b + 0];
         out[n].quat[1] = (float)ctx->d->xquat[4 * b + 1];
         out[n].quat[2] = (float)ctx->d->xquat[4 * b + 2];
         out[n].quat[3] = (float)ctx->d->xquat[4 * b + 3];
-        out[n].half_extents[0] = (float)ctx->m->geom_size[3 * g + 0];
-        out[n].half_extents[1] = (float)ctx->m->geom_size[3 * g + 1];
-        out[n].half_extents[2] = (float)ctx->m->geom_size[3 * g + 2];
+        out[n].half_extents[0] = (float)he[0];
+        out[n].half_extents[1] = (float)he[1];
+        out[n].half_extents[2] = (float)he[2];
         strncpy(out[n].name, name, 31);
         out[n].name[31] = '\0';
         n++;
@@ -784,4 +815,57 @@ int fulcrum_mj_nudge_body(FulcrumMj* ctx, const char* body_name, double x, doubl
     for (int k = 0; k < 6; ++k) ctx->d->qvel[dadr + k] = 0.0;
     mj_forward(ctx->m, ctx->d);
     return 0;
+}
+
+int fulcrum_mj_nudge_body_pose(
+    FulcrumMj* ctx,
+    const char* body_name,
+    double x,
+    double y,
+    double z,
+    double yaw_rad
+) {
+    int b = mj_name2id(ctx->m, mjOBJ_BODY, body_name);
+    if (b < 0) return -1;
+    int j = ctx->m->body_jntadr[b];
+    if (j < 0 || ctx->m->jnt_type[j] != mjJNT_FREE) return -2;
+    int qadr = ctx->m->jnt_qposadr[j];
+    int dadr = ctx->m->jnt_dofadr[j];
+    ctx->d->qpos[qadr + 0] = x;
+    ctx->d->qpos[qadr + 1] = y;
+    ctx->d->qpos[qadr + 2] = z;
+    ctx->d->qpos[qadr + 3] = cos(0.5 * yaw_rad);
+    ctx->d->qpos[qadr + 4] = 0.0;
+    ctx->d->qpos[qadr + 5] = 0.0;
+    ctx->d->qpos[qadr + 6] = sin(0.5 * yaw_rad);
+    for (int k = 0; k < 6; ++k) ctx->d->qvel[dadr + k] = 0.0;
+    mj_forward(ctx->m, ctx->d);
+    return 0;
+}
+
+double fulcrum_mj_get_joint_qpos(const FulcrumMj* ctx, const char* joint_name) {
+    int j = mj_name2id(ctx->m, mjOBJ_JOINT, joint_name);
+    if (j < 0) return -999.0;
+    return ctx->d->qpos[ctx->m->jnt_qposadr[j]];
+}
+
+int fulcrum_mj_count_beads_in_region(
+    const FulcrumMj* ctx,
+    double cx,
+    double cy,
+    double radius_m,
+    double max_z
+) {
+    int count = 0;
+    for (int b = 1; b < ctx->m->nbody; ++b) {
+        const char* name = mj_id2name(ctx->m, mjOBJ_BODY, b);
+        if (!name || strncmp(name, "liquid_", 7) != 0) continue;
+        double dx = ctx->d->xpos[3 * b + 0] - cx;
+        double dy = ctx->d->xpos[3 * b + 1] - cy;
+        double bz = ctx->d->xpos[3 * b + 2];
+        if (dx * dx + dy * dy <= radius_m * radius_m && bz >= 0.0 && bz <= max_z) {
+            count++;
+        }
+    }
+    return count;
 }

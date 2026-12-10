@@ -96,7 +96,12 @@ impl SweptVerifier {
                 if i < arm_cap_count && self.capsule_scratch.group[i] == 0 {
                     continue; // base pedestal rests on the table
                 }
-                let vert_r = self.capsule_scratch.rad[i];
+                let vert_r = if i >= arm_cap_count {
+                    held.map(|h| h.half_z_m.min(self.capsule_scratch.rad[i]))
+                        .unwrap_or(self.capsule_scratch.rad[i])
+                } else {
+                    self.capsule_scratch.rad[i]
+                };
                 let z_low = self.capsule_scratch.az[i].min(self.capsule_scratch.bz[i]) - vert_r;
                 let clear = z_low - tz;
                 if clear < min_clear {

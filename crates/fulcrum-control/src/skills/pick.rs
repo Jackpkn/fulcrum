@@ -7,13 +7,49 @@ use crate::swept::HeldVolume;
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, SafetyFault};
 use nalgebra::Vector3;
 
+/// Extract world-Z yaw angle from `[w, x, y, z]` quaternion, folded into `[-pi/2, +pi/2]`
+/// (parallel 2-finger grippers are 180-degree symmetric, avoiding unnecessary wrist flips).
+pub fn object_grasp_yaw_rad(quat_world: [f32; 4], half_extents: [f32; 3]) -> f64 {
+    let (w, x, y, z) = (
+        quat_world[0] as f64,
+        quat_world[1] as f64,
+        quat_world[2] as f64,
+        quat_world[3] as f64,
+    );
+    let mut yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+    // Parallel jaws open along EE local Y: if object is narrower along local X, rotate 90 deg.
+    if half_extents[0] + 1e-4 < half_extents[1] {
+        yaw += std::f64::consts::FRAC_PI_2;
+    }
+    while yaw > std::f64::consts::FRAC_PI_2 {
+        yaw -= std::f64::consts::PI;
+    }
+    while yaw < -std::f64::consts::FRAC_PI_2 {
+        yaw += std::f64::consts::PI;
+    }
+    yaw
+}
+
 pub fn execute_pick(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,
     requested_mode: GraspMode,
 ) -> Result<(), SafetyFault> {
-    execute_pick_with_rot(ctx, backend, target_key, requested_mode, SkillContext::top_down_rot())
+    let now_ns = backend.state().timestamp_ns;
+    let slot = *ctx.mem.objects.require_tracked(
+        target_key,
+        now_ns,
+        ctx.cfg.spatial.tracking_max_age_ns,
+    )?;
+    // Automatically align gripper yaw to the object's live orientation (handles arbitrary human rotation!).
+    let yaw = object_grasp_yaw_rad(slot.quat_world, slot.half_extents);
+    let aligned = crate::skills::rotate_around_axis(
+        SkillContext::top_down_rot(),
+        Vector3::z(),
+        yaw,
+    );
+    execute_pick_with_rot(ctx, backend, target_key, requested_mode, aligned)
 }
 
 pub fn execute_pick_with_rot(

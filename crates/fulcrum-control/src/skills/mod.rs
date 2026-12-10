@@ -1,6 +1,9 @@
 pub mod flip;
 pub mod pick;
 pub mod place;
+pub mod pour;
+pub mod pull;
+pub mod push;
 pub mod rearrange;
 pub mod stack;
 
@@ -302,6 +305,38 @@ impl<'a> SkillContext<'a> {
         force_limit_n: f64,
         max_steps_per_wp: usize,
     ) -> Result<ContactReflex, SafetyFault> {
+        self.execute_verified_path_at_speed(
+            backend,
+            path,
+            gripper_width_m,
+            excluded,
+            live_track_key,
+            expect_touchdown,
+            force_limit_n,
+            max_steps_per_wp,
+            None,
+        )
+    }
+
+    /// Same as `execute_verified_path`, with an optional speed cap for low-impulse contact skills
+    /// (e.g., compliant pushing or articulated pulling).
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_verified_path_at_speed(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        path: &[Vec<f64>],
+        gripper_width_m: f64,
+        excluded: &[ObjectKey],
+        live_track_key: Option<(ObjectKey, Vector3<f64>)>,
+        expect_touchdown: bool,
+        force_limit_n: f64,
+        max_steps_per_wp: usize,
+        max_speed_m_s: Option<f64>,
+    ) -> Result<ContactReflex, SafetyFault> {
+        let mut motion_cfg = self.cfg.motion;
+        if let Some(v_cap) = max_speed_m_s {
+            motion_cfg.fabric_max_speed_m_s = motion_cfg.fabric_max_speed_m_s.min(v_cap);
+        }
         let dt = self.cfg.robot.control_dt_s;
         let holding = self.held.is_some();
         // Smooth lookahead blend radius on intermediate RRT waypoints (avoids stop-and-go braking).
@@ -319,8 +354,7 @@ impl<'a> SkillContext<'a> {
             let rot_tol = if is_last { 0.12 } else { 0.25 };
             let seg_dist = (tgt_pos - fk_cur_start.ee_pos).norm();
             let dyn_steps =
-                ((seg_dist / self.cfg.motion.fabric_max_speed_m_s.max(0.05)) * 2.2 / dt) as usize
-                    + 450;
+                ((seg_dist / motion_cfg.fabric_max_speed_m_s.max(0.05)) * 2.2 / dt) as usize + 450;
             let step_budget = max_steps_per_wp.max(dyn_steps);
 
             for step in 0..step_budget {
@@ -369,7 +403,7 @@ impl<'a> SkillContext<'a> {
                 let (st, fk, m_mat, h_bias) = backend.live_kin_and_dyn();
                 let tau = GeometricFabricController::compute_torque(
                     &self.cfg.robot,
-                    &self.cfg.motion,
+                    &motion_cfg,
                     &fk,
                     &m_mat,
                     &h_bias,

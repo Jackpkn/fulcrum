@@ -4,7 +4,10 @@
 //! collision capsules (including mesh AABBs for wrist upper housing & wide palm), and
 //! wrist/finger dimensions directly from `mjModel` — zero hardcoded robot parameters.
 
-use crate::scene::{RobotPreset, SceneObjectSpec, build_workcell_xml_for, default_home_q};
+use crate::scene::{
+    RobotPreset, SceneObjectSpec, build_workcell_xml_for, build_workcell_xml_full, default_home_q,
+};
+use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
 use fulcrum_memory::{ObservedCluster, WorldMemory, rotate_vec_by_quat};
 use fulcrum_simd::{CapsuleSetSoA, PointCloudSoA};
@@ -233,6 +236,22 @@ unsafe extern "C" {
         y: f64,
         z: f64,
     ) -> i32;
+    fn fulcrum_mj_nudge_body_pose(
+        ctx: *mut FulcrumMj,
+        body_name: *const c_char,
+        x: f64,
+        y: f64,
+        z: f64,
+        yaw_rad: f64,
+    ) -> i32;
+    fn fulcrum_mj_get_joint_qpos(ctx: *const FulcrumMj, joint_name: *const c_char) -> f64;
+    fn fulcrum_mj_count_beads_in_region(
+        ctx: *const FulcrumMj,
+        cx: f64,
+        cy: f64,
+        radius_m: f64,
+        max_z: f64,
+    ) -> i32;
 }
 
 pub const HOME_Q: [f64; 7] = [0.0, -0.35, 0.0, -2.15, 0.0, 1.80, 0.7854];
@@ -302,6 +321,24 @@ impl MujocoBackend {
         dt_s: f64,
     ) -> Result<Self, String> {
         let xml = build_workcell_xml_for(preset, objects, dt_s);
+        let home_q = default_home_q(preset);
+        let name = match preset {
+            RobotPreset::FrankaPanda => "franka_emika_panda",
+            RobotPreset::Ur6Dof => "ur_6dof_arm",
+            RobotPreset::Capsule7Dof => "capsule_7dof_arm",
+        };
+        Self::from_xml_str(name, &xml, "ee_tip", &home_q)
+    }
+
+    /// Load a full benchmark workcell with arbitrary object yaws + drawer/pouring extras.
+    pub fn new_benchmark(
+        preset: RobotPreset,
+        objects: &[SceneObjectSpec],
+        yaws_rad: &[f64],
+        extras: &SceneExtras,
+        dt_s: f64,
+    ) -> Result<Self, String> {
+        let xml = build_workcell_xml_full(preset, objects, yaws_rad, extras, dt_s);
         let home_q = default_home_q(preset);
         let name = match preset {
             RobotPreset::FrankaPanda => "franka_emika_panda",
@@ -441,6 +478,35 @@ impl MujocoBackend {
         } else {
             Err(format!("nudge failed for obj_{obj_name} (rc={rc})"))
         }
+    }
+
+    /// Simulate a human simultaneously sliding AND rotating a tabletop object live!
+    pub fn simulate_human_nudge_pose(
+        &mut self,
+        obj_name: &str,
+        xyz: [f64; 3],
+        yaw_rad: f64,
+    ) -> Result<(), String> {
+        let cname = CString::new(format!("obj_{obj_name}")).map_err(|e| e.to_string())?;
+        let rc = unsafe {
+            fulcrum_mj_nudge_body_pose(self.ptr, cname.as_ptr(), xyz[0], xyz[1], xyz[2], yaw_rad)
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("nudge_pose failed for obj_{obj_name} (rc={rc})"))
+        }
+    }
+
+    pub fn joint_qpos(&self, joint_name: &str) -> f64 {
+        let Ok(c) = CString::new(joint_name) else {
+            return -999.0;
+        };
+        unsafe { fulcrum_mj_get_joint_qpos(self.ptr, c.as_ptr()) }
+    }
+
+    pub fn count_beads_in_region(&self, cx: f64, cy: f64, radius_m: f64, max_z: f64) -> i32 {
+        unsafe { fulcrum_mj_count_beads_in_region(self.ptr, cx, cy, radius_m, max_z) }
     }
 }
 
