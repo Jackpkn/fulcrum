@@ -8,7 +8,9 @@ and executes all verified physical skills (`tag_object`, `carry`, `insert`, `pic
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sys
 from typing import Any
 
 LIBERO_TOOLS: list[dict[str, Any]] = [
@@ -84,6 +86,10 @@ class LiberoMcpSession:
         return self._adapter
 
     def handle_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        with contextlib.redirect_stdout(sys.stderr):
+            return self._handle_tool_inner(name, args)
+
+    def _handle_tool_inner(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "libero_load":
             from agent.platforms.libero_adapter import LiberoAdapter
 

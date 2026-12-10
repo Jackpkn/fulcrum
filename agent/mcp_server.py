@@ -399,6 +399,14 @@ def main() -> int:
     parser.add_argument("--shm-path", default="/tmp/fulcrum_bus.shm")
     args = parser.parse_args()
 
+    # Reserve real fd 1 exclusively for JSON-RPC frames; redirect both Python sys.stdout
+    # AND OS fd 1 (C/C++ libraries like LIBERO/MuJoCo/OpenGL/Torch) to stderr so nothing
+    # can ever corrupt the stdio MCP stream.
+    rpc_fd = os.dup(1)
+    os.dup2(2, 1)
+    rpc_out = os.fdopen(rpc_fd, "w", buffering=1, encoding="utf-8")
+    sys.stdout = sys.stderr
+
     session = LazyShmSession(args.shm_path)
     libero_session = LiberoMcpSession()
     try:
@@ -408,11 +416,12 @@ def main() -> int:
                 continue
             resp = handle_rpc(session, json.loads(line), libero_session=libero_session)
             if resp is not None:
-                sys.stdout.write(json.dumps(resp) + "\n")
-                sys.stdout.flush()
+                rpc_out.write(json.dumps(resp) + "\n")
+                rpc_out.flush()
     finally:
         libero_session.close()
         session.close()
+        rpc_out.close()
     return 0
 
 
