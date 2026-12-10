@@ -13,10 +13,11 @@ import argparse
 import base64
 import io
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from agent.platforms.base import (
     NativeRgbdPerception,
@@ -24,6 +25,13 @@ from agent.platforms.base import (
     RgbdFrame,
     RobotProfile,
 )
+from agent.platforms.rgbd_geometry import (
+    draw_som_overlay,
+    linearize_opengl_depth,
+    unproject_pixel_3d,
+    wrap_angle_rad,
+)
+from agent.video_recorder import StreamingMp4Recorder, compose_side_by_side
 
 
 def _patch_robosuite_mujoco3_compat() -> None:
@@ -71,30 +79,6 @@ def _patch_robosuite_mujoco3_compat() -> None:
         mujoco.mj_fullM = _compat_mj_fullM
 
 
-def _linearize_opengl_depth(depth_buf: np.ndarray, znear: float, zfar: float) -> np.ndarray:
-    """Convert normalized MuJoCo/robosuite OpenGL depth buffer [0, 1] into metric Z-depth (m)."""
-    d = np.asarray(depth_buf, dtype=np.float32)
-    if d.ndim == 3:
-        d = d[..., 0]
-    denom = np.maximum(1.0 - d * (1.0 - znear / max(zfar, 1e-6)), 1e-6)
-    return (znear / denom).astype(np.float32)
-
-
-def _project_point_to_frame(frame: RgbdFrame, pt: list[float]) -> tuple[int, int] | None:
-    h, w = frame.rgb.shape[:2]
-    cam_pos = np.asarray(frame.cam_pos, dtype=np.float64)
-    cam_mat = np.asarray(frame.cam_rot, dtype=np.float64).reshape(3, 3)
-    p_cam = cam_mat.T @ (np.asarray(pt, dtype=np.float64) - cam_pos)
-    depth = -float(p_cam[2])
-    if depth <= 0.05:
-        return None
-    u = int(round(frame.cx + frame.fx * (float(p_cam[0]) / depth)))
-    v = int(round(frame.cy - frame.fy * (float(p_cam[1]) / depth)))
-    if 4 <= u < w - 4 and 4 <= v < h - 4:
-        return (u, v)
-    return None
-
-
 class LiberoAdapter(PlatformAdapter):
     """LIBERO-Long / LIBERO-100 single-arm Franka Panda Platform Adapter (`Omega_libero`)."""
 
@@ -104,6 +88,9 @@ class LiberoAdapter(PlatformAdapter):
         task_id: int = 0,
         init_state_idx: int = 0,
         camera_size: int = 384,
+        record_path: str | Path | None = None,
+        live_preview_path: str | Path | None = "/tmp/fulcrum_libero_live.jpg",
+        record_stride: int = 3,
     ) -> None:
         try:
             from libero.libero import benchmark, get_libero_path  # type: ignore[import-not-found]
@@ -141,10 +128,21 @@ class LiberoAdapter(PlatformAdapter):
         self._tags: dict[str, dict[str, Any]] = {}
         self._last_clusters: list[dict[str, Any]] = []
         self._last_obs: dict[str, Any] = {}
+        self._last_ov_frame: RgbdFrame | None = None
         self._gripper_cmd = -1.0  # -1 = open, +1 = closed in robosuite OSC_POSE
         self._table_z = 0.42
         self._total_steps = 0
         self._home_ee = np.zeros(3, dtype=np.float64)
+        self._home_yaw = 0.0
+        self._active_skill = "init"
+        self._record_stride = max(1, int(record_stride))
+        self._live_preview_path = Path(live_preview_path) if live_preview_path else None
+        self._recorder: StreamingMp4Recorder | None = (
+            StreamingMp4Recorder(record_path, fps=20, live_preview_path=self._live_preview_path)
+            if record_path
+            else None
+        )
+        self._grip_site_id = self._env.env.sim.model.site_name2id("gripper0_grip_site")
         self._profile = RobotProfile(
             name=f"libero_panda:{suite_name}:{self._task.name}",
             dof=7,
@@ -185,6 +183,7 @@ class LiberoAdapter(PlatformAdapter):
         # adapts automatically to living room 0.42m, study 0.74m, and kitchen 0.90m tables!).
         ee = self._ee_pos()
         self._home_ee = ee.copy()
+        self._home_yaw = self._ee_yaw()
         self._profile = RobotProfile(
             name=self._profile.name,
             dof=7,
@@ -196,10 +195,59 @@ class LiberoAdapter(PlatformAdapter):
             cameras=("agentview", "robot0_eye_in_hand"),
             depth_source="robosuite_opengl_depth",
         )
-        return self.observe_world()
+        obs = self.observe_world()
+        self._record_current_frame(force=True)
+        return obs
 
     def _ee_pos(self) -> np.ndarray:
         return np.asarray(self._last_obs["robot0_eef_pos"], dtype=np.float64)
+
+    def _ee_yaw(self) -> float:
+        rot = np.asarray(self._env.env.sim.data.site_xmat[self._grip_site_id], dtype=np.float64).reshape(3, 3)
+        return math.atan2(float(rot[1, 0]), float(rot[0, 0]))
+
+    def _render_rgb_only(self, cam_name: str, size: int = 384) -> np.ndarray:
+        raw = self._env.env.sim.render(width=size, height=size, camera_name=cam_name, depth=False)
+        return np.flipud(np.asarray(raw, dtype=np.uint8)).copy()
+
+    def _record_current_frame(self, *, force: bool = False, repeat: int = 1) -> None:
+        if self._recorder is None and self._live_preview_path is None:
+            return
+        if not force and (self._total_steps % self._record_stride) != 0:
+            return
+        ov = self._render_rgb_only("agentview", self._cam_size)
+        wr = self._render_rgb_only("robot0_eye_in_hand", self._cam_size)
+        frame = compose_side_by_side(ov, wr)
+        ok = self.check_success()
+        title = f"LIBERO-Long | {self.task_language}"
+        ee = self._ee_pos()
+        sub = f"step={self._total_steps} | skill={self._active_skill} | ee=[{ee[0]:+.3f},{ee[1]:+.3f},{ee[2]:+.3f}]"
+        badge = "PASS" if ok else "LIVE"
+        badge_ok = True if ok else None
+        if self._recorder is not None:
+            for _ in range(max(1, repeat)):
+                self._recorder.write_frame(frame, title=title, subtitle=sub, badge=badge, badge_ok=badge_ok)
+        elif self._live_preview_path is not None:
+            from agent.video_recorder import stamp_hud
+            import os
+
+            stamped = stamp_hud(frame, title=title, subtitle=sub, badge=badge, badge_ok=badge_ok)
+            tmp = self._live_preview_path.with_suffix(".tmp.jpg")
+            Image.fromarray(stamped).save(tmp, format="JPEG", quality=88)
+            os.replace(tmp, self._live_preview_path)
+
+    def _step_env(self, action: np.ndarray) -> None:
+        self._last_obs, _, _, _ = self._env.step(action)
+        self._total_steps += 1
+        self._record_current_frame()
+
+    def save_video(self) -> dict[str, Any]:
+        if self._recorder is None:
+            return {"recording": False}
+        self._record_current_frame(force=True, repeat=12 if self.check_success() else 4)
+        info = self._recorder.close()
+        self._recorder = None
+        return info
 
     def capture_rgbd(self, camera: str = "agentview", width: int = 384, height: int = 384) -> RgbdFrame:
         cam_name = "agentview" if camera in ("overhead_cam", "agentview") else "robot0_eye_in_hand"
@@ -213,7 +261,7 @@ class LiberoAdapter(PlatformAdapter):
         extent = float(sim.model.stat.extent)
         znear = float(sim.model.vis.map.znear) * extent
         zfar = float(sim.model.vis.map.zfar) * extent
-        depth_m = _linearize_opengl_depth(raw_depth, znear, zfar)
+        depth_m = linearize_opengl_depth(raw_depth, znear, zfar)
 
         cam_id = sim.model.camera_name2id(cam_name)
         fovy = math.radians(float(sim.model.cam_fovy[cam_id]))
@@ -235,6 +283,7 @@ class LiberoAdapter(PlatformAdapter):
 
     def observe_world(self) -> dict[str, Any]:
         frame = self.capture_rgbd("agentview", self._cam_size, self._cam_size)
+        self._last_ov_frame = frame
         table_z, clusters = self._rgbd.extract_clusters(
             frame,
             self._profile,
@@ -262,6 +311,7 @@ class LiberoAdapter(PlatformAdapter):
             "total_steps": self._total_steps,
             "telemetry": {
                 "ee_pos": [round(float(v), 4) for v in self._ee_pos()],
+                "ee_yaw_rad": round(self._ee_yaw(), 4),
                 "gripper_closed": self._gripper_cmd > 0.0,
             },
             "objects": [{"label": k, **v} for k, v in self._tags.items()],
@@ -269,47 +319,21 @@ class LiberoAdapter(PlatformAdapter):
             "success": self.check_success(),
         }
 
+    def query_pixels_3d(self, points_uv: list[list[float]]) -> list[dict[str, Any]]:
+        """Unproject arbitrary `agentview` pixels `(u, v)` into world 3D `[x, y, z]` via metric depth."""
+        frame = self._last_ov_frame or self.capture_rgbd("agentview", self._cam_size, self._cam_size)
+        out: list[dict[str, Any]] = []
+        for pt in points_uv:
+            res = unproject_pixel_3d(frame, float(pt[0]), float(pt[1]))
+            out.append(res if res is not None else {"pixel_uv": [pt[0], pt[1]], "error": "invalid_depth"})
+        return out
+
     def render_som_views_b64(self) -> tuple[str, str, list[dict[str, Any]]]:
         """Render clean offset Set-of-Mark `agentview` + `robot0_eye_in_hand` PNGs for any VLM."""
         ov = self.capture_rgbd("agentview", self._cam_size, self._cam_size)
+        self._last_ov_frame = ov
         wr = self.capture_rgbd("robot0_eye_in_hand", self._cam_size, self._cam_size)
-
-        img = Image.fromarray(ov.rgb)
-        draw = ImageDraw.Draw(img)
-        h, w = ov.rgb.shape[:2]
-
-        # Match tagged names by proximity to clusters for badge clarity.
-        projected: list[dict[str, Any]] = []
-        for cl in self._last_clusters:
-            cid = cl["cluster_id"]
-            tag = None
-            for lbl, meta in self._tags.items():
-                if float(np.linalg.norm(np.asarray(meta["pos_world"]) - np.asarray(cl["centroid"]))) < 0.04:
-                    tag = lbl
-                    break
-            badge = f"[{cid}:{tag}]" if tag else f"[{cid}]"
-            uv = _project_point_to_frame(ov, cl["centroid"])
-            if uv is not None:
-                u, v = uv
-                accent = (18, 138, 68) if tag else (20, 24, 30)
-                draw.ellipse([u - 3, v - 3, u + 3, v + 3], outline=(255, 255, 255), width=2)
-                draw.ellipse([u - 2, v - 2, u + 2, v + 2], fill=accent)
-                by = max(12, v - 18)
-                draw.line([u, v - 3, u, by + 7], fill=(255, 255, 255), width=2)
-                draw.line([u, v - 3, u, by + 7], fill=accent, width=1)
-                box_w = 6 * len(badge) + 8
-                bx0 = max(2, min(w - box_w - 2, u - box_w // 2))
-                draw.rectangle([bx0, by - 7, bx0 + box_w, by + 7], fill=(255, 255, 255), outline=accent, width=1)
-                draw.text((bx0 + 4, by - 5), badge, fill=accent)
-            projected.append(
-                {
-                    "cluster_id": cid,
-                    "tagged_label": tag,
-                    "pixel_uv": list(uv) if uv is not None else None,
-                    "centroid": cl["centroid"],
-                    "half_extents": cl["half_extents"],
-                }
-            )
+        img, projected = draw_som_overlay(ov, self._last_clusters, self._tags, draw_ruler=True)
 
         buf_ov = io.BytesIO()
         img.save(buf_ov, format="PNG")
@@ -325,13 +349,14 @@ class LiberoAdapter(PlatformAdapter):
         self,
         target_xyz: np.ndarray,
         *,
+        target_yaw_rad: float | None = None,
         max_steps: int = 75,
         tol_m: float = 0.012,
         stop_on_stall: bool = False,
     ) -> bool:
-        """Closed-loop OSC_POSE Cartesian transit with workspace bounds check and stall reflex."""
-        ws_min = np.asarray(self._profile.workspace_min_m, dtype=np.float64) - np.array([0.08, 0.08, 0.04])
-        ws_max = np.asarray(self._profile.workspace_max_m, dtype=np.float64) + np.array([0.08, 0.08, 0.35])
+        """Closed-loop OSC_POSE Cartesian + optional wrist-yaw transit with stall reflex."""
+        ws_min = np.asarray(self._profile.workspace_min_m, dtype=np.float64) - np.array([0.10, 0.10, 0.06])
+        ws_max = np.asarray(self._profile.workspace_max_m, dtype=np.float64) + np.array([0.12, 0.12, 0.40])
         if np.any(target_xyz < ws_min) or np.any(target_xyz > ws_max):
             return False
 
@@ -340,9 +365,11 @@ class LiberoAdapter(PlatformAdapter):
         for _ in range(max_steps):
             cur = self._ee_pos()
             err = target_xyz - cur
-            if float(np.linalg.norm(err)) <= tol_m:
+            pos_err = float(np.linalg.norm(err))
+            yaw_err = wrap_angle_rad(target_yaw_rad - self._ee_yaw()) if target_yaw_rad is not None else 0.0
+            if pos_err <= tol_m and abs(yaw_err) <= 0.10:
                 return True
-            if stop_on_stall and float(np.linalg.norm(cur - prev_pos)) < 0.0007:
+            if stop_on_stall and float(np.linalg.norm(cur - prev_pos)) < 0.0007 and abs(yaw_err) <= 0.25:
                 stall_cnt += 1
                 if stall_cnt >= 6:
                     return True
@@ -350,17 +377,16 @@ class LiberoAdapter(PlatformAdapter):
                 stall_cnt = 0
             prev_pos = cur
             delta = np.clip(err * 11.0, -0.95, 0.95)
-            action = np.array([delta[0], delta[1], delta[2], 0.0, 0.0, 0.0, self._gripper_cmd], dtype=np.float64)
-            self._last_obs, _, _, _ = self._env.step(action)
-            self._total_steps += 1
+            drot_z = float(np.clip(yaw_err * 2.4, -0.65, 0.65)) if target_yaw_rad is not None else 0.0
+            action = np.array([delta[0], delta[1], delta[2], 0.0, 0.0, drot_z, self._gripper_cmd], dtype=np.float64)
+            self._step_env(action)
         return float(np.linalg.norm(target_xyz - self._ee_pos())) <= tol_m * 2.8
 
     def _set_gripper(self, closed: bool, settle_steps: int = 16) -> None:
         self._gripper_cmd = 1.0 if closed else -1.0
         action = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, self._gripper_cmd], dtype=np.float64)
         for _ in range(settle_steps):
-            self._last_obs, _, _, _ = self._env.step(action)
-            self._total_steps += 1
+            self._step_env(action)
 
     def _view_ray_xy(self, pt_xyz: np.ndarray) -> np.ndarray:
         """Unit horizontal vector from `agentview` camera toward `pt_xyz` (for single-view depth thickness compensation)."""
@@ -371,7 +397,32 @@ class LiberoAdapter(PlatformAdapter):
         n = float(np.linalg.norm(d))
         return d / n if n > 1e-6 else np.array([-1.0, 0.0], dtype=np.float64)
 
+    def _resolve_yaw(self, yaw_arg: Any, obj: dict[str, Any] | None = None) -> float | None:
+        if yaw_arg is None:
+            return None
+        if isinstance(yaw_arg, str) and yaw_arg.lower() == "auto" and obj is not None:
+            qw, _, _, qz = [float(v) for v in obj.get("quat_world", [1.0, 0.0, 0.0, 0.0])]
+            major_yaw = 2.0 * math.atan2(qz, qw)
+            # Align jaw opening along minor axis so parallel fingers straddle the narrow dimension.
+            return wrap_angle_rad(major_yaw + 0.5 * math.pi)
+        return float(yaw_arg)
+
+    def _resolve_point(self, args: dict[str, Any], label_key: str = "label") -> tuple[np.ndarray, dict[str, Any] | None] | None:
+        if args.get("start_xyz") is not None:
+            return np.asarray(args["start_xyz"], dtype=np.float64).copy(), None
+        lbl = args.get(label_key)
+        if lbl is None:
+            return None
+        obj = self._tags.get(str(lbl))
+        if obj is None:
+            return None
+        p = np.asarray(obj["pos_world"], dtype=np.float64).copy()
+        if args.get("offset_xyz") is not None:
+            p += np.asarray(args["offset_xyz"], dtype=np.float64)
+        return p, obj
+
     def execute_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        self._active_skill = name
         if name == "tag_object":
             cid = int(args["cluster_id"])
             cl = next((c for c in self._last_clusters if c["cluster_id"] == cid), None)
@@ -386,48 +437,73 @@ class LiberoAdapter(PlatformAdapter):
             return {"ok": True, "tagged": args["label"], "pos_world": cl["centroid"]}
 
         if name == "pick":
-            obj = self._tags.get(str(args["label"]))
-            if obj is None:
+            resolved = self._resolve_point(args, "label")
+            if resolved is None:
                 return {"ok": False, "fault": {"kind": "TrackingLost"}}
-            p = np.asarray(obj["pos_world"], dtype=np.float64).copy()
-            he = obj["half_extents"]
-            # Compensate single-view front-surface depth bias (~30% of narrow radius along camera ray).
-            ray = self._view_ray_xy(p)
-            p[:2] += ray * min(0.015, 0.30 * min(float(he[0]), float(he[1])))
+            p, obj = resolved
+            he = obj["half_extents"] if obj is not None else [0.03, 0.03, 0.03]
+            if obj is not None and args.get("start_xyz") is None:
+                ray = self._view_ray_xy(p)
+                comp = float(args.get("depth_comp_m", min(0.015, 0.30 * min(float(he[0]), float(he[1])))))
+                p[:2] += ray * comp
             hz = float(he[2])
+            yaw = self._resolve_yaw(args.get("yaw_rad"), obj)
             hover_z = max(p[2] + hz + 0.16, self._table_z + 0.24)
-            grasp_z = max(self._table_z + 0.016, p[2] + min(0.012, hz * 0.15))
+            grasp_z = max(self._table_z + 0.014, p[2] + min(0.012, hz * 0.15) + float(args.get("grasp_z_offset", 0.0)))
             self._set_gripper(False, 8)
-            if not self._move_cartesian(np.array([p[0], p[1], hover_z])):
+            if not self._move_cartesian(np.array([p[0], p[1], hover_z]), target_yaw_rad=yaw):
                 return {"ok": False, "fault": {"kind": "UnreachablePose"}}
-            if not self._move_cartesian(np.array([p[0], p[1], grasp_z]), stop_on_stall=True):
+            if not self._move_cartesian(np.array([p[0], p[1], grasp_z]), target_yaw_rad=yaw, stop_on_stall=True):
                 return {"ok": False, "fault": {"kind": "UnreachablePose"}}
             self._set_gripper(True, 18)
-            self._move_cartesian(np.array([p[0], p[1], hover_z + 0.06]))
+            self._move_cartesian(np.array([p[0], p[1], hover_z + 0.06]), target_yaw_rad=yaw)
+            self._record_current_frame(force=True)
             return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
 
         if name == "place":
             dst = np.asarray(args["xyz"], dtype=np.float64)
-            hover_z = max(dst[2] + 0.16, self._table_z + 0.28)
-            if not self._move_cartesian(np.array([dst[0], dst[1], hover_z])):
-                return {"ok": False, "fault": {"kind": "UnreachablePose"}}
-            self._move_cartesian(np.array([dst[0], dst[1], max(self._table_z + 0.03, dst[2])]), stop_on_stall=True)
-            self._set_gripper(False, 14)
-            self._move_cartesian(np.array([dst[0], dst[1], hover_z]))
-            self._move_cartesian(self._home_ee)
+            yaw = self._resolve_yaw(args.get("yaw_rad"))
+            approach_dir = args.get("approach_dir")
+            if approach_dir is not None:
+                ad = np.asarray(approach_dir, dtype=np.float64)
+                an = float(np.linalg.norm(ad))
+                ad = ad / an if an > 1e-6 else np.array([0.0, 0.0, -1.0])
+                retract_m = float(args.get("retract_m", 0.18))
+                entry = dst - ad * retract_m
+                high_entry = np.array([entry[0], entry[1], max(entry[2] + 0.14, self._table_z + 0.26)])
+                if not self._move_cartesian(high_entry, target_yaw_rad=yaw):
+                    return {"ok": False, "fault": {"kind": "UnreachablePose"}}
+                if not self._move_cartesian(entry, target_yaw_rad=yaw, stop_on_stall=True):
+                    return {"ok": False, "fault": {"kind": "UnreachablePose"}}
+                self._move_cartesian(dst, target_yaw_rad=yaw, max_steps=90, stop_on_stall=True)
+                self._set_gripper(False, 14)
+                self._move_cartesian(entry, target_yaw_rad=yaw, max_steps=80)
+                self._move_cartesian(high_entry, target_yaw_rad=self._home_yaw)
+                self._move_cartesian(self._home_ee, target_yaw_rad=self._home_yaw)
+            else:
+                hover_z = max(dst[2] + 0.16, self._table_z + 0.28)
+                if not self._move_cartesian(np.array([dst[0], dst[1], hover_z]), target_yaw_rad=yaw):
+                    return {"ok": False, "fault": {"kind": "UnreachablePose"}}
+                self._move_cartesian(
+                    np.array([dst[0], dst[1], max(self._table_z + 0.025, dst[2])]),
+                    target_yaw_rad=yaw,
+                    stop_on_stall=True,
+                )
+                self._set_gripper(False, 14)
+                self._move_cartesian(np.array([dst[0], dst[1], hover_z]), target_yaw_rad=self._home_yaw)
+                self._move_cartesian(self._home_ee, target_yaw_rad=self._home_yaw)
+            self._record_current_frame(force=True)
             return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
 
         if name in ("carry", "insert"):
-            src_label = str(args.get("label") or args.get("source_label"))
+            src_label = args.get("label") or args.get("source_label")
             dst_label = args.get("target_label") or args.get("receptacle_label")
-            if src_label not in self._tags:
+            if src_label is not None and str(src_label) not in self._tags and args.get("start_xyz") is None:
                 return {"ok": False, "fault": {"kind": "TrackingLost"}}
             if dst_label and dst_label in self._tags:
                 dst_obj = self._tags[str(dst_label)]
                 dp = np.asarray(dst_obj["pos_world"], dtype=np.float64).copy()
                 dhe = dst_obj["half_extents"]
-                # Single-view depth on containers sees the front face; nudge slightly inward (<=1.5cm)
-                # without overshooting the far lip of the basket.
                 if dst_obj.get("is_container") or min(float(dhe[0]), float(dhe[1])) > 0.055:
                     ray = self._view_ray_xy(dp)
                     dp[:2] += ray * min(0.015, 0.18 * min(float(dhe[0]), float(dhe[1])))
@@ -438,66 +514,133 @@ class LiberoAdapter(PlatformAdapter):
             else:
                 return {"ok": False, "fault": {"kind": "InvalidTarget"}}
 
-            r_pick = self.execute_skill("pick", {"label": src_label})
+            pick_args: dict[str, Any] = {
+                "yaw_rad": args.get("pick_yaw_rad", args.get("yaw_rad")),
+                "grasp_z_offset": args.get("grasp_z_offset", 0.0),
+            }
+            if src_label is not None:
+                pick_args["label"] = str(src_label)
+            if args.get("start_xyz") is not None:
+                pick_args["start_xyz"] = args["start_xyz"]
+            if args.get("depth_comp_m") is not None:
+                pick_args["depth_comp_m"] = args["depth_comp_m"]
+
+            r_pick = self.execute_skill("pick", pick_args)
             if not r_pick.get("ok"):
                 return r_pick
-            res = self.execute_skill("place", {"xyz": dst_xyz})
-            if res.get("ok"):
-                self._tags[src_label]["pos_world"] = [
+            place_args: dict[str, Any] = {
+                "xyz": dst_xyz,
+                "yaw_rad": args.get("place_yaw_rad", args.get("yaw_rad")),
+            }
+            if args.get("approach_dir") is not None:
+                place_args["approach_dir"] = args["approach_dir"]
+            if args.get("retract_m") is not None:
+                place_args["retract_m"] = args["retract_m"]
+            res = self.execute_skill("place", place_args)
+            if res.get("ok") and src_label is not None and str(src_label) in self._tags:
+                self._tags[str(src_label)]["pos_world"] = [
                     float(dst_xyz[0]),
                     float(dst_xyz[1]),
-                    float(self._tags[src_label]["pos_world"][2]),
+                    float(self._tags[str(src_label)]["pos_world"][2]),
                 ]
             return res
 
         if name == "push":
-            obj = self._tags.get(str(args["label"]))
-            if obj is None:
+            resolved = self._resolve_point(args, "label")
+            if resolved is None:
                 return {"ok": False, "fault": {"kind": "TrackingLost"}}
-            p = np.asarray(obj["pos_world"], dtype=np.float64)
+            p, obj = resolved
             t = np.asarray(args["target_xyz"], dtype=np.float64)
-            d = t[:2] - p[:2]
+            d = t - p
             dn = float(np.linalg.norm(d))
-            if dn < 0.01:
-                return {"ok": True, "success": self.check_success()}
+            if dn < 0.005:
+                return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
             u = d / dn
-            behind = np.array([p[0] - u[0] * 0.08, p[1] - u[1] * 0.08, max(self._table_z + 0.025, p[2])])
-            end = np.array([t[0] - u[0] * 0.02, t[1] - u[1] * 0.02, max(self._table_z + 0.025, p[2])])
-            self._set_gripper(True, 8)
-            self._move_cartesian(np.array([behind[0], behind[1], self._table_z + 0.20]))
-            self._move_cartesian(behind)
-            self._move_cartesian(end, stop_on_stall=True)
-            self._move_cartesian(np.array([end[0], end[1], self._table_z + 0.22]))
-            obj["pos_world"] = [float(t[0]), float(t[1]), float(obj["pos_world"][2])]
+            behind_m = float(args.get("behind_m", 0.06 if obj is not None else 0.04))
+            z_lift = float(args.get("approach_lift_m", 0.14))
+            behind = p - u * behind_m
+            behind[2] = max(self._table_z + 0.015, behind[2])
+            end = t.copy()
+            end[2] = max(self._table_z + 0.015, end[2])
+            yaw = self._resolve_yaw(args.get("yaw_rad"), obj)
+            self._set_gripper(bool(args.get("gripper_closed", True)), 8)
+            self._move_cartesian(np.array([behind[0], behind[1], behind[2] + z_lift]), target_yaw_rad=yaw)
+            self._move_cartesian(behind, target_yaw_rad=yaw, stop_on_stall=True)
+            self._move_cartesian(end, target_yaw_rad=yaw, max_steps=95, stop_on_stall=True)
+            self._move_cartesian(np.array([end[0], end[1], end[2] + z_lift]), target_yaw_rad=self._home_yaw)
+            self._move_cartesian(self._home_ee, target_yaw_rad=self._home_yaw)
+            if obj is not None:
+                obj["pos_world"] = [float(t[0]), float(t[1]), float(obj["pos_world"][2])]
+            self._record_current_frame(force=True)
             return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
 
         if name == "press":
-            obj = self._tags.get(str(args["label"]))
-            if obj is None:
+            resolved = self._resolve_point(args, "label")
+            if resolved is None:
                 return {"ok": False, "fault": {"kind": "TrackingLost"}}
-            p = np.asarray(obj["pos_world"], dtype=np.float64)
+            p, _ = resolved
+            ax_raw = np.asarray(args.get("axis", [0.0, 0.0, -1.0]), dtype=np.float64)
+            an = float(np.linalg.norm(ax_raw))
+            ax = ax_raw / an if an > 1e-6 else np.array([0.0, 0.0, -1.0])
+            depth_m = float(args.get("depth_m", 0.02))
             self._set_gripper(True, 8)
-            self._move_cartesian(p + np.array([0.0, 0.0, 0.12]))
-            self._move_cartesian(p + np.array([0.0, 0.0, 0.005]), stop_on_stall=True)
-            self._move_cartesian(p + np.array([0.0, 0.0, 0.14]))
+            self._move_cartesian(p - ax * 0.12)
+            self._move_cartesian(p + ax * depth_m, stop_on_stall=True)
+            self._move_cartesian(p - ax * 0.14)
+            self._move_cartesian(self._home_ee, target_yaw_rad=self._home_yaw)
+            self._record_current_frame(force=True)
+            return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
+
+        if name == "twist":
+            resolved = self._resolve_point(args, "label")
+            if resolved is None:
+                return {"ok": False, "fault": {"kind": "TrackingLost"}}
+            p, obj = resolved
+            angle_rad = float(args.get("angle_rad", 1.57))
+            start_yaw = self._resolve_yaw(args.get("yaw_rad"), obj)
+            if start_yaw is None:
+                start_yaw = self._ee_yaw()
+            self._set_gripper(False, 8)
+            self._move_cartesian(np.array([p[0], p[1], p[2] + 0.14]), target_yaw_rad=start_yaw)
+            self._move_cartesian(p, target_yaw_rad=start_yaw, stop_on_stall=True)
+            self._set_gripper(True, 16)
+            # Rotate smoothly in increments so large angles (>90 deg) never wrap backward.
+            n_seg = max(2, int(math.ceil(abs(angle_rad) / 0.6)))
+            for k in range(1, n_seg + 1):
+                seg_yaw = wrap_angle_rad(start_yaw + angle_rad * (k / n_seg))
+                self._move_cartesian(p, target_yaw_rad=seg_yaw, max_steps=35)
+            self._set_gripper(False, 10)
+            self._move_cartesian(np.array([p[0], p[1], p[2] + 0.16]), target_yaw_rad=self._home_yaw)
+            self._move_cartesian(self._home_ee, target_yaw_rad=self._home_yaw)
+            self._record_current_frame(force=True)
             return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
 
         if name == "pull_articulated":
-            obj = self._tags.get(str(args["handle_label"]))
-            if obj is None:
+            resolved = self._resolve_point(args, "handle_label")
+            if resolved is None:
                 return {"ok": False, "fault": {"kind": "TrackingLost"}}
-            p = np.asarray(obj["pos_world"], dtype=np.float64)
+            p, obj = resolved
             ax_raw = np.asarray(args.get("pull_axis_hint", [-1.0, 0.0, 0.0]), dtype=np.float64)
             an = float(np.linalg.norm(ax_raw))
             ax = ax_raw / an if an > 1e-6 else np.array([-1.0, 0.0, 0.0])
             dist = float(args.get("distance_m", 0.14))
+            yaw = self._resolve_yaw(args.get("yaw_rad"), obj)
             self._set_gripper(False, 8)
-            self._move_cartesian(np.array([p[0], p[1], p[2] + 0.14]))
-            self._move_cartesian(p, stop_on_stall=True)
+            if args.get("approach_dir") is not None:
+                ad = np.asarray(args["approach_dir"], dtype=np.float64)
+                ad = ad / max(float(np.linalg.norm(ad)), 1e-6)
+                pre = p - ad * 0.12
+                self._move_cartesian(np.array([pre[0], pre[1], max(pre[2] + 0.12, self._table_z + 0.24)]), target_yaw_rad=yaw)
+                self._move_cartesian(pre, target_yaw_rad=yaw)
+            else:
+                self._move_cartesian(np.array([p[0], p[1], p[2] + 0.14]), target_yaw_rad=yaw)
+            self._move_cartesian(p, target_yaw_rad=yaw, stop_on_stall=True)
             self._set_gripper(True, 18)
-            self._move_cartesian(p + ax * dist, max_steps=90, stop_on_stall=True)
+            self._move_cartesian(p + ax * dist, target_yaw_rad=yaw, max_steps=95, stop_on_stall=True)
             self._set_gripper(False, 12)
-            self._move_cartesian(self._ee_pos() + np.array([0.0, 0.0, 0.14]))
+            self._move_cartesian(self._ee_pos() + np.array([0.0, 0.0, 0.14]), target_yaw_rad=self._home_yaw)
+            self._move_cartesian(self._home_ee, target_yaw_rad=self._home_yaw)
+            self._record_current_frame(force=True)
             return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
 
         raise ValueError(f"Unsupported LIBERO adapter skill: {name!r}")
@@ -506,6 +649,7 @@ class LiberoAdapter(PlatformAdapter):
         return bool(self._env.check_success())
 
     def close(self) -> None:
+        self.save_video()
         self._env.close()
 
 

@@ -16,20 +16,31 @@ from typing import Any
 LIBERO_TOOLS: list[dict[str, Any]] = [
     {
         "name": "libero_load",
-        "description": "Load a real official LIBERO benchmark task (e.g. `libero_10` / LIBERO-Long task 0..9, `libero_spatial`, `libero_object`, `libero_goal`) and return its language goal, auto-estimated table_z, and depth-discovered 3D clusters.",
+        "description": "Load a real official LIBERO benchmark task (e.g. `libero_10` / LIBERO-Long task 0..9, `libero_spatial`, `libero_object`, `libero_goal`), optionally streaming an H.264 MP4 recording (`record_path`) and live desktop preview (`live_preview_path`).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "suite": {"type": "string", "default": "libero_10"},
                 "task_id": {"type": "integer", "default": 0},
                 "init_state_idx": {"type": "integer", "default": 0},
+                "record_path": {"type": "string", "description": "Optional MP4 output path (e.g. /Users/pawankumar/Projects/fulcrum/videos/libero_task_0.mp4)."},
+                "live_preview_path": {"type": "string", "default": "/tmp/fulcrum_libero_live.jpg"},
             },
         },
     },
     {
         "name": "libero_capture_view",
-        "description": "Capture live `384x384` calibrated RGB images (`agentview` with Set-of-Mark `[1],[2],...` badges + `robot0_eye_in_hand` wrist view) and 3D cluster geometry from the loaded LIBERO scene.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "Capture live `384x384` calibrated RGB images (`agentview` with Set-of-Mark `[1],[2],...` badges + pixel coordinate ruler + `robot0_eye_in_hand` wrist view) and 3D cluster geometry from the loaded LIBERO scene. Optionally pass `query_uv` (`[[u, v], ...]`) to unproject any visual pixels into exact calibrated 3D world coordinates via Eq. (7) depth!",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query_uv": {
+                    "type": "array",
+                    "description": "Optional list of [u, v] pixels in agentview (0..383) to unproject via calibrated depth to exact 3D world [x, y, z].",
+                    "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                },
+            },
+        },
     },
     {
         "name": "libero_tag_object",
@@ -58,13 +69,13 @@ LIBERO_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "libero_act",
-        "description": "Execute a verified Fulcrum skill (`carry`, `insert`, `pick`, `place`, `push`, `pull_articulated`, `press`) in the active LIBERO environment and return official `env.check_success()`.",
+        "description": "Execute a verified Fulcrum skill (`carry`, `insert`, `pick`, `place`, `push`, `pull_articulated`, `press`, `twist`, or `save_video`) in the active LIBERO environment and return official `env.check_success()`.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "skill": {
                     "type": "string",
-                    "enum": ["carry", "insert", "pick", "place", "push", "pull_articulated", "press"],
+                    "enum": ["carry", "insert", "pick", "place", "push", "pull_articulated", "press", "twist", "save_video"],
                 },
                 "args": {"type": "object"},
             },
@@ -93,28 +104,36 @@ class LiberoMcpSession:
         if name == "libero_load":
             from agent.platforms.libero_adapter import LiberoAdapter
 
+            prev_video = self._adapter.save_video() if self._adapter is not None else None
             self.close()
             self._adapter = LiberoAdapter(
                 suite_name=str(args.get("suite", "libero_10")),
                 task_id=int(args.get("task_id", 0)),
                 init_state_idx=int(args.get("init_state_idx", 0)),
+                record_path=args.get("record_path"),
+                live_preview_path=args.get("live_preview_path", "/tmp/fulcrum_libero_live.jpg"),
             )
             world = self._adapter.observe_world()
+            if prev_video and prev_video.get("exists"):
+                world["previous_video"] = prev_video
             return {"content": [{"type": "text", "text": json.dumps(world)}]}
 
         adapter = self._require()
         if name == "libero_capture_view":
             world = adapter.observe_world()
             ov_b64, wr_b64, proj = adapter.render_som_views_b64()
-            meta = {
+            meta: dict[str, Any] = {
                 "task": world["task"],
                 "table_z": world["table_z"],
                 "ee_pos": world["telemetry"]["ee_pos"],
+                "ee_yaw_rad": world["telemetry"].get("ee_yaw_rad", 0.0),
                 "total_steps": world["total_steps"],
                 "success": world["success"],
                 "objects": world["objects"],
                 "clusters": proj,
             }
+            if args.get("query_uv"):
+                meta["queried_3d"] = adapter.query_pixels_3d(args["query_uv"])
             return {
                 "content": [
                     {"type": "image", "data": ov_b64, "mimeType": "image/png"},
@@ -134,10 +153,15 @@ class LiberoMcpSession:
         if name == "libero_act":
             skill = str(args["skill"])
             sargs = dict(args.get("args") or {})
+            if skill == "save_video":
+                info = adapter.save_video()
+                return {"content": [{"type": "text", "text": json.dumps({"ok": True, "video": info})}]}
             res = adapter.execute_skill(skill, sargs)
             world = adapter.observe_world()
             res["official_check_success"] = world["success"]
             res["ee_pos"] = world["telemetry"]["ee_pos"]
+            if world["success"]:
+                res["video"] = adapter.save_video()
             return {"content": [{"type": "text", "text": json.dumps(res)}]}
 
         raise ValueError(f"Unknown LIBERO MCP tool: {name!r}")
