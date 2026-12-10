@@ -15,6 +15,7 @@ import sys
 from typing import Any
 
 from agent.camera_sensor import capture_camera_png_b64
+from agent.libero_mcp import LIBERO_TOOLS, LiberoMcpSession
 from agent.shm_client import FulcrumShmClient
 
 
@@ -238,9 +239,13 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+ALL_TOOLS: list[dict[str, Any]] = TOOLS + LIBERO_TOOLS
+
+
 def handle_rpc(
     client_or_session: FulcrumShmClient | LazyShmSession,
     msg: dict[str, Any],
+    libero_session: LiberoMcpSession | None = None,
 ) -> dict[str, Any] | None:
     req_id = msg.get("id")
     method = msg.get("method", "")
@@ -249,17 +254,21 @@ def handle_rpc(
     if method == "initialize":
         result = {
             "protocolVersion": "2024-11-05",
-            "serverInfo": {"name": "fulcrum-mcp", "version": "0.1.0"},
+            "serverInfo": {"name": "fulcrum-mcp", "version": "0.2.0"},
             "capabilities": {"tools": {}},
         }
     elif method == "notifications/initialized":
         return None
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": ALL_TOOLS}
     elif method == "tools/call":
         name = params.get("name", "")
         args = params.get("arguments") or {}
         try:
+            if name.startswith("libero_"):
+                if libero_session is None:
+                    raise RuntimeError("LIBERO session not initialized on this RPC handler.")
+                return {"jsonrpc": "2.0", "id": req_id, "result": libero_session.handle_tool(name, args)}
             client = (
                 client_or_session.get()
                 if isinstance(client_or_session, LazyShmSession)
@@ -391,16 +400,18 @@ def main() -> int:
     args = parser.parse_args()
 
     session = LazyShmSession(args.shm_path)
+    libero_session = LiberoMcpSession()
     try:
         for line in sys.stdin:
             line = line.strip()
             if not line:
                 continue
-            resp = handle_rpc(session, json.loads(line))
+            resp = handle_rpc(session, json.loads(line), libero_session=libero_session)
             if resp is not None:
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
     finally:
+        libero_session.close()
         session.close()
     return 0
 

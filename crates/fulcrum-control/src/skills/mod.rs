@@ -360,9 +360,9 @@ impl<'a> SkillContext<'a> {
             let step_budget = max_steps_per_wp.max(dyn_steps);
 
             for step in 0..step_budget {
-                // Live System 2 perception tick every 16 ms (~60 Hz) during transit:
-                // if a human moved the target object, smoothly bend the 1 kHz attractor with ZERO VLM call!
-                if step % 16 == 0 {
+                // Live System 2 perception tick during transit (~16 Hz: fast even under CPU depth raycast,
+                // while still re-locking human disturbances mid-motion with ZERO VLM calls!).
+                if step % 64 == 0 {
                     if let Some(h) = self.held {
                         let fk_cur = backend.forward_kinematics(&backend.state().q);
                         let off_local = Vector3::new(

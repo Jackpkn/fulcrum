@@ -131,6 +131,12 @@ class LiberoAdapter(PlatformAdapter):
             camera_widths=camera_size,
             camera_depths=True,
         )
+        # Disable per-step throwaway OpenGL camera renders during 20 Hz control ticks (~2x faster!);
+        # `capture_rgbd()` renders exact RGB + metric depth on demand via `sim.render(..., depth=True)`.
+        for obs_name, obs in getattr(self._env.env, "_observables", {}).items():
+            if "image" in obs_name or "depth" in obs_name:
+                obs.set_active(False)
+                obs.set_enabled(False)
         self._rgbd = NativeRgbdPerception()
         self._tags: dict[str, dict[str, Any]] = {}
         self._last_clusters: list[dict[str, Any]] = []
@@ -195,19 +201,21 @@ class LiberoAdapter(PlatformAdapter):
     def _ee_pos(self) -> np.ndarray:
         return np.asarray(self._last_obs["robot0_eef_pos"], dtype=np.float64)
 
-    def capture_rgbd(self, camera: str = "agentview", width: int = 256, height: int = 256) -> RgbdFrame:
+    def capture_rgbd(self, camera: str = "agentview", width: int = 384, height: int = 384) -> RgbdFrame:
         cam_name = "agentview" if camera in ("overhead_cam", "agentview") else "robot0_eye_in_hand"
-        rgb = np.flipud(np.asarray(self._last_obs[f"{cam_name}_image"], dtype=np.uint8)).copy()
-        raw_depth = np.flipud(np.asarray(self._last_obs[f"{cam_name}_depth"], dtype=np.float32))
-
         sim = self._env.env.sim
+        w = int(width or self._cam_size)
+        h = int(height or self._cam_size)
+        rgb_raw, depth_raw = sim.render(width=w, height=h, camera_name=cam_name, depth=True)
+        rgb = np.flipud(np.asarray(rgb_raw, dtype=np.uint8)).copy()
+        raw_depth = np.flipud(np.asarray(depth_raw, dtype=np.float32))
+
         extent = float(sim.model.stat.extent)
         znear = float(sim.model.vis.map.znear) * extent
         zfar = float(sim.model.vis.map.zfar) * extent
         depth_m = _linearize_opengl_depth(raw_depth, znear, zfar)
 
         cam_id = sim.model.camera_name2id(cam_name)
-        h, w = rgb.shape[:2]
         fovy = math.radians(float(sim.model.cam_fovy[cam_id]))
         fy = 0.5 * h / math.tan(0.5 * fovy)
         cpos = tuple(float(v) for v in sim.data.cam_xpos[cam_id])
@@ -464,6 +472,24 @@ class LiberoAdapter(PlatformAdapter):
             self._move_cartesian(p + np.array([0.0, 0.0, 0.12]))
             self._move_cartesian(p + np.array([0.0, 0.0, 0.005]), stop_on_stall=True)
             self._move_cartesian(p + np.array([0.0, 0.0, 0.14]))
+            return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
+
+        if name == "pull_articulated":
+            obj = self._tags.get(str(args["handle_label"]))
+            if obj is None:
+                return {"ok": False, "fault": {"kind": "TrackingLost"}}
+            p = np.asarray(obj["pos_world"], dtype=np.float64)
+            ax_raw = np.asarray(args.get("pull_axis_hint", [-1.0, 0.0, 0.0]), dtype=np.float64)
+            an = float(np.linalg.norm(ax_raw))
+            ax = ax_raw / an if an > 1e-6 else np.array([-1.0, 0.0, 0.0])
+            dist = float(args.get("distance_m", 0.14))
+            self._set_gripper(False, 8)
+            self._move_cartesian(np.array([p[0], p[1], p[2] + 0.14]))
+            self._move_cartesian(p, stop_on_stall=True)
+            self._set_gripper(True, 18)
+            self._move_cartesian(p + ax * dist, max_steps=90, stop_on_stall=True)
+            self._set_gripper(False, 12)
+            self._move_cartesian(self._ee_pos() + np.array([0.0, 0.0, 0.14]))
             return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
 
         raise ValueError(f"Unsupported LIBERO adapter skill: {name!r}")
