@@ -142,6 +142,9 @@ pub enum DeltaEventKind {
     PushSucceeded = 9,
     PourSucceeded = 10,
     PullSucceeded = 11,
+    CarrySucceeded = 12,
+    PressSucceeded = 13,
+    InsertSucceeded = 14,
 }
 
 #[repr(C)]
@@ -201,6 +204,9 @@ pub enum CommandOp {
     Push = 9,
     Pour = 10,
     PullArticulated = 11,
+    Carry = 12,
+    Press = 13,
+    Insert = 14,
 }
 
 /// Zero-copy command packet written by any Agent/MCP client into shared memory.

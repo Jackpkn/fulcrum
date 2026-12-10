@@ -37,8 +37,15 @@ pub fn execute_place(
     let ee_offset_world = rot * off_local;
     let hover_h = (held.half_z_m * 2.0 + ctx.cfg.spatial.safety_clearance_m * 4.0)
         .max(ctx.cfg.robot.gripper_finger_length_m as f32) as f64;
-    let place_vec = Vector3::new(target_pos[0] as f64, target_pos[1] as f64, target_pos[2] as f64)
-        - ee_offset_world;
+    let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    let min_safe_ee_z = table_z
+        + ctx.cfg.robot.gripper_tip_overhang_m
+        + (ctx.cfg.spatial.safety_clearance_m as f64)
+        + 0.003;
+    let mut place_vec =
+        Vector3::new(target_pos[0] as f64, target_pos[1] as f64, target_pos[2] as f64)
+            - ee_offset_world;
+    place_vec.z = place_vec.z.max(min_safe_ee_z);
     let hover_vec = place_vec + Vector3::new(0.0, 0.0, hover_h);
     let jaw_hold = held.grip_cmd_width_m;
 
