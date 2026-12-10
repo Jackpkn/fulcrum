@@ -9,6 +9,20 @@ use serde::{Deserialize, Serialize};
 pub const MAX_OBJECT_SLOTS: usize = 128;
 pub const MAX_SKILL_ENTRIES: usize = 64;
 pub const DELTA_RING_CAPACITY: usize = 256;
+pub const MAX_CLUSTERS: usize = 64;
+
+/// Unlabeled 3D foreground cluster discovered directly from live RGB-D / depth sensors.
+/// Starts with `tagged_key = ObjectKey::EMPTY` until a VLM visually identifies and tags it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct UnlabeledCluster {
+    pub cluster_id: u32,
+    pub point_count: u32,
+    pub centroid: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub quat_world: [f32; 4],
+    pub tagged_key: ObjectKey,
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +139,9 @@ pub enum DeltaEventKind {
     FlipSucceeded = 6,
     BlockerCleared = 7,
     SafetyFaultRaised = 8,
+    PushSucceeded = 9,
+    PourSucceeded = 10,
+    PullSucceeded = 11,
 }
 
 #[repr(C)]
@@ -181,6 +198,9 @@ pub enum CommandOp {
     ClearBlocker = 6,
     ReleaseHold = 7,
     EmergencyStop = 8,
+    Push = 9,
+    Pour = 10,
+    PullArticulated = 11,
 }
 
 /// Zero-copy command packet written by any Agent/MCP client into shared memory.

@@ -9,8 +9,8 @@ pub use fault::{FaultKind, SafetyFault};
 pub use hash::{ObjectKey, class_hash};
 pub use state::{
     CommandOp, CommandPacket, CommandReceipt, ControllerMode, DELTA_RING_CAPACITY, DeltaEvent,
-    DeltaEventKind, GraspMode, MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, MaterialClass, ObjectSlot,
-    RobotTelemetry, SkillEntry, VisibilityState,
+    DeltaEventKind, GraspMode, MAX_CLUSTERS, MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, MaterialClass,
+    ObjectSlot, RobotTelemetry, SkillEntry, UnlabeledCluster, VisibilityState,
 };
 pub use trace::{CommandTrace, MAX_TRACE_STAGES, StageTiming, TRACE_RING_CAPACITY, TraceSummaryJson};
 

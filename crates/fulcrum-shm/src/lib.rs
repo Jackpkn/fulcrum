@@ -4,8 +4,8 @@ pub mod ring;
 pub mod seqlock;
 
 pub use region::{
-    BlackboardLayout, CMD_RING_CAP, DeltaLogSnapshot, ObjectTableSnapshot, SHM_MAGIC, SHM_VERSION,
-    ShmBus, SkillTableSnapshot, TraceRingSnapshot,
+    BlackboardLayout, CMD_RING_CAP, ClusterTableSnapshot, DeltaLogSnapshot, ObjectTableSnapshot,
+    SHM_MAGIC, SHM_VERSION, ShmBus, SkillTableSnapshot, TraceRingSnapshot,
 };
 
 #[cfg(test)]

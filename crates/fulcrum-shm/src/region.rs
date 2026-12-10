@@ -7,9 +7,9 @@
 use crate::ring::SpscRing;
 use crate::seqlock::SeqLock;
 use fulcrum_types::{
-    CommandPacket, CommandReceipt, CommandTrace, DELTA_RING_CAPACITY, DeltaEvent,
+    CommandPacket, CommandReceipt, CommandTrace, DELTA_RING_CAPACITY, DeltaEvent, MAX_CLUSTERS,
     MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, ObjectSlot, RobotTelemetry, SkillEntry,
-    TRACE_RING_CAPACITY,
+    TRACE_RING_CAPACITY, UnlabeledCluster,
 };
 use std::fs::OpenOptions;
 use std::io;
@@ -19,7 +19,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SHM_MAGIC: u64 = 0x4655_4C43_5255_4D31; // "FULCRUM1"
-pub const SHM_VERSION: u32 = 2;
+pub const SHM_VERSION: u32 = 3;
 pub const CMD_RING_CAP: usize = 32;
 
 #[repr(C)]
@@ -52,6 +52,14 @@ pub struct TraceRingSnapshot {
     pub traces: [CommandTrace; TRACE_RING_CAPACITY],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClusterTableSnapshot {
+    pub count: u32,
+    pub _pad: u32,
+    pub clusters: [UnlabeledCluster; MAX_CLUSTERS],
+}
+
 /// Exact `#[repr(C, align(64))]` shared-memory layout mapped directly by Rust, C, and Python.
 #[repr(C, align(64))]
 pub struct BlackboardLayout {
@@ -64,6 +72,7 @@ pub struct BlackboardLayout {
     pub skills: SeqLock<SkillTableSnapshot>,
     pub deltas: SeqLock<DeltaLogSnapshot>,
     pub traces: SeqLock<TraceRingSnapshot>,
+    pub clusters: SeqLock<ClusterTableSnapshot>,
     pub commands: SpscRing<CommandPacket, CMD_RING_CAP>,
     pub receipts: SpscRing<CommandReceipt, CMD_RING_CAP>,
 }
@@ -236,6 +245,16 @@ impl ShmBus {
     #[inline]
     pub fn read_traces(&self) -> TraceRingSnapshot {
         self.layout().traces.read()
+    }
+
+    #[inline]
+    pub fn publish_clusters(&self, snap: &ClusterTableSnapshot) {
+        self.layout().clusters.write(snap);
+    }
+
+    #[inline]
+    pub fn read_clusters(&self) -> ClusterTableSnapshot {
+        self.layout().clusters.read()
     }
 
     #[inline]

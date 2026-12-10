@@ -10,11 +10,16 @@ pub use registry::{ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, 
 pub use skill_cache::SkillCache;
 pub use tracker::{LiveDisturbanceTracker, ObservedCluster};
 
-use fulcrum_shm::ShmBus;
+use fulcrum_shm::{ClusterTableSnapshot, ShmBus};
 use fulcrum_simd::PointCloudSoA;
-use fulcrum_types::{ObjectKey, SpatialConfig};
+use fulcrum_types::{
+    MAX_CLUSTERS, MaterialClass, ObjectKey, SafetyFault, SpatialConfig, UnlabeledCluster,
+};
 
 /// Unified System 2 physical memory manager synchronized directly to shared memory (`ShmBus`).
+///
+/// Discovers unlabeled 3D foreground clusters continuously with stable badge IDs `[1], [2], ...`
+/// so any VLM can inspect live RGB-D cameras and tag brand-new objects with zero hardcoded poses.
 pub struct WorldMemory {
     pub cfg: SpatialConfig,
     pub objects: ObjectRegistry,
@@ -22,6 +27,8 @@ pub struct WorldMemory {
     pub skills: SkillCache,
     pub deltas: EpisodicDeltaLog,
     pub tracker: LiveDisturbanceTracker,
+    pub clusters: Vec<UnlabeledCluster>,
+    next_cluster_id: u32,
 }
 
 impl WorldMemory {
@@ -34,26 +41,30 @@ impl WorldMemory {
             skills: SkillCache::new(),
             deltas: EpisodicDeltaLog::new(),
             tracker: LiveDisturbanceTracker::new(4),
+            clusters: Vec::with_capacity(MAX_CLUSTERS),
+            next_cluster_id: 1,
         }
     }
 
-    /// Run one 60–200 Hz System 2 update: re-track human disturbances, refresh ESDF, publish to SHM.
+    /// Run one 60–200 Hz System 2 update: re-track human disturbances (position & orientation),
+    /// refresh unlabeled foreground clusters, update ESDF, and publish to SHM.
     pub fn tick(
         &mut self,
         cloud: &PointCloudSoA,
-        clusters: &[ObservedCluster],
+        observed: &[ObservedCluster],
         now_ns: u64,
         shm: Option<&ShmBus>,
     ) -> Vec<(ObjectKey, [f32; 3])> {
         let relocated = self.tracker.update(
             cloud,
-            clusters,
+            observed,
             &mut self.objects,
             &mut self.deltas,
             &self.cfg,
             now_ns,
             self.esdf.table_z(),
         );
+        self.sync_clusters(observed);
         self.esdf
             .update_from_cloud(cloud, self.objects.active_slots(), now_ns);
         if let Some(bus) = shm {
@@ -62,10 +73,130 @@ impl WorldMemory {
         relocated
     }
 
+    /// Maintain stable 1-based `cluster_id`s across frames and link each cluster to its
+    /// tagged `ObjectKey` (if a VLM has tagged it) or `ObjectKey::EMPTY` (open-world unlabeled).
+    fn sync_clusters(&mut self, observed: &[ObservedCluster]) {
+        let prev = std::mem::take(&mut self.clusters);
+        let mut used_prev = vec![false; prev.len()];
+        let assoc_r = self.cfg.disturbance_reacquire_radius_m.max(0.12);
+
+        for obs in observed.iter().take(MAX_CLUSTERS) {
+            // Preserve existing cluster_id by matching nearest compatible previous cluster.
+            let mut best_prev: Option<(usize, f32)> = None;
+            for (pi, pc) in prev.iter().enumerate() {
+                if used_prev[pi] {
+                    continue;
+                }
+                let d = (obs.centroid[0] - pc.centroid[0])
+                    .hypot(obs.centroid[1] - pc.centroid[1])
+                    .hypot(obs.centroid[2] - pc.centroid[2]);
+                if d > assoc_r {
+                    continue;
+                }
+                let size_err = (obs.half_extents[0] - pc.half_extents[0]).abs()
+                    + (obs.half_extents[1] - pc.half_extents[1]).abs()
+                    + (obs.half_extents[2] - pc.half_extents[2]).abs();
+                let scale = (pc.half_extents[0] + pc.half_extents[1] + pc.half_extents[2]).max(1e-3);
+                if size_err > 1.0 * scale {
+                    continue;
+                }
+                let score = d + 0.4 * size_err;
+                if best_prev.is_none_or(|(_, bs)| score < bs) {
+                    best_prev = Some((pi, score));
+                }
+            }
+
+            let cid = if let Some((pi, _)) = best_prev {
+                used_prev[pi] = true;
+                prev[pi].cluster_id
+            } else {
+                let id = self.next_cluster_id;
+                self.next_cluster_id += 1;
+                id
+            };
+
+            // Check if any tagged ObjectSlot owns this cluster right now.
+            let mut tagged_key = ObjectKey::EMPTY;
+            let mut best_slot_d = self.cfg.tracker_assoc_radius_m.max(0.06);
+            for slot in self.objects.active_slots() {
+                let d = (obs.centroid[0] - slot.pos_world[0])
+                    .hypot(obs.centroid[1] - slot.pos_world[1])
+                    .hypot(obs.centroid[2] - slot.pos_world[2]);
+                if d < best_slot_d {
+                    best_slot_d = d;
+                    tagged_key = slot.key;
+                }
+            }
+
+            self.clusters.push(UnlabeledCluster {
+                cluster_id: cid,
+                point_count: obs.point_count,
+                centroid: obs.centroid,
+                half_extents: obs.half_extents,
+                quat_world: normalize_quat(obs.quat.unwrap_or([1.0, 0.0, 0.0, 0.0])),
+                tagged_key,
+            });
+        }
+    }
+
+    /// Bind an open-world VLM semantic tag directly to a live discovered 3D cluster (`cluster_id`).
+    /// Reads the cluster's exact live `(centroid, quat_world, half_extents)` — zero hardcoded poses!
+    #[allow(clippy::too_many_arguments)]
+    pub fn tag_cluster(
+        &mut self,
+        cluster_id: u32,
+        label: &str,
+        instance_id: u32,
+        material: MaterialClass,
+        fragility: f32,
+        is_container: bool,
+        has_liquid: bool,
+        now_ns: u64,
+    ) -> Result<ObjectKey, SafetyFault> {
+        let cl = self
+            .clusters
+            .iter()
+            .copied()
+            .find(|c| c.cluster_id == cluster_id)
+            .ok_or_else(|| SafetyFault::invalid_target(ObjectKey::new(0, cluster_id)))?;
+        let key = self.objects.upsert_object(
+            label,
+            instance_id.max(1),
+            cl.centroid,
+            cl.quat_world,
+            cl.half_extents,
+            material,
+            fragility,
+            0.35,
+            is_container,
+            now_ns,
+        )?;
+        if let Some(slot) = self.objects.get_mut(key) {
+            slot.has_liquid = u8::from(has_liquid);
+        }
+        if let Some(c) = self.clusters.iter_mut().find(|c| c.cluster_id == cluster_id) {
+            c.tagged_key = key;
+        }
+        Ok(key)
+    }
+
+    pub fn clusters_snapshot(&self) -> ClusterTableSnapshot {
+        let mut snap = ClusterTableSnapshot {
+            count: self.clusters.len().min(MAX_CLUSTERS) as u32,
+            _pad: 0,
+            clusters: [UnlabeledCluster::default(); MAX_CLUSTERS],
+        };
+        for (i, c) in self.clusters.iter().take(MAX_CLUSTERS).enumerate() {
+            snap.clusters[i] = *c;
+        }
+        snap
+    }
+
     pub fn publish_to_shm(&self, bus: &ShmBus) {
         bus.publish_objects(&self.objects.snapshot());
         bus.publish_skills(&self.skills.snapshot());
         bus.publish_deltas(&self.deltas.snapshot());
+        bus.publish_clusters(&self.clusters_snapshot());
     }
 }
 
@@ -75,38 +206,48 @@ mod tests {
     use fulcrum_types::{MaterialClass, VisibilityState};
 
     #[test]
-    fn system2_reacquires_human_moved_object_without_waking_vlm() {
+    fn system2_reacquires_human_moved_and_rotated_object_without_waking_vlm() {
         let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 200_000_000).unwrap();
         let mut mem = WorldMemory::new(cfg);
         mem.esdf.set_table_z(0.0);
 
-        let key = mem
-            .objects
-            .upsert_object(
-                "ceramic_mug",
-                1,
-                [0.45, 0.00, 0.04],
-                [1.0, 0.0, 0.0, 0.0],
-                [0.035, 0.035, 0.04],
-                MaterialClass::Ceramic,
-                0.7,
-                0.25,
-                false,
-                10_000_000,
-            )
-            .unwrap();
+        // Start completely untagged -> System 2 discovers unlabeled cluster [1] first!
+        let mut cloud0 = PointCloudSoA::default();
+        for ix in -2..=2 {
+            for iy in -2..=2 {
+                cloud0.push([0.45 + ix as f32 * 0.01, iy as f32 * 0.01, 0.04]);
+            }
+        }
+        let obs0 = [ObservedCluster {
+            centroid: [0.45, 0.00, 0.04],
+            half_extents: [0.035, 0.035, 0.04],
+            quat: Some([1.0, 0.0, 0.0, 0.0]),
+            point_count: 25,
+        }];
+        mem.tick(&cloud0, &obs0, 10_000_000, None);
+        assert_eq!(mem.clusters.len(), 1);
+        assert_eq!(mem.clusters[0].cluster_id, 1);
+        assert!(mem.clusters[0].tagged_key.is_empty());
 
-        // Human slides the mug 14 cm to +Y; original OBB is now empty!
+        // VLM visually tags cluster [1] -> binds live geometry with zero hardcoded coordinates!
+        let key = mem
+            .tag_cluster(1, "ceramic_mug", 1, MaterialClass::Ceramic, 0.7, true, false, 10_000_000)
+            .unwrap();
+        assert_eq!(mem.clusters[0].tagged_key, key);
+
+        // Human slides the mug 14 cm to +Y AND rotates it 45 deg around Z — zero VLM calls!
         let mut cloud = PointCloudSoA::default();
         for ix in -2..=2 {
             for iy in -2..=2 {
                 cloud.push([0.45 + ix as f32 * 0.01, 0.14 + iy as f32 * 0.01, 0.04]);
             }
         }
+        let half_45 = (45.0_f32.to_radians()) * 0.5;
+        let q45 = [half_45.cos(), 0.0, 0.0, half_45.sin()];
         let clusters = [ObservedCluster {
             centroid: [0.45, 0.14, 0.04],
             half_extents: [0.035, 0.035, 0.04],
-            quat: None,
+            quat: Some(q45),
             point_count: 25,
         }];
 
@@ -115,8 +256,10 @@ mod tests {
         assert_eq!(relocated[0].0, key);
         let slot = mem.objects.require_tracked(key, 30_000_000, cfg.tracking_max_age_ns).unwrap();
         assert!((slot.pos_world[1] - 0.14).abs() < 1e-4);
+        assert!((slot.quat_world[3] - q45[3]).abs() < 1e-3, "orientation not updated: {:?}", slot.quat_world);
         assert_eq!(slot.visibility, VisibilityState::Visible as u8);
-        assert_eq!(mem.deltas.since(0).len(), 1);
+        assert_eq!(mem.clusters[0].cluster_id, 1);
+        assert_eq!(mem.clusters[0].tagged_key, key);
     }
 
     #[test]

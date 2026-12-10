@@ -3,9 +3,9 @@
 
 use crate::region::ShmBus;
 use fulcrum_types::{
-    CommandPacket, CommandReceipt, CommandTrace, DELTA_RING_CAPACITY, DeltaEvent,
+    CommandPacket, CommandReceipt, CommandTrace, DELTA_RING_CAPACITY, DeltaEvent, MAX_CLUSTERS,
     MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, ObjectSlot, RobotTelemetry, SkillEntry,
-    TRACE_RING_CAPACITY,
+    TRACE_RING_CAPACITY, UnlabeledCluster,
 };
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -156,6 +156,24 @@ pub extern "C" fn fulcrum_shm_read_traces(
         unsafe {
             *out_traces.add(i) = snap.traces[idx];
         }
+    }
+    count as i32
+}
+
+/// Read unlabeled 3D foreground clusters discovered by System 2 for open-world VLM tagging.
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_read_clusters(
+    handle: *const ShmBus,
+    out_clusters: *mut UnlabeledCluster,
+    max_clusters: u32,
+) -> i32 {
+    if handle.is_null() || out_clusters.is_null() {
+        return -1;
+    }
+    let snap = unsafe { &*handle }.read_clusters();
+    let count = (snap.count as usize).min(MAX_CLUSTERS).min(max_clusters as usize);
+    unsafe {
+        std::ptr::copy_nonoverlapping(snap.clusters.as_ptr(), out_clusters, count);
     }
     count as i32
 }
