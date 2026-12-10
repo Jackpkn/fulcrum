@@ -1,0 +1,11 @@
+[package]
+name = "fulcrum-shm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+fulcrum-types = { workspace = true }
+libc = { workspace = true }

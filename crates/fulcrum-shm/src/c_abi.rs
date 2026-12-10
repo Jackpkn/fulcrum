@@ -1,0 +1,137 @@
+//! Direct C-ABI exports so Python/C/C++ agents attach to the exact same `mmap` Blackboard
+//! with sub-microsecond latency — zero HTTP, zero WebSockets, zero UDP, zero JSON serialization.
+
+use crate::region::ShmBus;
+use fulcrum_types::{
+    CommandPacket, CommandReceipt, DELTA_RING_CAPACITY, DeltaEvent, MAX_OBJECT_SLOTS,
+    MAX_SKILL_ENTRIES, ObjectSlot, RobotTelemetry, SkillEntry,
+};
+use std::ffi::CStr;
+use std::os::raw::c_char;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_attach(path: *const c_char) -> *mut ShmBus {
+    if path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Ok(cstr) = unsafe { CStr::from_ptr(path) }.to_str() else {
+        return std::ptr::null_mut();
+    };
+    match ShmBus::attach(cstr) {
+        Ok(bus) => Box::into_raw(Box::new(bus)),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_close(handle: *mut ShmBus) {
+    if !handle.is_null() {
+        unsafe {
+            drop(Box::from_raw(handle));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_read_telemetry(
+    handle: *const ShmBus,
+    out: *mut RobotTelemetry,
+) -> i32 {
+    if handle.is_null() || out.is_null() {
+        return -1;
+    }
+    let telem = unsafe { &*handle }.read_telemetry();
+    unsafe {
+        *out = telem;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_read_objects(
+    handle: *const ShmBus,
+    out_slots: *mut ObjectSlot,
+    max_slots: u32,
+) -> i32 {
+    if handle.is_null() || out_slots.is_null() {
+        return -1;
+    }
+    let snap = unsafe { &*handle }.read_objects();
+    let count = (snap.count as usize).min(MAX_OBJECT_SLOTS).min(max_slots as usize);
+    unsafe {
+        std::ptr::copy_nonoverlapping(snap.slots.as_ptr(), out_slots, count);
+    }
+    count as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_read_skills(
+    handle: *const ShmBus,
+    out_entries: *mut SkillEntry,
+    max_entries: u32,
+) -> i32 {
+    if handle.is_null() || out_entries.is_null() {
+        return -1;
+    }
+    let snap = unsafe { &*handle }.read_skills();
+    let count = (snap.count as usize).min(MAX_SKILL_ENTRIES).min(max_entries as usize);
+    unsafe {
+        std::ptr::copy_nonoverlapping(snap.entries.as_ptr(), out_entries, count);
+    }
+    count as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_read_deltas(
+    handle: *const ShmBus,
+    since_seq: u64,
+    out_events: *mut DeltaEvent,
+    max_events: u32,
+) -> i32 {
+    if handle.is_null() || out_events.is_null() {
+        return -1;
+    }
+    let snap = unsafe { &*handle }.read_deltas();
+    let mut written = 0usize;
+    let cap = max_events as usize;
+    for ev in snap.events.iter() {
+        if ev.seq > since_seq && written < cap && written < DELTA_RING_CAPACITY {
+            unsafe {
+                *out_events.add(written) = *ev;
+            }
+            written += 1;
+        }
+    }
+    written as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_push_command(
+    handle: *const ShmBus,
+    cmd: *const CommandPacket,
+) -> i32 {
+    if handle.is_null() || cmd.is_null() {
+        return -1;
+    }
+    let ok = unsafe { &*handle }.push_command(unsafe { *cmd });
+    if ok { 0 } else { -2 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_shm_pop_receipt(
+    handle: *const ShmBus,
+    out: *mut CommandReceipt,
+) -> i32 {
+    if handle.is_null() || out.is_null() {
+        return -1;
+    }
+    match unsafe { &*handle }.pop_receipt() {
+        Some(r) => {
+            unsafe {
+                *out = r;
+            }
+            1
+        }
+        None => 0,
+    }
+}
