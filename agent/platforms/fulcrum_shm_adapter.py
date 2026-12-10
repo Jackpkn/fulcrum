@@ -17,6 +17,7 @@ from agent.platforms.base import (
     RgbdFrame,
     RobotProfile,
 )
+from agent.scene_predicates import enrich_world_state
 from agent.scene_sync import SceneSyncHandles
 from agent.shm_client import FulcrumShmClient
 
@@ -105,7 +106,7 @@ class FulcrumShmAdapter(PlatformAdapter):
         return self._rgbd.extract_clusters(frame, self._profile, mask_u8=mask_u8, stride_px=2)
 
     def observe_world(self) -> dict[str, Any]:
-        return self._client.observe_world()
+        return enrich_world_state(self._client.observe_world())
 
     def execute_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "tag_object":

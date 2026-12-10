@@ -72,6 +72,60 @@ def wrap_angle_rad(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
+def _axis_angle_mat(axis: np.ndarray, angle_rad: float) -> np.ndarray:
+    """Rodrigues rotation matrix for unit `axis` and `angle_rad`."""
+    n = float(np.linalg.norm(axis))
+    if n < 1e-8 or abs(angle_rad) < 1e-8:
+        return np.eye(3, dtype=np.float64)
+    kx, ky, kz = (axis / n).tolist()
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+    v = 1.0 - c
+    return np.array(
+        [
+            [c + kx * kx * v, kx * ky * v - kz * s, kx * kz * v + ky * s],
+            [ky * kx * v + kz * s, c + ky * ky * v, ky * kz * v - kx * s],
+            [kz * kx * v - ky * s, kz * ky * v + kx * s, c + kz * kz * v],
+        ],
+        dtype=np.float64,
+    )
+
+
+def build_ee_rot(yaw_rad: float, tilt_deg: float = 0.0, tilt_dir_rad: float = 0.0) -> np.ndarray:
+    """Construct desired world-frame EE rotation matrix for `(yaw_rad, tilt_deg, tilt_dir_rad)`.
+
+    `tilt_deg = 0` points straight down (`-Z`); `tilt_deg = 90` points horizontally along `tilt_dir_rad`.
+    """
+    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+    r_z = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    r_down = np.diag([1.0, -1.0, -1.0])
+    r_base = r_z @ r_down
+    if abs(tilt_deg) < 1e-3:
+        return r_base
+    # Axis k = [0, 0, -1] x [cos(dir), sin(dir), 0] = [sin(dir), -cos(dir), 0].
+    k = np.array([math.sin(tilt_dir_rad), -math.cos(tilt_dir_rad), 0.0], dtype=np.float64)
+    r_tilt = _axis_angle_mat(k, math.radians(float(np.clip(tilt_deg, 0.0, 95.0))))
+    return r_tilt @ r_base
+
+
+def so3_rot_error(r_des: np.ndarray, r_cur: np.ndarray) -> np.ndarray:
+    """World-frame axis-angle rotation error vector `omega` steering `r_cur -> r_des`."""
+    r_err = r_des @ r_cur.T
+    tr = float(np.clip((np.trace(r_err) - 1.0) * 0.5, -1.0, 1.0))
+    angle = math.acos(tr)
+    vee = 0.5 * np.array(
+        [
+            r_err[2, 1] - r_err[1, 2],
+            r_err[0, 2] - r_err[2, 0],
+            r_err[1, 0] - r_err[0, 1],
+        ],
+        dtype=np.float64,
+    )
+    s = math.sin(angle)
+    if angle < 1e-4 or abs(s) < 1e-4:
+        return vee
+    return vee * (angle / s)
+
+
 def draw_som_overlay(
     frame: RgbdFrame,
     clusters: list[dict[str, Any]],
