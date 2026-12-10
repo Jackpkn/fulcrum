@@ -1,0 +1,10 @@
+[package]
+name = "fulcrum-memory"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fulcrum-shm = { workspace = true }
+fulcrum-simd = { workspace = true }
+fulcrum-types = { workspace = true }
+nalgebra = { workspace = true }

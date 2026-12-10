@@ -1,0 +1,240 @@
+//! Tier 2 Spatial Occupancy & Distance Memory: parameterized Sparse Voxel ESDF.
+//!
+//! Voxel pitch and truncation distance come strictly from `SpatialConfig` (zero hardcoded sizes).
+//! Supports fast counterfactual masking (`build_obstacle_cloud_excluding`) for target grasping
+//! and sub-millisecond blocker attribution.
+
+use fulcrum_simd::PointCloudSoA;
+use fulcrum_types::{ObjectKey, ObjectSlot, SpatialConfig};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug)]
+pub struct VoxelEntry {
+    pub center: [f32; 3],
+    pub owner: ObjectKey,
+    pub last_updated_ns: u64,
+}
+
+/// Dynamic sparse voxel occupancy & signed distance field parameterized by `SpatialConfig`.
+pub struct SparseEsdf {
+    voxel_size: f32,
+    inv_voxel: f32,
+    trunc_dist: f32,
+    occupied: HashMap<(i32, i32, i32), VoxelEntry>,
+    table_z: Option<f32>,
+}
+
+impl SparseEsdf {
+    pub fn new(cfg: &SpatialConfig) -> Self {
+        let voxel_size = cfg.voxel_size_m.max(1e-4);
+        Self {
+            voxel_size,
+            inv_voxel: 1.0 / voxel_size,
+            trunc_dist: voxel_size * (cfg.esdf_truncation_cells.max(1) as f32),
+            occupied: HashMap::with_capacity(4096),
+            table_z: None,
+        }
+    }
+
+    #[inline]
+    pub fn voxel_size_m(&self) -> f32 {
+        self.voxel_size
+    }
+
+    #[inline]
+    pub fn table_z(&self) -> Option<f32> {
+        self.table_z
+    }
+
+    pub fn set_table_z(&mut self, z: f32) {
+        self.table_z = Some(z);
+    }
+
+    #[inline]
+    pub fn quantize(&self, p: [f32; 3]) -> (i32, i32, i32) {
+        (
+            (p[0] * self.inv_voxel).floor() as i32,
+            (p[1] * self.inv_voxel).floor() as i32,
+            (p[2] * self.inv_voxel).floor() as i32,
+        )
+    }
+
+    #[inline]
+    fn cell_center(&self, c: (i32, i32, i32)) -> [f32; 3] {
+        [
+            (c.0 as f32 + 0.5) * self.voxel_size,
+            (c.1 as f32 + 0.5) * self.voxel_size,
+            (c.2 as f32 + 0.5) * self.voxel_size,
+        ]
+    }
+
+    pub fn clear(&mut self) {
+        self.occupied.clear();
+    }
+
+    /// Rebuild sparse occupied voxels from a live 3D point cloud, tagging each voxel with its
+    /// owning `ObjectSlot` (if it lies inside an active object OBB) or `ObjectKey::EMPTY` (scene clutter).
+    pub fn update_from_cloud(
+        &mut self,
+        cloud: &PointCloudSoA,
+        slots: &[ObjectSlot],
+        now_ns: u64,
+    ) {
+        self.occupied.clear();
+        for i in 0..cloud.len() {
+            let p = [cloud.x[i], cloud.y[i], cloud.z[i]];
+            if let Some(tz) = self.table_z {
+                if p[2] < tz + 0.25 * self.voxel_size {
+                    continue;
+                }
+            }
+            let cell = self.quantize(p);
+            let vs = self.voxel_size;
+            let center = self.cell_center(cell);
+            self.occupied.entry(cell).or_insert_with(|| {
+                let owner = find_owning_slot(p, slots, vs);
+                VoxelEntry {
+                    center,
+                    owner,
+                    last_updated_ns: now_ns,
+                }
+            });
+        }
+    }
+
+    /// Populate solid surface voxels for an explicit tracked object OBB (useful for occluded objects
+    /// that must remain protected in ESDF memory even while temporarily behind another object).
+    pub fn stamp_object_obb(&mut self, slot: &ObjectSlot, now_ns: u64) {
+        let step = self.voxel_size;
+        let hx = slot.half_extents[0];
+        let hy = slot.half_extents[1];
+        let hz = slot.half_extents[2];
+        let nx = ((2.0 * hx / step).ceil() as i32).max(1);
+        let ny = ((2.0 * hy / step).ceil() as i32).max(1);
+        let nz = ((2.0 * hz / step).ceil() as i32).max(1);
+
+        for ix in 0..=nx {
+            let lx = -hx + (2.0 * hx) * (ix as f32 / nx as f32);
+            for iy in 0..=ny {
+                let ly = -hy + (2.0 * hy) * (iy as f32 / ny as f32);
+                for iz in 0..=nz {
+                    let lz = -hz + (2.0 * hz) * (iz as f32 / nz as f32);
+                    // Only stamp outer shell for speed when interior is large
+                    if ix > 0 && ix < nx && iy > 0 && iy < ny && iz > 0 && iz < nz {
+                        continue;
+                    }
+                    let offset = crate::registry::rotate_vec_by_quat(slot.quat_world, [lx, ly, lz]);
+                    let pw = [
+                        slot.pos_world[0] + offset[0],
+                        slot.pos_world[1] + offset[1],
+                        slot.pos_world[2] + offset[2],
+                    ];
+                    let cell = self.quantize(pw);
+                    self.occupied.insert(
+                        cell,
+                        VoxelEntry {
+                            center: self.cell_center(cell),
+                            owner: slot.key,
+                            last_updated_ns: now_ns,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Export obstacle voxel centers as an SoA cloud suitable for NEON SIMD capsule sweeps,
+    /// masking out any `excluded` object keys (e.g. target being grasped or hypothetical blocker).
+    pub fn obstacle_cloud_excluding(&self, excluded: &[ObjectKey], out: &mut PointCloudSoA) {
+        out.clear();
+        for entry in self.occupied.values() {
+            if !entry.owner.is_empty() && excluded.contains(&entry.owner) {
+                continue;
+            }
+            out.push(entry.center);
+        }
+    }
+
+    /// Query `(distance_m, unit_gradient_away)` at a single 3D point against non-excluded voxels
+    /// plus the table plane (if calibrated).
+    pub fn query_distance_and_gradient(
+        &self,
+        p: [f32; 3],
+        excluded: &[ObjectKey],
+    ) -> (f32, [f32; 3]) {
+        let mut best_d = self.trunc_dist;
+        let mut best_g = [0.0f32, 0.0, 1.0];
+
+        if let Some(tz) = self.table_z {
+            let dz = p[2] - tz;
+            if dz < best_d {
+                best_d = dz;
+                best_g = [0.0, 0.0, 1.0];
+            }
+        }
+
+        let r_cells = (self.trunc_dist * self.inv_voxel).ceil() as i32;
+        let (cx, cy, cz) = self.quantize(p);
+        for dx in -r_cells..=r_cells {
+            for dy in -r_cells..=r_cells {
+                for dz in -r_cells..=r_cells {
+                    if let Some(entry) = self.occupied.get(&(cx + dx, cy + dy, cz + dz)) {
+                        if !entry.owner.is_empty() && excluded.contains(&entry.owner) {
+                            continue;
+                        }
+                        let vx = p[0] - entry.center[0];
+                        let vy = p[1] - entry.center[1];
+                        let vz = p[2] - entry.center[2];
+                        let d = (vx * vx + vy * vy + vz * vz).sqrt() - 0.5 * self.voxel_size;
+                        if d < best_d {
+                            best_d = d;
+                            let norm = (vx * vx + vy * vy + vz * vz).sqrt();
+                            if norm > 1e-6 {
+                                best_g = [vx / norm, vy / norm, vz / norm];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (best_d, best_g)
+    }
+
+    #[inline]
+    pub fn occupied_count(&self) -> usize {
+        self.occupied.len()
+    }
+}
+
+fn find_owning_slot(p: [f32; 3], slots: &[ObjectSlot], pad: f32) -> ObjectKey {
+    let mut best_key = ObjectKey::EMPTY;
+    let mut best_d2 = f32::MAX;
+    for slot in slots {
+        if !slot.is_active() {
+            continue;
+        }
+        let slot_pad = if slot.visibility == fulcrum_types::VisibilityState::HeldByGripper as u8 {
+            pad * 2.5
+        } else {
+            pad
+        };
+        let rows = crate::registry::quat_to_world_to_local_rows(slot.quat_world);
+        let dx = p[0] - slot.pos_world[0];
+        let dy = p[1] - slot.pos_world[1];
+        let dz = p[2] - slot.pos_world[2];
+        let lx = rows[0] * dx + rows[1] * dy + rows[2] * dz;
+        let ly = rows[3] * dx + rows[4] * dy + rows[5] * dz;
+        let lz = rows[6] * dx + rows[7] * dy + rows[8] * dz;
+        if lx.abs() <= slot.half_extents[0] + slot_pad
+            && ly.abs() <= slot.half_extents[1] + slot_pad
+            && lz.abs() <= slot.half_extents[2] + slot_pad
+        {
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_key = slot.key;
+            }
+        }
+    }
+    best_key
+}
