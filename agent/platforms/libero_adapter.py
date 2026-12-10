@@ -90,7 +90,7 @@ class LiberoAdapter(PlatformAdapter):
         camera_size: int = 384,
         record_path: str | Path | None = None,
         live_preview_path: str | Path | None = "/tmp/fulcrum_libero_live.jpg",
-        record_stride: int = 3,
+        record_stride: int = 1,
     ) -> None:
         try:
             from libero.libero import benchmark, get_libero_path  # type: ignore[import-not-found]
@@ -137,8 +137,10 @@ class LiberoAdapter(PlatformAdapter):
         self._active_skill = "init"
         self._record_stride = max(1, int(record_stride))
         self._live_preview_path = Path(live_preview_path) if live_preview_path else None
+        # LIBERO steps at 20 Hz; matching fps = 20 / stride guarantees true 1.0x real-time playback.
+        rec_fps = max(1, round(20 / self._record_stride))
         self._recorder: StreamingMp4Recorder | None = (
-            StreamingMp4Recorder(record_path, fps=20, live_preview_path=self._live_preview_path)
+            StreamingMp4Recorder(record_path, fps=rec_fps, live_preview_path=self._live_preview_path)
             if record_path
             else None
         )
@@ -221,7 +223,8 @@ class LiberoAdapter(PlatformAdapter):
         ok = self.check_success()
         title = f"LIBERO-Long | {self.task_language}"
         ee = self._ee_pos()
-        sub = f"step={self._total_steps} | skill={self._active_skill} | ee=[{ee[0]:+.3f},{ee[1]:+.3f},{ee[2]:+.3f}]"
+        sim_s = self._total_steps / 20.0
+        sub = f"t={sim_s:5.1f}s (1x) | step={self._total_steps} | skill={self._active_skill} | ee=[{ee[0]:+.3f},{ee[1]:+.3f},{ee[2]:+.3f}]"
         badge = "PASS" if ok else "LIVE"
         badge_ok = True if ok else None
         if self._recorder is not None:

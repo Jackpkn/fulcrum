@@ -24,6 +24,7 @@ LIBERO_TOOLS: list[dict[str, Any]] = [
                 "task_id": {"type": "integer", "default": 0},
                 "init_state_idx": {"type": "integer", "default": 0},
                 "record_path": {"type": "string", "description": "Optional MP4 output path (e.g. /Users/pawankumar/Projects/fulcrum/videos/libero_task_0.mp4)."},
+                "record_stride": {"type": "integer", "default": 1, "description": "Steps per captured frame (default 1 = full 20 FPS 1.0x real-time)."},
                 "live_preview_path": {"type": "string", "default": "/tmp/fulcrum_libero_live.jpg"},
             },
         },
@@ -112,6 +113,7 @@ class LiberoMcpSession:
                 init_state_idx=int(args.get("init_state_idx", 0)),
                 record_path=args.get("record_path"),
                 live_preview_path=args.get("live_preview_path", "/tmp/fulcrum_libero_live.jpg"),
+                record_stride=int(args.get("record_stride", 1)),
             )
             world = self._adapter.observe_world()
             if prev_video and prev_video.get("exists"):
