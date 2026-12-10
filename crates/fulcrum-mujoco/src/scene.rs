@@ -171,6 +171,7 @@ fn build_franka_panda_xml(meshdir: &str, obj_xml: &str, dt_s: f64) -> String {
   <worldbody>
     <light pos="0.50 0.0 1.8" dir="0 0 -1" directional="true"/>
     <camera name="overhead_cam" pos="0.72 0.00 1.24" mode="fixed" fovy="46" xyaxes="0 1 0 -0.985 0 0.172"/>
+    <camera name="front_cam" pos="1.05 0.00 0.68" mode="fixed" fovy="46" xyaxes="0 1 0 -0.68 0 0.733"/>
     <geom name="table" type="plane" size="2.0 2.0 0.05" pos="0 0 0" friction="0.9 0.01 0.001" rgba="0.86 0.88 0.90 1"/>
 
     <body name="link0" pos="0 0 0" childclass="panda">
@@ -336,6 +337,7 @@ fn build_ur_6dof_xml(obj_xml: &str, dt_s: f64) -> String {
   <worldbody>
     <light pos="0.5 0.0 1.8" dir="0 0 -1"/>
     <camera name="overhead_cam" pos="0.72 0.00 1.24" mode="fixed" fovy="46" xyaxes="0 1 0 -0.985 0 0.172"/>
+    <camera name="front_cam" pos="1.05 0.00 0.68" mode="fixed" fovy="46" xyaxes="0 1 0 -0.68 0 0.733"/>
     <geom name="table" type="plane" size="2.0 2.0 0.05" pos="0 0 0" friction="0.9 0.01 0.001" rgba="0.88 0.89 0.91 1"/>
 
     <body name="base_link" pos="0 0 0">
@@ -413,6 +415,7 @@ fn build_capsule_7dof_xml(obj_xml: &str, dt_s: f64) -> String {
   <worldbody>
     <light pos="0.5 0.0 1.8" dir="0 0 -1"/>
     <camera name="overhead_cam" pos="0.72 0.00 1.24" mode="fixed" fovy="46" xyaxes="0 1 0 -0.985 0 0.172"/>
+    <camera name="front_cam" pos="1.05 0.00 0.68" mode="fixed" fovy="46" xyaxes="0 1 0 -0.68 0 0.733"/>
     <geom name="table" type="plane" size="2.0 2.0 0.05" pos="0 0 0" friction="0.9 0.01 0.001" rgba="0.88 0.89 0.91 1"/>
 
     <body name="link0" pos="0 0 0">

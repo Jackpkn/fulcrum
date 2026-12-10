@@ -3,6 +3,9 @@ name = "fulcrum-memory"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 fulcrum-shm = { workspace = true }
 fulcrum-simd = { workspace = true }

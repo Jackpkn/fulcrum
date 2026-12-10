@@ -869,3 +869,93 @@ int fulcrum_mj_count_beads_in_region(
     }
     return count;
 }
+
+/*
+ * Real pinhole depth camera renderer via MuJoCo's native C `mj_multiRay` (100% headless,
+ * zero OpenGL context needed, zero peeking at `obj_*` body names or ground-truth poses!).
+ * Writes metric Z-depth (`out_depth[h * w]`) in camera frame (-Z forward, +Y up) and exact
+ * camera intrinsics/extrinsics for C11/NEON unprojection (`fulcrum_unproject_depth_mask_robot_f32`).
+ */
+int fulcrum_mj_render_depth_raycast(
+    const FulcrumMj* ctx,
+    const char* cam_name,
+    int width,
+    int height,
+    float* out_depth,
+    float* out_fx,
+    float* out_fy,
+    float* out_cx,
+    float* out_cy,
+    float out_cam_pos[3],
+    float out_cam_rot[9]
+) {
+    if (!ctx || !cam_name || !out_depth || width <= 0 || height <= 0) return -1;
+    int cid = mj_name2id(ctx->m, mjOBJ_CAMERA, cam_name);
+    if (cid < 0) return -2;
+
+    const double* cpos = ctx->d->cam_xpos + 3 * cid;
+    const double* cmat = ctx->d->cam_xmat + 9 * cid;
+    const double fovy = ctx->m->cam_fovy[cid] * (M_PI / 180.0);
+    const double fy = 0.5 * (double)height / tan(0.5 * fovy);
+    const double fx = fy;
+    const double cx = 0.5 * (double)width;
+    const double cy = 0.5 * (double)height;
+
+    const int nray = width * height;
+    mjtNum* vecs = (mjtNum*)malloc((size_t)(3 * nray) * sizeof(mjtNum));
+    mjtNum* dists = (mjtNum*)malloc((size_t)nray * sizeof(mjtNum));
+    float* cos_z = (float*)malloc((size_t)nray * sizeof(float));
+    if (!vecs || !dists || !cos_z) {
+        free(vecs);
+        free(dists);
+        free(cos_z);
+        return -3;
+    }
+
+    for (int v = 0; v < height; ++v) {
+        const double ry = -((double)v - cy) / fy;
+        for (int u = 0; u < width; ++u) {
+            const int idx = v * width + u;
+            const double rx = ((double)u - cx) / fx;
+            const double rz = -1.0;
+            const double inv_n = 1.0 / sqrt(rx * rx + ry * ry + 1.0);
+            const double dx = rx * inv_n;
+            const double dy = ry * inv_n;
+            const double dz = rz * inv_n;
+            cos_z[idx] = (float)(-dz);
+            vecs[3 * idx + 0] = cmat[0] * dx + cmat[1] * dy + cmat[2] * dz;
+            vecs[3 * idx + 1] = cmat[3] * dx + cmat[4] * dy + cmat[5] * dz;
+            vecs[3 * idx + 2] = cmat[6] * dx + cmat[7] * dy + cmat[8] * dz;
+        }
+    }
+
+    // Cast against physical/collision geoms (groups 0, 1, 3; skips high-poly visual-only group 2).
+    const mjtByte geomgroup[6] = {1, 1, 0, 1, 0, 0};
+    mj_multiRay(ctx->m, ctx->d, cpos, vecs, geomgroup, 1, -1, NULL, dists, NULL, nray, 2.5);
+
+    for (int i = 0; i < nray; ++i) {
+        if (dists[i] > 0.04) {
+            out_depth[i] = (float)dists[i] * cos_z[i];
+        } else {
+            out_depth[i] = 0.0f;
+        }
+    }
+
+    free(vecs);
+    free(dists);
+    free(cos_z);
+
+    if (out_fx) *out_fx = (float)fx;
+    if (out_fy) *out_fy = (float)fy;
+    if (out_cx) *out_cx = (float)cx;
+    if (out_cy) *out_cy = (float)cy;
+    if (out_cam_pos) {
+        out_cam_pos[0] = (float)cpos[0];
+        out_cam_pos[1] = (float)cpos[1];
+        out_cam_pos[2] = (float)cpos[2];
+    }
+    if (out_cam_rot) {
+        for (int i = 0; i < 9; ++i) out_cam_rot[i] = (float)cmat[i];
+    }
+    return 0;
+}

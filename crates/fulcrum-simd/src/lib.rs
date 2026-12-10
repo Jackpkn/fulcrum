@@ -29,6 +29,36 @@ unsafe extern "C" {
     ) -> u32;
 
     fn fulcrum_simd_has_neon() -> i32;
+
+    fn fulcrum_unproject_depth_mask_robot_f32(
+        depth_m: *const f32,
+        mask_u8: *const u8,
+        width: i32,
+        height: i32,
+        stride_px: i32,
+        fx: f32,
+        fy: f32,
+        cx: f32,
+        cy: f32,
+        z_sign: f32,
+        cam_rot: *const f32,
+        cam_pos: *const f32,
+        ws_min: *const f32,
+        ws_max: *const f32,
+        cap_ax: *const f32,
+        cap_ay: *const f32,
+        cap_az: *const f32,
+        cap_bx: *const f32,
+        cap_by: *const f32,
+        cap_bz: *const f32,
+        cap_rad: *const f32,
+        n_caps: usize,
+        robot_pad_m: f32,
+        out_x: *mut f32,
+        out_y: *mut f32,
+        out_z: *mut f32,
+        max_out: usize,
+    ) -> usize;
 }
 
 /// Structure-of-Arrays (SoA) 3D point cloud layout for zero-gather SIMD processing.
@@ -279,6 +309,88 @@ pub fn count_points_in_obb(
         )
     };
     (n, centroid)
+}
+
+/// Calibrated pinhole RGB-D camera intrinsics & world extrinsics (`X_w = cam_rot * p_cam + cam_pos`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct DepthCameraSpec {
+    pub width: i32,
+    pub height: i32,
+    pub stride_px: i32,
+    pub fx: f32,
+    pub fy: f32,
+    pub cx: f32,
+    pub cy: f32,
+    /// `-1.0` for MuJoCo/OpenGL cameras (-Z forward, +Y up); `+1.0` for OpenCV/RealSense (+Z forward, +Y down).
+    pub z_sign: f32,
+    pub cam_rot: [f32; 9],
+    pub cam_pos: [f32; 3],
+}
+
+/// Unproject a metric depth buffer into world 3D points while subtracting live robot arm capsules
+/// (`M_robot`) and optional 2D foreground mask `mask_u8`, appending into `out`.
+#[allow(clippy::too_many_arguments)]
+pub fn unproject_depth_mask_robot(
+    depth_m: &[f32],
+    mask_u8: Option<&[u8]>,
+    cam: &DepthCameraSpec,
+    ws_min: [f32; 3],
+    ws_max: [f32; 3],
+    robot_caps: &CapsuleSetSoA,
+    robot_pad_m: f32,
+    out: &mut PointCloudSoA,
+) -> usize {
+    let expected = (cam.width.max(0) as usize) * (cam.height.max(0) as usize);
+    if depth_m.len() < expected || expected == 0 {
+        return 0;
+    }
+    let step = cam.stride_px.max(1) as usize;
+    let cap_add = ((cam.width as usize).div_ceil(step)) * ((cam.height as usize).div_ceil(step));
+    let base = out.len();
+    out.x.resize(base + cap_add, 0.0);
+    out.y.resize(base + cap_add, 0.0);
+    out.z.resize(base + cap_add, 0.0);
+
+    let mask_ptr = match mask_u8 {
+        Some(m) if m.len() >= expected => m.as_ptr(),
+        _ => std::ptr::null(),
+    };
+    let n = unsafe {
+        fulcrum_unproject_depth_mask_robot_f32(
+            depth_m.as_ptr(),
+            mask_ptr,
+            cam.width,
+            cam.height,
+            cam.stride_px.max(1),
+            cam.fx,
+            cam.fy,
+            cam.cx,
+            cam.cy,
+            cam.z_sign,
+            cam.cam_rot.as_ptr(),
+            cam.cam_pos.as_ptr(),
+            ws_min.as_ptr(),
+            ws_max.as_ptr(),
+            robot_caps.ax.as_ptr(),
+            robot_caps.ay.as_ptr(),
+            robot_caps.az.as_ptr(),
+            robot_caps.bx.as_ptr(),
+            robot_caps.by.as_ptr(),
+            robot_caps.bz.as_ptr(),
+            robot_caps.rad.as_ptr(),
+            robot_caps.len(),
+            robot_pad_m,
+            out.x.as_mut_ptr().add(base),
+            out.y.as_mut_ptr().add(base),
+            out.z.as_mut_ptr().add(base),
+            cap_add,
+        )
+    };
+    out.x.truncate(base + n);
+    out.y.truncate(base + n);
+    out.z.truncate(base + n);
+    n
 }
 
 #[cfg(test)]

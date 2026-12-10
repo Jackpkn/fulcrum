@@ -1,11 +1,16 @@
 pub mod delta_log;
 pub mod esdf;
+pub mod perception;
 pub mod registry;
 pub mod skill_cache;
 pub mod tracker;
 
 pub use delta_log::EpisodicDeltaLog;
 pub use esdf::SparseEsdf;
+pub use perception::{
+    DepthPerceptionConfig, RgbdClusterC, estimate_table_z, extract_foreground_clusters,
+    fit_oriented_cluster, localize_from_masks, perceive_from_depth_frames,
+};
 pub use registry::{ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat};
 pub use skill_cache::SkillCache;
 pub use tracker::{LiveDisturbanceTracker, ObservedCluster};

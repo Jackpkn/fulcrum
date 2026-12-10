@@ -9,8 +9,11 @@ use crate::scene::{
 };
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
-use fulcrum_memory::{ObservedCluster, WorldMemory, rotate_vec_by_quat};
-use fulcrum_simd::{CapsuleSetSoA, PointCloudSoA};
+use fulcrum_memory::{
+    DepthPerceptionConfig, ObservedCluster, WorldMemory, perceive_from_depth_frames,
+    rotate_vec_by_quat,
+};
+use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec};
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
 use std::ffi::{CStr, CString};
@@ -252,9 +255,32 @@ unsafe extern "C" {
         radius_m: f64,
         max_z: f64,
     ) -> i32;
+    fn fulcrum_mj_render_depth_raycast(
+        ctx: *const FulcrumMj,
+        cam_name: *const c_char,
+        width: i32,
+        height: i32,
+        out_depth: *mut f32,
+        out_fx: *mut f32,
+        out_fy: *mut f32,
+        out_cx: *mut f32,
+        out_cy: *mut f32,
+        out_cam_pos: *mut f32,
+        out_cam_rot: *mut f32,
+    ) -> i32;
 }
 
 pub const HOME_Q: [f64; 7] = [0.0, -0.35, 0.0, -2.15, 0.0, 1.80, 0.7854];
+
+/// Perception source feeding System 2 `WorldMemory`:
+/// - `DepthRaycast`: 100% real calibrated pinhole depth cameras (`mj_multiRay`) + C11/NEON
+///   robot-capsule subtraction + table estimation + PCA 3D clustering (ZERO body-pose peeking!).
+/// - `SimOracle`: fast direct body surface sampling (for rapid CI unit tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PerceptionMode {
+    SimOracle,
+    DepthRaycast,
+}
 
 pub struct MujocoBackend {
     ptr: *mut FulcrumMj,
@@ -262,6 +288,7 @@ pub struct MujocoBackend {
     xml: String,
     realtime_scale: f64,
     pace_steps: u64,
+    perception_mode: PerceptionMode,
 }
 
 unsafe impl Send for MujocoBackend {}
@@ -452,6 +479,7 @@ impl MujocoBackend {
             xml,
             realtime_scale: 0.0,
             pace_steps: 0,
+            perception_mode: PerceptionMode::SimOracle,
         })
     }
 
@@ -462,6 +490,62 @@ impl MujocoBackend {
     pub fn set_realtime_scale(&mut self, scale: f64) {
         self.realtime_scale = scale.max(0.0);
         self.pace_steps = 0;
+    }
+
+    pub fn set_perception_mode(&mut self, mode: PerceptionMode) {
+        self.perception_mode = mode;
+    }
+
+    pub fn perception_mode(&self) -> PerceptionMode {
+        self.perception_mode
+    }
+
+    /// Render a real calibrated metric depth frame from any MuJoCo camera via native `mj_multiRay`
+    /// (zero OpenGL context, zero ground-truth `obj_*` body pose peeking).
+    pub fn render_depth_raycast(
+        &self,
+        cam_name: &str,
+        width: i32,
+        height: i32,
+    ) -> Option<(Vec<f32>, DepthCameraSpec)> {
+        let cname = CString::new(cam_name).ok()?;
+        let mut depth = vec![0.0f32; (width.max(1) * height.max(1)) as usize];
+        let (mut fx, mut fy, mut cx, mut cy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut cam_pos = [0.0f32; 3];
+        let mut cam_rot = [0.0f32; 9];
+        let rc = unsafe {
+            fulcrum_mj_render_depth_raycast(
+                self.ptr,
+                cname.as_ptr(),
+                width,
+                height,
+                depth.as_mut_ptr(),
+                &mut fx,
+                &mut fy,
+                &mut cx,
+                &mut cy,
+                cam_pos.as_mut_ptr(),
+                cam_rot.as_mut_ptr(),
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        Some((
+            depth,
+            DepthCameraSpec {
+                width,
+                height,
+                stride_px: 1,
+                fx,
+                fy,
+                cx,
+                cy,
+                z_sign: -1.0,
+                cam_rot,
+                cam_pos,
+            },
+        ))
     }
 
     pub fn inspect_scene_bodies(&self) -> Vec<SceneBodyPose> {
@@ -661,6 +745,46 @@ impl RobotBackend for MujocoBackend {
     }
 
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
+        if self.perception_mode == PerceptionMode::DepthRaycast {
+            let st = self.state();
+            let mut robot_caps = CapsuleSetSoA::default();
+            self.forward_kinematics_capsules(&st.q, &mut robot_caps);
+
+            let mut owned_frames: Vec<(Vec<f32>, DepthCameraSpec)> = Vec::with_capacity(2);
+            for cam in ["overhead_cam", "front_cam"] {
+                if let Some(frame) = self.render_depth_raycast(cam, 96, 72) {
+                    owned_frames.push(frame);
+                }
+            }
+            if !owned_frames.is_empty() {
+                let refs: Vec<(&[f32], Option<&[u8]>, DepthCameraSpec)> = owned_frames
+                    .iter()
+                    .map(|(d, c)| (d.as_slice(), None, *c))
+                    .collect();
+                let cfg = DepthPerceptionConfig {
+                    ws_min: [
+                        self.spec.workspace_min_m[0] as f32 - 0.06,
+                        self.spec.workspace_min_m[1] as f32 - 0.08,
+                        self.spec.workspace_min_m[2] as f32 - 0.04,
+                    ],
+                    ws_max: [
+                        self.spec.workspace_max_m[0] as f32 + 0.14,
+                        self.spec.workspace_max_m[1] as f32 + 0.08,
+                        self.spec.workspace_max_m[2] as f32,
+                    ],
+                    robot_pad_m: (mem.cfg.safety_clearance_m * 2.2).max(0.018),
+                    voxel_size_m: mem.cfg.voxel_size_m.max(0.010),
+                    table_margin_m: 0.008,
+                    min_cluster_pts: 8,
+                };
+                let (table_z, clusters) =
+                    perceive_from_depth_frames(&refs, &robot_caps, &cfg, cloud_scratch);
+                mem.esdf.set_table_z(table_z);
+                mem.tick(cloud_scratch, &clusters, st.timestamp_ns, None);
+                return;
+            }
+        }
+
         let bodies = self.inspect_scene_bodies();
         cloud_scratch.clear();
         let mut clusters = Vec::with_capacity(bodies.len());

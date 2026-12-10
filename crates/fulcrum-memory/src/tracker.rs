@@ -82,31 +82,51 @@ impl LiveDisturbanceTracker {
             if cnt >= self.min_obb_points {
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-4);
                 let prev = slot.pos_world;
-                for axis in 0..3 {
-                    slot.vel_world[axis] = (centroid[axis] - prev[axis]) / dt_s;
-                    slot.pos_world[axis] = 0.7 * centroid[axis] + 0.3 * prev[axis];
-                }
-                if let Some(tz) = table_z {
-                    slot.pos_world[2] = slot.pos_world[2].max(tz + slot.half_extents[2] * 0.5);
-                }
-                slot.last_seen_ns = now_ns;
-                slot.confidence = (slot.confidence + 0.1).min(1.0);
-                slot.visibility = VisibilityState::Visible as u8;
-                // Mark the cluster corresponding to this stationary slot as claimed.
-                if let Some((ci, _)) = find_best_cluster(
-                    slot.pos_world,
+                // Prefer the full matched 3D foreground cluster centroid (avoids partial-corner OBB
+                // clipping bias and top-surface Z bias under real single/dual-view RGB-D depth!).
+                if let Some((ci, dist)) = find_best_cluster(
+                    prev,
                     slot.half_extents,
                     clusters,
                     &used_cluster,
-                    cfg.tracker_assoc_radius_m,
+                    cfg.disturbance_reacquire_radius_m.min(0.14).max(cfg.tracker_assoc_radius_m),
                 ) {
                     used_cluster[ci] = true;
-                    if let Some(q) = clusters[ci].quat {
+                    let c = clusters[ci];
+                    for axis in 0..3 {
+                        slot.vel_world[axis] = (c.centroid[axis] - prev[axis]) / dt_s;
+                    }
+                    slot.pos_world = c.centroid;
+                    if let Some(q) = c.quat {
                         slot.quat_world = crate::registry::normalize_quat(q);
                         slot.top_normal_world =
                             crate::registry::rotate_vec_by_quat(slot.quat_world, [0.0, 0.0, 1.0]);
                     }
+                    if dist > cfg.voxel_size_m * 2.0 {
+                        deltas.push(
+                            now_ns,
+                            DeltaEventKind::MovedByDisturbance,
+                            slot.key,
+                            ObjectKey::EMPTY,
+                            c.centroid,
+                            dist,
+                            FaultKind::None,
+                        );
+                        relocated.push((slot.key, c.centroid));
+                    }
+                } else {
+                    for axis in 0..3 {
+                        slot.vel_world[axis] = (centroid[axis] - prev[axis]) / dt_s;
+                        slot.pos_world[axis] = 0.7 * centroid[axis] + 0.3 * prev[axis];
+                    }
+                    if let Some(tz) = table_z {
+                        slot.pos_world[2] =
+                            slot.pos_world[2].max(tz + slot.half_extents[2] * 0.5);
+                    }
                 }
+                slot.last_seen_ns = now_ns;
+                slot.confidence = (slot.confidence + 0.1).min(1.0);
+                slot.visibility = VisibilityState::Visible as u8;
             } else {
                 slot.visibility = VisibilityState::MovedUnconfirmed as u8;
                 missing_indices.push(i);
@@ -180,9 +200,20 @@ fn find_best_cluster(
         if dist > max_radius_m {
             continue;
         }
-        // Check size compatibility so we don't accidentally swap a tall bottle onto a tiny cube.
-        let size_err = (c.half_extents[0] - ref_extents[0]).abs()
-            + (c.half_extents[1] - ref_extents[1]).abs()
+        // Check rotation-invariant size compatibility (compare sorted XY extents + Z)
+        // so rotating an object 90 deg never breaks association.
+        let (c_big, c_small) = if c.half_extents[0] >= c.half_extents[1] {
+            (c.half_extents[0], c.half_extents[1])
+        } else {
+            (c.half_extents[1], c.half_extents[0])
+        };
+        let (r_big, r_small) = if ref_extents[0] >= ref_extents[1] {
+            (ref_extents[0], ref_extents[1])
+        } else {
+            (ref_extents[1], ref_extents[0])
+        };
+        let size_err = (c_big - r_big).abs()
+            + (c_small - r_small).abs()
             + (c.half_extents[2] - ref_extents[2]).abs();
         let ref_scale = (ref_extents[0] + ref_extents[1] + ref_extents[2]).max(1e-3);
         if size_err > 1.2 * ref_scale {

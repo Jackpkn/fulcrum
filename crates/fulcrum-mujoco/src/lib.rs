@@ -2,7 +2,7 @@ pub mod backend;
 pub mod scene;
 pub mod scene_extras;
 
-pub use backend::{HOME_Q, MujocoBackend, SceneBodyPose};
+pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
 pub use scene::{
     RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
     build_workcell_xml_full, default_home_q,
@@ -699,5 +699,185 @@ mod tests {
             0.18,
         );
         assert!(((left_p - right_p).norm() - 0.36).abs() < 1e-6);
+    }
+
+    #[test]
+    fn real_rgbd_depth_only_perception_zero_gt_peeking_discovers_tracks_and_picks() {
+        // 100% real calibrated pinhole depth (`mj_multiRay` overhead_cam + front_cam)
+        // -> C11/NEON robot-capsule masking -> table plane estimation -> 26-neighbor 3D clustering
+        // -> 2D PCA yaw recovery -> open-world tag_cluster -> human slide + rotation -> 1 kHz pick!
+        let objs = vec![
+            SceneObjectSpec {
+                name: "unknown_rotated_bar".into(),
+                pos: [0.46, -0.04, 0.024],
+                half_extents: [0.052, 0.018, 0.024],
+                mass_kg: 0.14,
+                rgba: [0.90, 0.28, 0.22, 1.0],
+            },
+            SceneObjectSpec {
+                name: "unknown_cube".into(),
+                pos: [0.46, 0.16, 0.024],
+                half_extents: [0.026, 0.026, 0.024],
+                mass_kg: 0.12,
+                rgba: [0.20, 0.68, 0.42, 1.0],
+            },
+        ];
+        let yaws = vec![34.0_f64.to_radians(), 0.0];
+        let mut backend = MujocoBackend::new_benchmark(
+            RobotPreset::FrankaPanda,
+            &objs,
+            &yaws,
+            &SceneExtras::default(),
+            0.001,
+        )
+        .unwrap();
+        backend.set_perception_mode(PerceptionMode::DepthRaycast);
+
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 105).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(8192);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        assert!(kernel.mem.objects.active_slots().is_empty());
+        assert!(
+            kernel.mem.clusters.len() >= 2,
+            "expected >=2 clusters from pure depth raycast, got {:?}",
+            kernel.mem.clusters
+        );
+
+        // Locate the rotated bar purely by depth-recovered cluster geometry (centroid near y=-0.04).
+        let bar_cl = kernel
+            .mem
+            .clusters
+            .iter()
+            .copied()
+            .find(|c| c.centroid[1] < 0.05)
+            .expect("depth pipeline must discover rotated bar cluster");
+        assert!(
+            (bar_cl.centroid[0] - 0.46).abs() < 0.025 && (bar_cl.centroid[1] + 0.04).abs() < 0.025,
+            "depth centroid inaccurate: {:?}",
+            bar_cl.centroid
+        );
+
+        let tag_rec = kernel.execute_command(&mut backend, tag_cmd(bar_cl.cluster_id, "mystery_bar", false), None);
+        assert_eq!(tag_rec.ok, 1, "tag_cluster failed: {}", tag_rec.fault);
+
+        // Human slides AND rotates the bar from +34 deg to -25 deg; pure depth re-locks it!
+        backend
+            .simulate_human_nudge_pose("unknown_rotated_bar", [0.49, -0.09, 0.024], -25.0_f64.to_radians())
+            .unwrap();
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        let bar_key = ObjectKey::from_label("mystery_bar", 1);
+        let tracked = kernel.mem.objects.get(bar_key).unwrap();
+        assert!(
+            (tracked.pos_world[0] - 0.49).abs() < 0.03 && (tracked.pos_world[1] + 0.09).abs() < 0.03,
+            "depth tracker failed to re-lock moved bar: {:?}",
+            tracked.pos_world
+        );
+
+        // Execute orientation-aware 1 kHz pick using ONLY depth-recovered pose & PCA yaw!
+        let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, bar_key), None);
+        assert_eq!(pick_rec.ok, 1, "depth-only rotated pick failed: {}", pick_rec.fault);
+        let actual = backend
+            .inspect_scene_bodies()
+            .into_iter()
+            .find(|b| b.name_str() == "obj_unknown_rotated_bar")
+            .unwrap();
+        assert!(
+            actual.center[2] > 0.055,
+            "bar was not physically lifted by depth-only pick: z={:.4}",
+            actual.center[2]
+        );
+    }
+
+    #[test]
+    fn consolidated_carry_dry_run_refusal_and_press_insert_in_mujoco() {
+        let objs = vec![
+            SceneObjectSpec {
+                name: "red_peg".into(),
+                pos: [0.46, -0.14, 0.024],
+                half_extents: [0.020, 0.020, 0.024],
+                mass_kg: 0.10,
+                rgba: [0.90, 0.24, 0.22, 1.0],
+            },
+            SceneObjectSpec {
+                name: "button_pad".into(),
+                pos: [0.44, 0.02, 0.018],
+                half_extents: [0.030, 0.030, 0.018],
+                mass_kg: 0.80,
+                rgba: [0.22, 0.72, 0.32, 1.0],
+            },
+        ];
+        let extras = SceneExtras {
+            drawer: None,
+            pour: Some(PourSpec {
+                pitcher_pos: [0.62, -0.22],
+                bowl_pos: [0.48, 0.16],
+                n_beads: 0,
+            }),
+        };
+        let mut backend = MujocoBackend::new_benchmark(
+            RobotPreset::FrankaPanda,
+            &objs,
+            &[0.0, 0.0],
+            &extras,
+            0.001,
+        )
+        .unwrap();
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 106).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(4096);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        // Tag peg, button, and catching bowl from live unlabeled clusters.
+        let peg_cl = kernel.mem.clusters.iter().find(|c| (c.centroid[1] + 0.14).abs() < 0.04).unwrap().cluster_id;
+        let btn_cl = kernel.mem.clusters.iter().find(|c| (c.centroid[1] - 0.02).abs() < 0.04).unwrap().cluster_id;
+        let bowl_cl = kernel.mem.clusters.iter().find(|c| (c.centroid[1] - 0.16).abs() < 0.04).unwrap().cluster_id;
+        kernel.execute_command(&mut backend, tag_cmd(peg_cl, "red_peg", false), None);
+        kernel.execute_command(&mut backend, tag_cmd(btn_cl, "button_pad", false), None);
+        kernel.execute_command(&mut backend, tag_cmd(bowl_cl, "yellow_bowl", true), None);
+
+        let peg_key = ObjectKey::from_label("red_peg", 1);
+        let btn_key = ObjectKey::from_label("button_pad", 1);
+        let bowl_key = ObjectKey::from_label("yellow_bowl", 1);
+
+        // 1. Dry-run feasibility guard: unreachable carry destination MUST refuse with ZERO arm motion!
+        let mut bad_carry = make_cmd(CommandOp::Carry, peg_key);
+        bad_carry.target_pos = [1.80, 0.0, 0.05];
+        let bad_rec = kernel.execute_command(&mut backend, bad_carry, None);
+        assert_eq!(bad_rec.ok, 0, "unreachable carry must refuse before motion");
+        assert_eq!(bad_rec.fault.kind, FaultKind::UnreachablePose);
+        assert_eq!(kernel.last_trace.tick_count, 0, "dry-run refusal must send ZERO 1 kHz torques!");
+
+        // 2. Torque-sensed compliant `press` on button_pad.
+        let mut press_cmd = make_cmd(CommandOp::Press, btn_key);
+        press_cmd.target_axis = [0.0, 0.0, -1.0];
+        press_cmd.angle_rad = 4.5;
+        let press_rec = kernel.execute_command(&mut backend, press_cmd, None);
+        assert_eq!(press_rec.ok, 1, "press failed: {}", press_rec.fault);
+
+        // 3. Consolidated `carry` moves red_peg cleanly to a new verified tabletop pose.
+        let mut carry_cmd = make_cmd(CommandOp::Carry, peg_key);
+        carry_cmd.target_pos = [0.46, -0.08, 0.024];
+        let carry_rec = kernel.execute_command(&mut backend, carry_cmd, None);
+        assert_eq!(carry_rec.ok, 1, "carry failed: {}", carry_rec.fault);
+
+        // 4. Coaxial compliant `insert` places red_peg inside hollow yellow_bowl.
+        let mut ins_cmd = make_cmd(CommandOp::Insert, peg_key);
+        ins_cmd.secondary = bowl_key;
+        let ins_rec = kernel.execute_command(&mut backend, ins_cmd, None);
+        assert_eq!(ins_rec.ok, 1, "insert failed: {}", ins_rec.fault);
+        let peg_after = backend
+            .inspect_scene_bodies()
+            .into_iter()
+            .find(|b| b.name_str() == "obj_red_peg")
+            .unwrap();
+        let dist_to_bowl = (peg_after.center[0] - 0.48).hypot(peg_after.center[1] - 0.16);
+        assert!(
+            dist_to_bowl < 0.055,
+            "red_peg did not seat inside yellow_bowl: dist={dist_to_bowl:.3}m pos={:?}",
+            peg_after.center
+        );
     }
 }

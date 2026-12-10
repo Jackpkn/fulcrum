@@ -235,3 +235,111 @@ float fulcrum_point_capsule_dist_f32(
 ) {
     return scalar_point_capsule_dist(px, py, pz, ax, ay, az, bx, by, bz, r);
 }
+
+/*
+ * Real RGB-D Perception kernel (Robota-RSI Eq. 7-8 at native C11/NEON speed):
+ * Unprojects a calibrated metric depth image `depth_m[height * width]` into world 3D points
+ * X_c(u) = R_c * p_cam(u) + t_c, applies optional 2D mask `mask_u8`, crops to workspace bounds,
+ * and subtracts all live robot arm/wrist/palm/finger capsules (geometric M_robot masking).
+ *
+ * `z_sign`: -1.0f for MuJoCo/OpenGL cameras (looking along -Z, +Y up),
+ *           +1.0f for OpenCV/RealSense/LIBERO cameras (looking along +Z, +Y down).
+ */
+size_t fulcrum_unproject_depth_mask_robot_f32(
+    const float* depth_m,
+    const uint8_t* mask_u8,
+    int width,
+    int height,
+    int stride_px,
+    float fx,
+    float fy,
+    float cx,
+    float cy,
+    float z_sign,
+    const float cam_rot[9],
+    const float cam_pos[3],
+    const float ws_min[3],
+    const float ws_max[3],
+    const float* cap_ax,
+    const float* cap_ay,
+    const float* cap_az,
+    const float* cap_bx,
+    const float* cap_by,
+    const float* cap_bz,
+    const float* cap_rad,
+    size_t n_caps,
+    float robot_pad_m,
+    float* out_x,
+    float* out_y,
+    float* out_z,
+    size_t max_out
+) {
+    if (!depth_m || width <= 0 || height <= 0 || fx <= 1e-6f || fy <= 1e-6f || max_out == 0) {
+        return 0;
+    }
+    const int step = (stride_px > 0) ? stride_px : 1;
+    const float inv_fx = 1.0f / fx;
+    const float inv_fy = 1.0f / fy;
+    const float y_sign = (z_sign < 0.0f) ? -1.0f : 1.0f;
+
+    const float r00 = cam_rot[0], r01 = cam_rot[1], r02 = cam_rot[2];
+    const float r10 = cam_rot[3], r11 = cam_rot[4], r12 = cam_rot[5];
+    const float r20 = cam_rot[6], r21 = cam_rot[7], r22 = cam_rot[8];
+    const float tx = cam_pos[0], ty = cam_pos[1], tz = cam_pos[2];
+
+    size_t written = 0;
+    for (int v = 0; v < height; v += step) {
+        const float yc_unit = y_sign * ((float)v - cy) * inv_fy;
+        const size_t row_off = (size_t)v * (size_t)width;
+        for (int u = 0; u < width; u += step) {
+            const size_t idx = row_off + (size_t)u;
+            if (mask_u8 != NULL && mask_u8[idx] == 0) {
+                continue;
+            }
+            const float d = depth_m[idx];
+            if (!(d > 0.04f && d < 3.5f)) {
+                continue;
+            }
+            const float xc = ((float)u - cx) * inv_fx * d;
+            const float yc = yc_unit * d;
+            const float zc = z_sign * d;
+
+            const float wx = r00 * xc + r01 * yc + r02 * zc + tx;
+            const float wy = r10 * xc + r11 * yc + r12 * zc + ty;
+            const float wz = r20 * xc + r21 * yc + r22 * zc + tz;
+
+            if (wx < ws_min[0] || wx > ws_max[0] ||
+                wy < ws_min[1] || wy > ws_max[1] ||
+                wz < ws_min[2] || wz > ws_max[2]) {
+                continue;
+            }
+
+            // Geometric robot-body mask subtraction (M_robot): skip points inside any live arm capsule.
+            int on_robot = 0;
+            for (size_t c = 0; c < n_caps; ++c) {
+                const float sd = scalar_point_capsule_dist(
+                    wx, wy, wz,
+                    cap_ax[c], cap_ay[c], cap_az[c],
+                    cap_bx[c], cap_by[c], cap_bz[c],
+                    cap_rad[c] + robot_pad_m
+                );
+                if (sd <= 0.0f) {
+                    on_robot = 1;
+                    break;
+                }
+            }
+            if (on_robot) {
+                continue;
+            }
+
+            out_x[written] = wx;
+            out_y[written] = wy;
+            out_z[written] = wz;
+            written++;
+            if (written >= max_out) {
+                return written;
+            }
+        }
+    }
+    return written;
+}
