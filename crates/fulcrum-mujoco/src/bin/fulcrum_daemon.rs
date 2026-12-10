@@ -36,14 +36,14 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
         "arena" => vec![
             SceneObjectSpec {
                 name: "tall_blocker".into(),
-                pos: [0.46, -0.176, 0.085],
+                pos: [0.46, -0.236, 0.085],
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
                 rgba: [0.18, 0.48, 0.88, 1.0],
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
-                pos: [0.46, -0.105, 0.024],
+                pos: [0.46, -0.165, 0.024],
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.95, 0.78, 0.15, 1.0],
