@@ -24,8 +24,12 @@ def _major_yaw_deg(quat_wxyz: list[float], half_extents: list[float]) -> float:
 
 def enrich_object_readout(obj: dict[str, Any], table_z: float) -> dict[str, Any]:
     """Compute crisp volumetric dimensions (`top_z`, `bottom_z`, major/minor mm, yaw deg)."""
-    pos = [float(v) for v in obj.get("pos_world", obj.get("centroid", [0.0, 0.0, 0.0]))]
-    he = [float(v) for v in obj.get("half_extents", [0.02, 0.02, 0.02])]
+    raw_pos = obj.get("pos_world") if obj.get("pos_world") is not None else obj.get("centroid")
+    raw_he = obj.get("half_extents")
+    if raw_pos is None or raw_he is None or len(raw_pos) < 3 or len(raw_he) < 3:
+        raise ValueError(f"Object missing measured 3D geometry (pos/half_extents): {obj!r}")
+    pos = [float(v) for v in raw_pos[:3]]
+    he = [float(v) for v in raw_he[:3]]
     quat = [float(v) for v in obj.get("quat_world", [1.0, 0.0, 0.0, 0.0])]
     major_m = max(he[0], he[1])
     minor_m = min(he[0], he[1])
@@ -60,17 +64,25 @@ def compute_containment_relations(
             relations.append({"subject": lbl, "relation": "HELD", "target": "gripper", "text": f"{lbl} is HELD by gripper"})
             continue
 
-        p = [float(v) for v in obj.get("pos_world", [0.0, 0.0, 0.0])]
-        he = [float(v) for v in obj.get("half_extents", [0.02, 0.02, 0.02])]
+        raw_p = obj.get("pos_world")
+        raw_he = obj.get("half_extents")
+        if raw_p is None or raw_he is None or len(raw_p) < 3 or len(raw_he) < 3:
+            continue
+        p = [float(v) for v in raw_p[:3]]
+        he = [float(v) for v in raw_he[:3]]
         obj_bot = p[2] - he[2]
         placed_rel: dict[str, Any] | None = None
 
         for j, other in enumerate(objects):
             if i == j:
                 continue
+            raw_op = other.get("pos_world")
+            raw_ohe = other.get("half_extents")
+            if raw_op is None or raw_ohe is None or len(raw_op) < 3 or len(raw_ohe) < 3:
+                continue
             olbl = str(other.get("label", f"obj_{j}"))
-            op = [float(v) for v in other.get("pos_world", [0.0, 0.0, 0.0])]
-            ohe = [float(v) for v in other.get("half_extents", [0.02, 0.02, 0.02])]
+            op = [float(v) for v in raw_op[:3]]
+            ohe = [float(v) for v in raw_ohe[:3]]
             dx = abs(p[0] - op[0])
             dy = abs(p[1] - op[1])
             other_rad_x = ohe[0] + 0.015
@@ -104,9 +116,9 @@ def compute_containment_relations(
         nearest_desc = ""
         best_d = 0.22
         for j, other in enumerate(objects):
-            if i == j:
+            if i == j or other.get("pos_world") is None:
                 continue
-            op = [float(v) for v in other.get("pos_world", [0.0, 0.0, 0.0])]
+            op = [float(v) for v in other["pos_world"][:3]]
             dx = p[0] - op[0]
             dy = p[1] - op[1]
             d = math.hypot(dx, dy)
@@ -143,7 +155,12 @@ def compute_gripper_summary(world: dict[str, Any]) -> dict[str, Any]:
         jaw_txt = f", jaw={float(jaw_m)*1000:.1f}mm" if jaw_m is not None else ""
         return {"holding": True, "held_label": held_labels[0], "text": f"HOLDING {held_labels[0]}{jaw_txt}"}
     if closed:
-        return {"holding": True, "held_label": None, "text": "CLOSED (holding or pinched)"}
+        if jaw_m is not None:
+            jaw_f = float(jaw_m)
+            if jaw_f > 0.0025:
+                return {"holding": True, "held_label": None, "text": f"HOLDING (jaw={jaw_f*1000:.1f}mm)"}
+            return {"holding": False, "held_label": None, "text": f"EMPTY / CLOSED ({jaw_f*1000:.1f}mm)"}
+        return {"holding": False, "held_label": None, "text": "CLOSED (unverified jaw width)"}
     jaw_txt = f" ({float(jaw_m)*1000:.1f}mm)" if jaw_m is not None else ""
     return {"holding": False, "held_label": None, "text": f"EMPTY / OPEN{jaw_txt}"}
 

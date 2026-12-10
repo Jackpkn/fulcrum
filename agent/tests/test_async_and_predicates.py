@@ -82,6 +82,17 @@ def test_3d_containment_predicates_and_stateless_snapshot() -> None:
     assert "mug" in snap and "ON plate" in snap
     assert "GRIPPER: EMPTY / OPEN (80.0mm)" in snap
 
+    # Closed gripper with empty jaws (<= 2mm, e.g. after push) must report EMPTY / CLOSED, NOT holding!
+    closed_empty = enrich_world_state(
+        {"telemetry": {"gripper_closed": True, "jaw_width_m": 0.0005}, "objects": []}
+    )
+    assert closed_empty["gripper_state"]["holding"] is False
+    assert "EMPTY / CLOSED" in closed_empty["gripper_state"]["text"]
+    closed_holding = enrich_world_state(
+        {"telemetry": {"gripper_closed": True, "jaw_width_m": 0.032}, "objects": []}
+    )
+    assert closed_holding["gripper_state"]["holding"] is True
+
 
 def test_so3_wrist_tilt_geometry_0_to_90_degrees() -> None:
     # At tilt=0, tool Z axis (3rd column) points straight down [0, 0, -1] for any yaw.

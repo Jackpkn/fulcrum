@@ -34,15 +34,65 @@ class FulcrumShmAdapter(PlatformAdapter):
         self._xml_path = Path(xml_path)
         self._client = FulcrumShmClient(self._shm_path)
         self._rgbd = NativeRgbdPerception()
-        self._profile = RobotProfile(
-            name="fulcrum_franka_panda",
-            dof=7,
-            table_z_m=0.0,
-            arm_base_xyz=(0.0, 0.0, 0.0),
-            gripper_max_width_m=0.08,
-            workspace_min_m=(0.18, -0.42, -0.04),
-            workspace_max_m=(0.78, 0.42, 0.56),
-            cameras=("overhead_cam", "front_cam", "wrist_cam"),
+        self._profile = self._discover_profile()
+
+    def _discover_profile(self) -> RobotProfile:
+        """Derive robot DOF, cameras, gripper opening, and reach directly from live SHM + MJCF."""
+        world = self._client.observe_world()
+        dof = int(world["telemetry"]["dof"])
+        if dof <= 0:
+            raise RuntimeError("SHM telemetry reported invalid robot DOF <= 0")
+        if not self._xml_path.is_file():
+            raise FileNotFoundError(f"Exported MuJoCo XML not found at {self._xml_path}")
+
+        model = mujoco.MjModel.from_xml_path(str(self._xml_path))
+        data = mujoco.MjData(model)
+        SceneSyncHandles.from_model(model).apply(model, data, world)
+
+        cams = tuple(
+            name
+            for cid in range(model.ncam)
+            if (name := mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_CAMERA, cid))
+        )
+        jaw_max = 0.0
+        for jid in range(model.njnt):
+            if int(model.jnt_type[jid]) == int(mujoco.mjtJoint.mjJNT_SLIDE):
+                jname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, jid) or ""
+                if "finger" in jname.lower():
+                    jaw_max += max(0.0, float(model.jnt_range[jid, 1] - model.jnt_range[jid, 0]))
+        if jaw_max <= 1e-4:
+            raise RuntimeError(f"No sliding finger joints discovered in {self._xml_path}")
+
+        site_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "ee_tip")
+        if site_id < 0:
+            raise RuntimeError(f"Missing 'ee_tip' site in {self._xml_path}")
+        ee_body = int(model.site_bodyid[site_id])
+        chain: list[int] = []
+        cur = ee_body
+        while cur > 0:
+            chain.append(cur)
+            cur = int(model.body_parentid[cur])
+        chain.reverse()
+        if not chain:
+            raise RuntimeError(f"Could not trace kinematic chain from 'ee_tip' in {self._xml_path}")
+        base_pos = tuple(float(v) for v in data.xpos[chain[0]])
+        start_i = 1 if len(chain) >= 3 else 0
+        reach = sum(
+            float(np.linalg.norm(data.xpos[chain[i + 1]] - data.xpos[chain[i]]))
+            for i in range(start_i, len(chain) - 1)
+        ) + float(np.linalg.norm(data.site_xpos[site_id] - data.xpos[chain[-1]]))
+        if reach <= 0.05:
+            raise RuntimeError(f"Invalid robot kinematic reach {reach:.4f}m in {self._xml_path}")
+
+        return RobotProfile(
+            name=f"fulcrum_{dof}dof",
+            dof=dof,
+            table_z_m=base_pos[2],
+            arm_base_xyz=base_pos,
+            gripper_max_width_m=jaw_max,
+            workspace_min_m=(base_pos[0] + 0.20 * reach, base_pos[1] - 0.48 * reach, base_pos[2] - 0.04),
+            workspace_max_m=(base_pos[0] + 0.88 * reach, base_pos[1] + 0.48 * reach, base_pos[2] + 0.66 * reach),
+            cameras=cams,
             depth_source="mujoco_metric_depth",
         )
 
@@ -62,9 +112,7 @@ class FulcrumShmAdapter(PlatformAdapter):
 
         cam_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, camera)
         if cam_id < 0:
-            cam_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, "overhead_cam")
-        if cam_id < 0:
-            raise RuntimeError(f"Camera {camera!r} not found in {self._xml_path}")
+            raise ValueError(f"Camera {camera!r} not found in {self._xml_path} (available: {self._profile.cameras})")
 
         renderer = mujoco.Renderer(model, height=height, width=width)
         try:
