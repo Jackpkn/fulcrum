@@ -66,10 +66,30 @@ pub fn execute_pick_with_rot(
     let pre_pos = Vector3::new(grasp_pos.x, grasp_pos.y, top_z + approach_clear);
     let excluded = [target_key];
 
-    // 1. Verified pre-grasp approach (returns BlockedBy(blocker) if clutter blocks corridor!).
+    // If default grasp yaw clips a neighbor with open fingers, try a 90° wrist-yaw grasp
+    // (still strictly swept-CCD verified — zero unsafe fallback!).
+    let yaw90_rot = crate::skills::rotate_around_axis(rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
+    let alt_width = (2.0 * slot.half_extents[0].max(slot.half_extents[1])) as f64;
+    let can_try_yaw90 = alt_width <= ctx.cfg.robot.gripper_max_width_m;
+
+    let mut chosen_rot = rot;
+    let (pre_path, _) = match ctx.plan_verified_to_pose(backend, pre_pos, rot, target_key, &excluded) {
+        Ok(p) => p,
+        Err(first_err) if can_try_yaw90 => {
+            match ctx.plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &excluded) {
+                Ok(p90) => {
+                    chosen_rot = yaw90_rot;
+                    p90
+                }
+                Err(_) => return Err(first_err),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+
+    // 1. Verified pre-grasp approach (returns BlockedBy(blocker) if clutter blocks all yaws!).
     let t_pre = std::time::Instant::now();
     let sim_pre = backend.state().timestamp_ns;
-    let (pre_path, _) = ctx.plan_verified_to_pose(backend, pre_pos, rot, target_key, &excluded)?;
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     ctx.execute_verified_path(
         backend,
@@ -108,8 +128,35 @@ pub fn execute_pick_with_rot(
         live_grasp_z,
     );
     let grasp_z_above_center = (live_grasp_z - live_slot.pos_world[2] as f64).max(0.0);
-    let (desc_path, _) =
-        ctx.plan_verified_to_pose(backend, live_grasp, rot, target_key, &excluded)?;
+    let (desc_path, _) = match ctx.plan_verified_to_pose(
+        backend,
+        live_grasp,
+        chosen_rot,
+        target_key,
+        &excluded,
+    ) {
+        Ok(p) => p,
+        Err(first_err) if can_try_yaw90 && chosen_rot == rot => {
+            // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
+            let (rot_path, _) = ctx
+                .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &excluded)
+                .map_err(|_| first_err)?;
+            ctx.execute_verified_path(
+                backend,
+                &rot_path,
+                open_w,
+                &excluded,
+                None,
+                false,
+                ctx.cfg.safety.default_force_limit_n,
+                500,
+            )?;
+            chosen_rot = yaw90_rot;
+            ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded)
+                .map_err(|_| first_err)?
+        }
+        Err(e) => return Err(e),
+    };
     ctx.execute_verified_path(
         backend,
         &desc_path,
@@ -167,7 +214,7 @@ pub fn execute_pick_with_rot(
     let t_lift = std::time::Instant::now();
     let sim_lift = backend.state().timestamp_ns;
     let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, live_top_z + approach_clear);
-    let (lift_path, _) = match ctx.plan_verified_to_pose(backend, lift_pos, rot, target_key, &excluded) {
+    let (lift_path, _) = match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
         Ok(p) => p,
         Err(fault) => {
             ctx.settle_gripper(backend, open_w, 35, 100, false);

@@ -324,8 +324,6 @@ impl<'a> SkillContext<'a> {
             let step_budget = max_steps_per_wp.max(dyn_steps);
 
             for step in 0..step_budget {
-                let tick_t0 = Instant::now();
-
                 // Live System 2 perception tick every 16 ms (~60 Hz) during transit:
                 // if a human moved the target object, smoothly bend the 1 kHz attractor with ZERO VLM call!
                 if step % 16 == 0 {
@@ -366,7 +364,8 @@ impl<'a> SkillContext<'a> {
                     }
                 }
 
-                // Zero-reset live state + kinematics + inertia/bias read!
+                // Measure pure 1 kHz control tick (zero-reset live state + FK + dynamics + G3F torque).
+                let tick_t0 = Instant::now();
                 let (st, fk, m_mat, h_bias) = backend.live_kin_and_dyn();
                 let tau = GeometricFabricController::compute_torque(
                     &self.cfg.robot,
