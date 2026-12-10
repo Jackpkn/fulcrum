@@ -27,9 +27,8 @@ DAEMON_BIN = REPO_ROOT / "target" / "release" / "fulcrum_daemon"
 
 def _spawn_daemon(scene: str, shm_path: Path, export_xml: Path | None = None) -> subprocess.Popen[str]:
     assert DAEMON_BIN.is_file(), f"Missing {DAEMON_BIN}; run `cargo build --release` first."
-    cmd = [str(DAEMON_BIN), "--scene", scene, "--shm-path", str(shm_path)]
-    if export_xml is not None:
-        cmd.extend(["--export-xml", str(export_xml)])
+    xml_out = export_xml if export_xml is not None else shm_path.with_suffix(".xml")
+    cmd = [str(DAEMON_BIN), "--scene", scene, "--shm-path", str(shm_path), "--export-xml", str(xml_out)]
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,

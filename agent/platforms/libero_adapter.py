@@ -441,7 +441,14 @@ class LiberoAdapter(PlatformAdapter):
             r_pick = self.execute_skill("pick", {"label": src_label})
             if not r_pick.get("ok"):
                 return r_pick
-            return self.execute_skill("place", {"xyz": dst_xyz})
+            res = self.execute_skill("place", {"xyz": dst_xyz})
+            if res.get("ok"):
+                self._tags[src_label]["pos_world"] = [
+                    float(dst_xyz[0]),
+                    float(dst_xyz[1]),
+                    float(self._tags[src_label]["pos_world"][2]),
+                ]
+            return res
 
         if name == "push":
             obj = self._tags.get(str(args["label"]))
@@ -461,6 +468,7 @@ class LiberoAdapter(PlatformAdapter):
             self._move_cartesian(behind)
             self._move_cartesian(end, stop_on_stall=True)
             self._move_cartesian(np.array([end[0], end[1], self._table_z + 0.22]))
+            obj["pos_world"] = [float(t[0]), float(t[1]), float(obj["pos_world"][2])]
             return {"ok": True, "success": self.check_success(), "steps": self._total_steps}
 
         if name == "press":
