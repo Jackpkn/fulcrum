@@ -85,6 +85,7 @@ class SceneSyncHandles:
     finger_qpos: list[int] = field(default_factory=list)
     free_objs: list[_FreeObjHandle] = field(default_factory=list)
     slide_objs: list[_SlideObjHandle] = field(default_factory=list)
+    static_obj_centroids: list[np.ndarray] = field(default_factory=list)
 
     @classmethod
     def from_model(cls, model: mujoco.MjModel) -> "SceneSyncHandles":
@@ -163,6 +164,15 @@ class SceneSyncHandles:
                     )
                 )
 
+        # Record static `obj_*` bodies (e.g. fixed catching bowls) so free objects never steal their cluster.
+        dynamic_labels = {o.label for o in handles.free_objs} | {s.label for s in handles.slide_objs}
+        for ob, olabel in obj_bodies:
+            if olabel in dynamic_labels:
+                continue
+            lc, _ = _body_local_aabb(model, ob)
+            rmat = rest_data.xmat[ob].reshape(3, 3)
+            handles.static_obj_centroids.append(rest_data.xpos[ob] + rmat @ lc)
+
         return handles
 
     def apply(self, model: mujoco.MjModel, data: mujoco.MjData, world: dict[str, Any]) -> None:
@@ -181,6 +191,14 @@ class SceneSyncHandles:
         clusters = world.get("clusters", [])
         used_clusters: set[int] = set()
 
+        # 0. Reserve clusters belonging to static `obj_*` bodies first so occluded free objects
+        #    never snap onto a fixed bowl or cabinet.
+        for sc in self.static_obj_centroids:
+            for idx, cl in enumerate(clusters):
+                if idx not in used_clusters and float(np.linalg.norm(np.asarray(cl["centroid"]) - sc)) < 0.045:
+                    used_clusters.add(idx)
+                    break
+
         # 1. Sync articulated sliding objects (e.g. drawer_slide via obj_drawer_handle).
         for sl in self.slide_objs:
             centroid = None
@@ -188,7 +206,7 @@ class SceneSyncHandles:
                 centroid = np.asarray(tagged_by_label[sl.label]["pos_world"], dtype=np.float64)
             else:
                 best_idx = -1
-                best_cost = 0.25
+                best_cost = 0.08
                 for idx, cl in enumerate(clusters):
                     if idx in used_clusters:
                         continue
@@ -196,6 +214,8 @@ class SceneSyncHandles:
                     proj = float(np.clip(np.dot(c - sl.rest_centroid, sl.world_axis), sl.slide_min, sl.slide_max))
                     perp = float(np.linalg.norm((c - sl.rest_centroid) - proj * sl.world_axis))
                     ext_err = float(np.linalg.norm(np.sort(np.asarray(cl["half_extents"])) - sl.sorted_extents))
+                    if perp > 0.045 or ext_err > 0.035:
+                        continue
                     cost = perp + 2.5 * ext_err
                     if cost < best_cost:
                         best_cost = cost
@@ -226,13 +246,15 @@ class SceneSyncHandles:
 
         for obj in unmatched_free:
             best_idx = -1
-            best_cost = 0.80
+            best_cost = 0.55
             for idx, cl in enumerate(clusters):
                 if idx in used_clusters:
                     continue
                 c = np.asarray(cl["centroid"], dtype=np.float64)
                 dist = float(np.linalg.norm(c - obj.last_centroid))
                 ext_err = float(np.linalg.norm(np.sort(np.asarray(cl["half_extents"])) - obj.sorted_extents))
+                if ext_err > 0.035:
+                    continue
                 cost = dist + 4.0 * ext_err
                 if cost < best_cost:
                     best_cost = cost

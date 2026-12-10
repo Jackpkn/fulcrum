@@ -94,10 +94,18 @@ def capture_camera_png_b64(
         uv = _project_world_point(model, data, cam_id, cl["centroid"], width, height)
         if uv is not None:
             u, v = uv
-            box_w = 8 * len(badge) + 10
-            fill = (20, 140, 72) if tag else (220, 48, 36)
-            draw.rectangle([u - box_w // 2, v - 11, u + box_w // 2, v + 11], fill=fill, outline=(255, 255, 255))
-            draw.text((u - box_w // 2 + 5, v - 6), badge, fill=(255, 255, 255))
+            # Draw small crosshair dot on centroid + offset high-contrast pill badge above it
+            # so the badge NEVER hides the object's true color/shape from the VLM!
+            accent = (18, 138, 68) if tag else (20, 24, 30)
+            draw.ellipse([u - 4, v - 4, u + 4, v + 4], outline=(255, 255, 255), width=2)
+            draw.ellipse([u - 2, v - 2, u + 2, v + 2], fill=accent)
+            by = max(14, v - 24)
+            draw.line([u, v - 4, u, by + 9], fill=(255, 255, 255), width=2)
+            draw.line([u, v - 4, u, by + 9], fill=accent, width=1)
+            box_w = 7 * len(badge) + 10
+            bx0 = max(2, min(width - box_w - 2, u - box_w // 2))
+            draw.rectangle([bx0, by - 9, bx0 + box_w, by + 9], fill=(255, 255, 255), outline=accent, width=2)
+            draw.text((bx0 + 5, by - 5), badge, fill=accent)
         projected.append(
             {
                 "cluster_id": cid,

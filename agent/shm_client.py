@@ -452,7 +452,7 @@ class FulcrumShmClient:
             "recent_deltas": events,
         }
 
-    def send_command(self, cmd: CommandPacketC, *, timeout_s: float = 15.0) -> dict[str, Any]:
+    def send_command(self, cmd: CommandPacketC, *, timeout_s: float = 60.0) -> dict[str, Any]:
         cmd.cmd_id = self._next_cmd_id
         self._next_cmd_id += 1
         rc = self._lib.fulcrum_shm_push_command(self._handle, ctypes.byref(cmd))
