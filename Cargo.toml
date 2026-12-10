@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/fulcrum-types",
+    "crates/fulcrum-simd",
+    "crates/fulcrum-shm",
+    "crates/fulcrum-memory",
+    "crates/fulcrum-control",
+    "crates/fulcrum-mujoco",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+cc = "1.13.0"
+clap = { version = "4.6.10", features = ["derive"] }
+libc = "0.2.191"
+nalgebra = "0.35.0"
+rand = "0.10.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+fulcrum-types = { path = "crates/fulcrum-types" }
+fulcrum-simd = { path = "crates/fulcrum-simd" }
+fulcrum-shm = { path = "crates/fulcrum-shm" }
+fulcrum-memory = { path = "crates/fulcrum-memory" }
+fulcrum-control = { path = "crates/fulcrum-control" }

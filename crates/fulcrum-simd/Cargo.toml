@@ -1,0 +1,7 @@
+[package]
+name = "fulcrum-simd"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+cc = { workspace = true }
