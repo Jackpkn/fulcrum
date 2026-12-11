@@ -23,7 +23,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from evals.common.providers import VLMProvider
+from evals.providers import VLMProvider
 
 
 def extract_json_object(raw: str) -> dict[str, Any]:

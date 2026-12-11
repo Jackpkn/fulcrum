@@ -98,7 +98,7 @@ class _RgbdClusterC(ctypes.Structure):
 
 
 def _default_memory_lib_path() -> Path:
-    repo_root = Path(__file__).resolve().parent.parent.parent
+    repo_root = Path(__file__).resolve().parent.parent
     ext = {"Darwin": "dylib", "Windows": "dll"}.get(platform.system(), "so")
     prefix = "" if platform.system() == "Windows" else "lib"
     for profile in ("release", "debug"):

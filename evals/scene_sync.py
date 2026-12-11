@@ -1,7 +1,7 @@
 """Shared MuJoCo state synchronizer driven by Fulcrum's POSIX shared-memory snapshots.
 
 Used by both `evals/live_viewer.py` (60 FPS interactive 3D window) and
-`evals/common/camera_sensor.py` (offscreen RGB camera rendering with Set-of-Mark overlays).
+`evals/camera_sensor.py` (offscreen RGB camera rendering with Set-of-Mark overlays).
 Works identically whether objects are semantically tagged or 100% unlabeled clusters,
 reconstructs multi-geom body origins accurately (`bpos = centroid - R(q) * lc`),
 and syncs articulated sliding joints (e.g. drawers) from their live handle cluster.

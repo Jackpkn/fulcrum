@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from evals.common.native_core import wrap_angle_rad
+from evals.native_core import wrap_angle_rad
 
 if TYPE_CHECKING:
     from evals.libero.libero_adapter import LiberoAdapter

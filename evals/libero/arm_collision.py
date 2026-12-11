@@ -13,7 +13,7 @@ from typing import Any
 import mujoco
 import numpy as np
 
-from evals.common.base import NativeRgbdPerception, RgbdFrame, RobotProfile
+from evals.base import NativeRgbdPerception, RgbdFrame, RobotProfile
 
 
 def _aabb_to_world_capsule(

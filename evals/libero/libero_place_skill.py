@@ -6,12 +6,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from evals.common.affordance_grasps import compute_held_plate_hover_correction_xy
-from evals.common.arm_collision import extract_mujoco_arm_capsules
-from evals.common.base import RobotProfile
-from evals.common.fk_swept_guard import build_held_payload_local_capsules
-from evals.common.native_core import build_ee_rot, is_rolling_spheroid
-from evals.common.wrist_servo import spiral_insertion_offsets
+from evals.libero.affordance_grasps import compute_held_plate_hover_correction_xy
+from evals.libero.arm_collision import extract_mujoco_arm_capsules
+from evals.base import RobotProfile
+from evals.libero.fk_swept_guard import build_held_payload_local_capsules
+from evals.native_core import build_ee_rot, is_rolling_spheroid
+from evals.libero.wrist_servo import spiral_insertion_offsets
 
 if TYPE_CHECKING:
     from evals.libero.libero_adapter import LiberoAdapter

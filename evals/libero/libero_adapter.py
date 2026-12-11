@@ -15,11 +15,11 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from evals.common.episodic_memory import EpisodicMemoryGraph
-from evals.common.arm_collision import check_swept_wrist_clearance, extract_mujoco_arm_capsules
-from evals.common.base import NativeRgbdPerception, PlatformAdapter, RgbdFrame, RobotProfile
-from evals.common.contact_auditor import PerStepContactAuditor
-from evals.common.fk_swept_guard import FkSweptClearanceGuard
+from evals.episodic_memory import EpisodicMemoryGraph
+from evals.libero.arm_collision import check_swept_wrist_clearance, extract_mujoco_arm_capsules
+from evals.base import NativeRgbdPerception, PlatformAdapter, RgbdFrame, RobotProfile
+from evals.libero.contact_auditor import PerStepContactAuditor
+from evals.libero.fk_swept_guard import FkSweptClearanceGuard
 from evals.libero.libero_contact_skills import (
     execute_press,
     execute_pull_articulated,
@@ -28,7 +28,7 @@ from evals.libero.libero_contact_skills import (
 )
 from evals.libero.libero_pick_skill import execute_pick, execute_tag_object
 from evals.libero.libero_place_skill import execute_carry_or_insert, execute_place
-from evals.common.native_core import (
+from evals.native_core import (
     QuinticSlerpProfiler,
     build_blended_arc_points,
     build_ee_rot,
@@ -39,8 +39,8 @@ from evals.common.native_core import (
     unproject_pixel_3d,
     wrap_angle_rad,
 )
-from evals.common.planner_bridge import plan_clear_transit_waypoints
-from evals.common.robosuite_compat import (
+from evals.libero.planner_bridge import plan_clear_transit_waypoints
+from evals.libero.robosuite_compat import (
     bridge_gymnasium_for_libero,
     capture_masked_wrist_rgbd,
     capture_mujoco_rgbd,
@@ -50,8 +50,8 @@ from evals.common.robosuite_compat import (
     draw_som_overlay,
     patch_robosuite_mujoco3_compat,
 )
-from evals.common.scene_predicates import enrich_world_state
-from evals.common.video_recorder import StreamingMp4Recorder, compose_side_by_side, stamp_hud
+from evals.scene_predicates import enrich_world_state
+from evals.video_recorder import StreamingMp4Recorder, compose_side_by_side, stamp_hud
 
 _bridge_gymnasium_for_libero = bridge_gymnasium_for_libero
 _patch_robosuite_mujoco3_compat = patch_robosuite_mujoco3_compat

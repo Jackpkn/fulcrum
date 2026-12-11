@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from evals.common.binomial_stats import BinomialTally
+from evals.binomial_stats import BinomialTally
 from evals.ycb.ycb_real_adapter import YcbRealAdapter, YcbTaskName
 from evals.rsi.acceptance import CandidateEvaluation
 from evals.rsi.code_rsi import CodeRsiEvolutionLoop, CompositeSkillRegistry

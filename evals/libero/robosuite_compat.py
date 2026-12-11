@@ -9,8 +9,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-from evals.common.base import RgbdFrame, RobotProfile
-from evals.common.native_core import linearize_opengl_depth
+from evals.base import RgbdFrame, RobotProfile
+from evals.native_core import linearize_opengl_depth
 
 CAMERA_ALIASES: dict[str, str] = {
     "overhead_cam": "agentview",

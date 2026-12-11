@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from evals.common.binomial_stats import BinomialTally
+from evals.binomial_stats import BinomialTally
 
 SUMMARY_CSV_FIELDS = [
     "mode",

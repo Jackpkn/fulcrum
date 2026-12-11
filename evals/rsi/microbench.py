@@ -17,7 +17,7 @@ import tempfile
 import time
 from typing import Any
 
-from evals.common.shm_client import FulcrumShmClient
+from evals.shm_client import FulcrumShmClient
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DAEMON_BIN = REPO_ROOT / "target" / "release" / "fulcrum_daemon"

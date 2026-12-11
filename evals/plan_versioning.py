@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 import math
 from typing import Any, Iterable, Mapping
 
-from evals.common.scene_predicates import enrich_world_state
+from evals.scene_predicates import enrich_world_state
 
 # PlanOp argument keys that name tracked objects (sources, handles, destinations, stack parts).
 OBJECT_REFERENCE_ARG_KEYS = (

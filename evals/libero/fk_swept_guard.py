@@ -17,9 +17,9 @@ from typing import Any
 import mujoco
 import numpy as np
 
-from evals.common.arm_collision import _aabb_to_world_capsule, extract_mujoco_arm_capsules
-from evals.common.base import NativeRgbdPerception, RgbdFrame, RobotProfile
-from evals.common.native_core import slerp_rot, so3_rot_error
+from evals.libero.arm_collision import _aabb_to_world_capsule, extract_mujoco_arm_capsules
+from evals.base import NativeRgbdPerception, RgbdFrame, RobotProfile
+from evals.native_core import slerp_rot, so3_rot_error
 
 
 def build_held_payload_local_capsules(

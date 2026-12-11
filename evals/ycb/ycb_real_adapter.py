@@ -18,18 +18,18 @@ from typing import Any, Literal
 
 import numpy as np
 
-from evals.common.episodic_memory import EpisodicMemoryGraph
-from evals.common.base import NativeRgbdPerception, RgbdFrame, RobotProfile
-from evals.common.contact_auditor import PerStepContactAuditor
-from evals.common.fk_swept_guard import FkSweptClearanceGuard
+from evals.episodic_memory import EpisodicMemoryGraph
+from evals.base import NativeRgbdPerception, RgbdFrame, RobotProfile
+from evals.libero.contact_auditor import PerStepContactAuditor
+from evals.libero.fk_swept_guard import FkSweptClearanceGuard
 from evals.libero.libero_adapter import LiberoAdapter
-from evals.common.robosuite_compat import (
+from evals.libero.robosuite_compat import (
     bridge_gymnasium_for_libero,
     disable_offscreen_camera_observables,
     patch_robosuite_mujoco3_compat,
 )
 from evals.ycb.ycb_assets import PreparedYcbAsset, ensure_ycb_asset, write_robosuite_ycb_xml
-from evals.common.video_recorder import StreamingMp4Recorder
+from evals.video_recorder import StreamingMp4Recorder
 
 YcbTaskName = Literal[
     "plate_stack",

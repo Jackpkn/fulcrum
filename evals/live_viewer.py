@@ -18,8 +18,8 @@ import time
 import mujoco
 import mujoco.viewer
 
-from evals.common.scene_sync import SceneSyncHandles
-from evals.common.shm_client import FulcrumShmClient
+from evals.scene_sync import SceneSyncHandles
+from evals.shm_client import FulcrumShmClient
 
 
 def _wait_for_files(shm_path: Path, xml_path: Path, timeout_s: float = 15.0) -> None:

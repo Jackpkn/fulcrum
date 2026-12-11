@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from evals.common.base import RgbdFrame, _default_memory_lib_path
+from evals.base import RgbdFrame, _default_memory_lib_path
 
 
 class _TagStateC(ctypes.Structure):

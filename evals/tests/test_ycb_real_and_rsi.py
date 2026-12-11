@@ -8,7 +8,7 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
-from evals.common.native_core import is_rolling_spheroid
+from evals.native_core import is_rolling_spheroid
 from evals.ycb.ycb_assets import ensure_ycb_asset
 from evals.rsi.ycb_microbench import run_ycb_code_rsi_consolidation
 

@@ -35,8 +35,9 @@ crates/
   fulcrum-mujoco/   Direct MuJoCo C-API backend (mj_bridge.c) + `fulcrum_daemon` binary
   fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) over zero-copy SHM & bimanual
 evals/
-  common/           Shared SHM/C-ABI FFI helpers (`native_core.py`, `shm_client.py`), VLM providers,
-                    async orchestrator, plan versioning, scene predicates, MuJoCo eval utilities
+  shm_client.py     Zero-copy POSIX SHM client + Set-of-Mark `camera_sensor.py` for `fulcrum_mcp`
+  providers.py      Model-agnostic VLM clients (`agy_provider`, OpenAI-compat, Anthropic, Gemini)
+  async_orchestrator.py  Sync vs. Async eval harness loop, `plan_versioning.py`, `scene_predicates.py`
   libero/           Separate LIBERO benchmark evals (`LiberoAdapter`, `parallel_libero`, `benchmark_runner`)
   ycb/              Real laser-scanned YCB (`google_16k`) asset pipeline & MuJoCo evals
   rsi/              Trace-driven strategy & AST-validated composite skill evolution (`code_rsi.py`,

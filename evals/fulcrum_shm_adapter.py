@@ -11,15 +11,15 @@ from typing import Any
 import mujoco
 import numpy as np
 
-from evals.common.base import (
+from evals.base import (
     NativeRgbdPerception,
     PlatformAdapter,
     RgbdFrame,
     RobotProfile,
 )
-from evals.common.scene_predicates import enrich_world_state
-from evals.common.scene_sync import SceneSyncHandles
-from evals.common.shm_client import FulcrumShmClient
+from evals.scene_predicates import enrich_world_state
+from evals.scene_sync import SceneSyncHandles
+from evals.shm_client import FulcrumShmClient
 
 
 class FulcrumShmAdapter(PlatformAdapter):

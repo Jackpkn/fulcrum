@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from evals.common.affordance_grasps import (
+from evals.libero.affordance_grasps import (
     rank_plate_scoop_candidates,
     select_curved_spine_grasp,
 )
-from evals.common.arm_collision import extract_mujoco_arm_capsules
-from evals.common.native_core import (
+from evals.libero.arm_collision import extract_mujoco_arm_capsules
+from evals.native_core import (
     build_ee_rot,
     build_tag_entry,
     estimate_payload_mass_kg,
@@ -20,8 +20,8 @@ from evals.common.native_core import (
     is_rolling_spheroid,
     wrap_angle_rad,
 )
-from evals.common.planner_bridge import diagnose_nearest_blocker
-from evals.common.wrist_servo import compute_wrist_servo_xy_correction
+from evals.libero.planner_bridge import diagnose_nearest_blocker
+from evals.libero.wrist_servo import compute_wrist_servo_xy_correction
 
 if TYPE_CHECKING:
     from evals.libero.libero_adapter import LiberoAdapter

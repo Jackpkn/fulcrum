@@ -10,14 +10,14 @@ from typing import Any
 
 import numpy as np
 
-from evals.common.async_orchestrator import EventDrivenAsyncOrchestrator, PlanOp, reconcile_delayed_plan
-from evals.common.base import PlatformAdapter, RgbdFrame, RobotProfile
-from evals.common.native_core import (
+from evals.async_orchestrator import EventDrivenAsyncOrchestrator, PlanOp, reconcile_delayed_plan
+from evals.base import PlatformAdapter, RgbdFrame, RobotProfile
+from evals.native_core import (
     build_ee_rot,
     compute_visual_sig as compute_visual_sig_py,
     so3_rot_error,
 )
-from evals.common.scene_predicates import (
+from evals.scene_predicates import (
     compute_containment_relations,
     enrich_world_state,
     format_stateless_snapshot,
@@ -274,8 +274,8 @@ def test_agy_provider_factory_and_strict_json_extraction(tmp_path: Path) -> None
 
     import pytest
 
-    from evals.common.agy_provider import AntigravityCliProvider, extract_json_object
-    from evals.common.providers import create_provider
+    from evals.agy_provider import AntigravityCliProvider, extract_json_object
+    from evals.providers import create_provider
 
     assert extract_json_object('{"done": false, "plan": []}') == {"done": False, "plan": []}
     assert extract_json_object('```json\n{"tags": [], "done": true}\n```') == {"tags": [], "done": True}

@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from evals.common.base import NativeRgbdPerception, RgbdFrame, RobotProfile
+from evals.base import NativeRgbdPerception, RgbdFrame, RobotProfile
 
 
 def compute_wrist_servo_xy_correction(

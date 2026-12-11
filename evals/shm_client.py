@@ -347,7 +347,7 @@ class CommandTraceC(ctypes.Structure):
 
 
 def _default_lib_path() -> Path:
-    root = Path(__file__).resolve().parent.parent.parent
+    root = Path(__file__).resolve().parent.parent
     ext = "dylib" if platform.system() == "Darwin" else "so"
     for profile in ("release", "debug"):
         cand = root / "target" / profile / f"libfulcrum_shm.{ext}"

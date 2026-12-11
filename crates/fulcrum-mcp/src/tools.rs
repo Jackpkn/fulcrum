@@ -563,7 +563,7 @@ fn capture_view_via_renderer(session: &LazyShmSession, args: &Value) -> Result<V
     let out = cmd
         .args([
             "-m",
-            "evals.common.camera_sensor",
+            "evals.camera_sensor",
             "--shm-path",
             &session.path().to_string_lossy(),
             "--xml-path",

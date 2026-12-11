@@ -311,7 +311,7 @@ def create_provider(backend: str, *, model: str | None = None, base_url: str | N
     if key in ("gemini", "google"):
         return GeminiStudioProvider(model=model)
     if key in ("agy", "antigravity"):
-        from evals.common.agy_provider import AntigravityCliProvider
+        from evals.agy_provider import AntigravityCliProvider
 
         return AntigravityCliProvider(model=model)
     raise ValueError(f"Unknown VLM provider {backend!r} (choose openai|anthropic|gemini|agy|local)")

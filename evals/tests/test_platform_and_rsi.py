@@ -18,12 +18,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from evals.common.fulcrum_shm_adapter import FulcrumShmAdapter
-from evals.common.binomial_stats import BinomialTally
+from evals.fulcrum_shm_adapter import FulcrumShmAdapter
+from evals.binomial_stats import BinomialTally
 from evals.rsi.acceptance import CandidateEvaluation
 from evals.rsi.loop import RsiEvolutionLoop, validate_strategy_safety
 from evals.rsi.microbench import run_skill_microbench
-from evals.common.shm_client import FulcrumShmClient
+from evals.shm_client import FulcrumShmClient
 from evals.tests.mcp_client import FulcrumMcpSubprocess
 
 DAEMON_BIN = REPO_ROOT / "target" / "release" / "fulcrum_daemon"

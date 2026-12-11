@@ -20,8 +20,8 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw
 
-from evals.common.scene_sync import SceneSyncHandles
-from evals.common.shm_client import FulcrumShmClient
+from evals.scene_sync import SceneSyncHandles
+from evals.shm_client import FulcrumShmClient
 
 
 def _project_world_point(

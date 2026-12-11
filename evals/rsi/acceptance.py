@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Mapping
 
-from evals.common.binomial_stats import BinomialTally
+from evals.binomial_stats import BinomialTally
 
 
 @dataclass(frozen=True)

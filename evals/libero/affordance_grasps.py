@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from evals.common.native_core import wrap_angle_rad
+from evals.native_core import wrap_angle_rad
 
 
 @dataclass(frozen=True)

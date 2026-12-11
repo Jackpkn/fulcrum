@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from evals.common.base import PlatformAdapter
+from evals.base import PlatformAdapter
 from evals.rsi.acceptance import CandidateEvaluation
 from evals.rsi.loop import HarnessCandidate, should_retain_candidate
 

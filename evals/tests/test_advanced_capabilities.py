@@ -14,13 +14,13 @@ import time
 
 import numpy as np
 
-from evals.common.binomial_stats import BinomialTally
-from evals.common.episodic_memory import EpisodicMemoryGraph
-from evals.common.native_core import (
+from evals.binomial_stats import BinomialTally
+from evals.episodic_memory import EpisodicMemoryGraph
+from evals.native_core import (
     compute_visual_sig as compute_visual_sig_py,
     find_clear_parking_xyz,
 )
-from evals.common.planner_bridge import (
+from evals.libero.planner_bridge import (
     diagnose_nearest_blocker,
     plan_clear_transit_waypoints,
 )
@@ -30,7 +30,7 @@ from evals.rsi.code_rsi import (
     CompositeSkillRegistry,
     validate_skill_code_ast,
 )
-from evals.common.scene_predicates import enrich_world_state, format_stateless_snapshot
+from evals.scene_predicates import enrich_world_state, format_stateless_snapshot
 from evals.tests.mcp_client import FulcrumMcpSubprocess
 
 

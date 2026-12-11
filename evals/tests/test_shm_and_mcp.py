@@ -18,8 +18,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from evals.common.providers import AnthropicProvider, GeminiStudioProvider, OpenAICompatProvider, create_provider
-from evals.common.shm_client import FulcrumShmClient, class_hash
+from evals.providers import AnthropicProvider, GeminiStudioProvider, OpenAICompatProvider, create_provider
+from evals.shm_client import FulcrumShmClient, class_hash
 from evals.tests.mcp_client import FulcrumMcpSubprocess
 
 DAEMON_BIN = REPO_ROOT / "target" / "release" / "fulcrum_daemon"

@@ -6,7 +6,7 @@ completions and gripper state, AND immediately flushes pending ops + wakes the p
 any 1 kHz physical safety fault (avoiding blind-async long-horizon failure cascades).
 
 Every reconciled plan is versioned and stamped with the pose + held/containment state of the
-objects it references (`evals.common.plan_versioning`). Before each step the stamp is compared with the
+objects it references (`evals.plan_versioning`). Before each step the stamp is compared with the
 live world; if a referenced object drifted beyond `pose_tolerance_m` (the perception tracking
 tolerance, an explicit constructor argument because no tracking sigma is exposed through
 `observe_world` / the SHM client), changed held/containment state, or lost tracking, the stale
@@ -22,15 +22,15 @@ import threading
 import time
 from typing import Any, Callable
 
-from evals.common.plan_versioning import (
+from evals.plan_versioning import (
     PlanStamp,
     find_stale_references,
     referenced_labels_of_args,
     snapshot_object_states,
     validate_pose_tolerance,
 )
-from evals.common.base import PlatformAdapter
-from evals.common.scene_predicates import enrich_world_state, format_stateless_snapshot
+from evals.base import PlatformAdapter
+from evals.scene_predicates import enrich_world_state, format_stateless_snapshot
 
 logger = logging.getLogger(__name__)
 
