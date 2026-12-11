@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from agent.bimanual_mcp import BIMANUAL_TOOLS, BimanualMcpSession
 from agent.camera_sensor import capture_camera_png_b64
 from agent.libero_mcp import LIBERO_TOOLS, LiberoMcpSession
 from agent.scene_predicates import enrich_world_state
@@ -261,13 +262,14 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-ALL_TOOLS: list[dict[str, Any]] = TOOLS + LIBERO_TOOLS
+ALL_TOOLS: list[dict[str, Any]] = TOOLS + BIMANUAL_TOOLS + LIBERO_TOOLS
 
 
 def handle_rpc(
     client_or_session: FulcrumShmClient | LazyShmSession,
     msg: dict[str, Any],
     libero_session: LiberoMcpSession | None = None,
+    bimanual_session: BimanualMcpSession | None = None,
 ) -> dict[str, Any] | None:
     req_id = msg.get("id")
     method = msg.get("method", "")
@@ -291,6 +293,9 @@ def handle_rpc(
                 if libero_session is None:
                     raise RuntimeError("LIBERO session not initialized on this RPC handler.")
                 return {"jsonrpc": "2.0", "id": req_id, "result": libero_session.handle_tool(name, args)}
+            if name.startswith("bimanual_"):
+                bim = bimanual_session or BimanualMcpSession()
+                return {"jsonrpc": "2.0", "id": req_id, "result": bim.handle_tool(name, args)}
             client = (
                 client_or_session.get()
                 if isinstance(client_or_session, LazyShmSession)
@@ -455,12 +460,18 @@ def main() -> int:
 
     session = LazyShmSession(args.shm_path)
     libero_session = LiberoMcpSession()
+    bimanual_session = BimanualMcpSession()
     try:
         for line in sys.stdin:
             line = line.strip()
             if not line:
                 continue
-            resp = handle_rpc(session, json.loads(line), libero_session=libero_session)
+            resp = handle_rpc(
+                session,
+                json.loads(line),
+                libero_session=libero_session,
+                bimanual_session=bimanual_session,
+            )
             if resp is not None:
                 rpc_out.write(json.dumps(resp) + "\n")
                 rpc_out.flush()
