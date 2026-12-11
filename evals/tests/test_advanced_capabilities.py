@@ -1,9 +1,4 @@
-"""Unit and live cross-process tests for Fulcrum's advanced capabilities:
-  - 3D Topple-Invariant & Chromatic-Contrast Re-ID (`compute_visual_sig_py`)
-  - Lateral Detour Planning & Blocker Auto-Parking (`planner_bridge`)
-  - AST-Sandboxed Executable Composite-Skill RSI (`CodeRsiEvolutionLoop`)
-  - Dual-Arm Bimanual MCP Coordination & Corridor Conflict Refusal (`fulcrum_mcp`)
-"""
+"""Live cross-process test for dual-arm bimanual `fulcrum_mcp` coordination and corridor conflict refusal."""
 
 from __future__ import annotations
 
@@ -11,96 +6,7 @@ from pathlib import Path
 import subprocess
 import time
 
-import numpy as np
-
-from evals.binomial_stats import BinomialTally
-from evals.native_core import (
-    compute_visual_sig as compute_visual_sig_py,
-    find_clear_parking_xyz,
-)
-from evals.libero.planner_bridge import (
-    diagnose_nearest_blocker,
-    plan_clear_transit_waypoints,
-)
-from evals.rsi.acceptance import CandidateEvaluation
-from evals.rsi.code_rsi import (
-    CodeRsiEvolutionLoop,
-    CompositeSkillRegistry,
-    validate_skill_code_ast,
-)
 from evals.tests.mcp_client import FulcrumMcpSubprocess
-
-
-def test_topple_invariant_visual_signature_and_lateral_detour_planner() -> None:
-    s_upright = compute_visual_sig_py([0.3, 0.1, 0.08], [0.032, 0.032, 0.075], [0.8, 0.2, 0.1], 0.05)
-    s_toppled = compute_visual_sig_py([0.4, -0.1, 0.035], [0.075, 0.032, 0.032], [0.8, 0.2, 0.1], 0.05)
-    assert float(np.linalg.norm(s_upright - s_toppled)) < 1e-6
-
-    # Straight chord along y=0 is blocked by a tall pillar at (0.45, 0.0) at ALL heights; lateral arc clears it!
-    def check_seg(a: np.ndarray, b: np.ndarray, _excl: list[str] | None) -> tuple[float, str]:
-        pillar = np.array([0.45, 0.0])
-        ab = b[:2] - a[:2]
-        t = float(np.clip(np.dot(pillar - a[:2], ab) / max(float(np.dot(ab, ab)), 1e-8), 0.0, 1.0))
-        closest = a[:2] + t * ab
-        clear = float(np.linalg.norm(closest - pillar)) - 0.065
-        return clear, "hand"
-
-    wps, clear_m, _ = plan_clear_transit_waypoints(
-        np.array([0.30, 0.0, 0.28]),
-        (0.60, 0.0),
-        0.28,
-        0.0,
-        (0.0, 0.0, 0.0),
-        (0.18, -0.40, -0.05),
-        (0.82, 0.40, 0.65),
-        check_seg,
-    )
-    assert wps is not None and len(wps) == 2 and clear_m >= 0.012
-
-    tags = {"cereal_box": {"pos_world": [0.46, 0.02, 0.10], "half_extents": [0.04, 0.05, 0.10]}}
-    clusters = [{"cluster_id": 1, "centroid": [0.46, 0.02, 0.10], "half_extents": [0.04, 0.05, 0.10]}]
-    bl = diagnose_nearest_blocker((0.48, 0.03), "mug", tags, clusters)
-    assert bl is not None and bl["blocker_label"] == "cereal_box"
-    park = find_clear_parking_xyz([0.46, 0.02, 0.10], [0.04, 0.05, 0.10], [(0.48, 0.03)], clusters, 0.0, (0.18, -0.40, 0.0), (0.82, 0.40, 0.6))
-    assert park is not None
-
-
-def test_executable_composite_skill_ast_sandbox_and_code_rsi_loop() -> None:
-    ok_bad1, _ = validate_skill_code_ast("def bad(adapter, args):\n    import os\n    return adapter.execute_skill('pick', args)")
-    ok_bad2, _ = validate_skill_code_ast("def bad(adapter, args):\n    while True:\n        adapter.execute_skill('pick', args)")
-    ok_bad3, _ = validate_skill_code_ast("def bad(adapter, args):\n    return adapter._secret()")
-    assert not ok_bad1 and not ok_bad2 and not ok_bad3
-
-    v0 = (
-        "def verified_place_retry(adapter, args):\n"
-        "    r = adapter.execute_skill('carry', args)\n"
-        "    return r\n"
-    )
-    v1 = (
-        "def verified_place_retry(adapter, args):\n"
-        "    for _ in range(2):\n"
-        "        r = adapter.execute_skill('carry', args)\n"
-        "        if r.get('ok'):\n"
-        "            return r\n"
-        "    return {'ok': False}\n"
-    )
-    scores = [
-        CandidateEvaluation(BinomialTally(18, 30), {"seed_0": True}, 1.0, 100.0, {"missed": 2}),
-        CandidateEvaluation(BinomialTally(27, 30), {"seed_0": True}, 0.8, 95.0, {"missed": 0}),
-    ]
-    idx = {"i": 0}
-
-    def eval_fn(_reg: CompositeSkillRegistry) -> CandidateEvaluation:
-        out = scores[idx["i"]]
-        idx["i"] += 1
-        return out
-
-    loop = CodeRsiEvolutionLoop(
-        "verified_place_retry", v0, eval_fn, lambda _src, _diag: v1, confidence=0.95
-    )
-    retained, reason, best = loop.step()
-    assert retained and reason == "retained_improved" and best.success_rate == 0.90
-    assert loop.history[-1]["decision"]["candidate_wilson_low"] >= 0.60
 
 
 def test_live_dual_daemon_bimanual_mcp_parallel_and_conflict_refusal(tmp_path: Path) -> None:

@@ -1,11 +1,9 @@
-"""End-to-end verification of Fulcrum's real RGB-D perception C-ABI (`libfulcrum_memory`),
-Platform Adapter (`FulcrumShmAdapter`), consolidated `carry`/`press`/`insert` MCP skills,
+"""End-to-end verification of Fulcrum's pure RGB-D daemon, consolidated `carry`/`press` MCP skills,
 and trace-driven Harness RSI microbenchmark + evolution loop.
 """
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 import subprocess
@@ -18,7 +16,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from evals.fulcrum_shm_adapter import FulcrumShmAdapter
 from evals.binomial_stats import BinomialTally
 from evals.rsi.acceptance import CandidateEvaluation
 from evals.rsi.loop import RsiEvolutionLoop, validate_strategy_safety
@@ -74,25 +71,17 @@ def live_rgbd_daemon(tmp_path: Path) -> Iterator[tuple[Path, Path]]:
             proc.kill()
 
 
-def test_native_rgbd_perception_adapter_and_consolidated_carry_press(
+def test_native_rgbd_daemon_and_consolidated_carry_press(
     live_rgbd_daemon: tuple[Path, Path],
 ) -> None:
     shm_path, xml_path = live_rgbd_daemon
-    adapter = FulcrumShmAdapter(shm_path=shm_path, xml_path=xml_path)
-    try:
+    with FulcrumShmClient(shm_path) as client, FulcrumMcpSubprocess(shm_path, xml_path=xml_path) as mcp:
         # 1. Verify daemon running in 100% pure DepthRaycast mode discovers clusters with ZERO GT peeking.
-        world0 = adapter.observe_world()
+        world0 = client.observe_world()
         assert world0["objects"] == []
         assert len(world0["clusters"]) >= 3, f"expected >=3 depth-raycast clusters, got {world0['clusters']}"
 
-        # 2. Verify Python PlatformAdapter offscreen depth -> C-ABI `libfulcrum_memory.dylib` cluster extraction.
-        t0 = time.perf_counter()
-        table_z, rgbd_clusters = adapter.perceive_rgbd_clusters(camera="overhead_cam", width=320, height=240)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert abs(table_z) < 0.03, f"expected estimated table_z near 0.0, got {table_z}"
-        assert len(rgbd_clusters) >= 3, f"expected >=3 clusters from C-ABI RGB-D, got {rgbd_clusters}"
-
-        # 3. Tag the rotated narrow bar discovered purely by depth and verify MCP `carry` dry-run refusal!
+        # 2. Tag the rotated narrow bar discovered purely by depth and verify MCP `carry` dry-run refusal!
         bar_cl = next(
             c
             for c in world0["clusters"]
@@ -100,32 +89,29 @@ def test_native_rgbd_perception_adapter_and_consolidated_carry_press(
             and min(c["half_extents"][0], c["half_extents"][1]) < 0.032
             and abs(c["centroid"][1]) < 0.12
         )
-        tag_rec = adapter.execute_skill("tag_object", {"cluster_id": bar_cl["cluster_id"], "label": "depth_bar"})
+        tag_rec = mcp.call_tool_json("tag_object", {"cluster_id": bar_cl["cluster_id"], "label": "depth_bar"})
         assert tag_rec["ok"] is True
 
         # Unreachable carry MUST refuse BEFORE sending a single 1 kHz torque (tick_count == 0)!
-        with FulcrumMcpSubprocess(shm_path, xml_path=xml_path) as mcp:
-            bad_rec = mcp.call_tool_json("carry", {"label": "depth_bar", "target_xyz": [1.85, 0.0, 0.05]})
-            assert bad_rec["ok"] is False and bad_rec["fault"]["kind"] == "UnreachablePose"
-            tr_bad = adapter.client.get_traces(cmd_id=int(bad_rec["cmd_id"]), limit=1)[0]
-            assert tr_bad["tick_count"] == 0, f"expected 0 ticks on dry-run refusal, got {tr_bad}"
+        bad_rec = mcp.call_tool_json("carry", {"label": "depth_bar", "target_xyz": [1.85, 0.0, 0.05]})
+        assert bad_rec["ok"] is False and bad_rec["fault"]["kind"] == "UnreachablePose"
+        tr_bad = client.get_traces(cmd_id=int(bad_rec["cmd_id"]), limit=1)[0]
+        assert tr_bad["tick_count"] == 0, f"expected 0 ticks on dry-run refusal, got {tr_bad}"
 
-            # 4. Execute consolidated verified `carry` on the depth-discovered bar to a clear tabletop spot.
-            c0 = bar_cl["centroid"]
-            goal = [c0[0] - 0.05, c0[1] + 0.03, c0[2]]
-            rec_carry = mcp.call_tool_json("carry", {"label": "depth_bar", "target_xyz": goal})
-            assert rec_carry["ok"] is True, f"depth-only carry failed: {rec_carry}"
+        # 3. Execute consolidated verified `carry` on the depth-discovered bar to a clear tabletop spot.
+        c0 = bar_cl["centroid"]
+        goal = [c0[0] - 0.05, c0[1] + 0.03, c0[2]]
+        rec_carry = mcp.call_tool_json("carry", {"label": "depth_bar", "target_xyz": goal})
+        assert rec_carry["ok"] is True, f"depth-only carry failed: {rec_carry}"
 
-            # 5. Execute torque-sensed compliant `press` via MCP.
-            rec_press = mcp.call_tool_json("press", {"label": "depth_bar", "force_n": 4.5})
-            assert rec_press["ok"] is True, f"MCP press failed: {rec_press}"
+        # 4. Execute torque-sensed compliant `press` via MCP.
+        rec_press = mcp.call_tool_json("press", {"label": "depth_bar", "force_n": 4.5})
+        assert rec_press["ok"] is True, f"MCP press failed: {rec_press}"
 
         print(
-            f"\n[RGBD+CONSOLIDATED] C-ABI depth clusters={len(rgbd_clusters)} table_z={table_z:.4f} "
-            f"({elapsed_ms:.1f}ms incl. MuJoCo render) | dry-run ticks=0 | carry OK | press OK"
+            f"\n[RGBD+CONSOLIDATED] depth_clusters={len(world0['clusters'])} | "
+            "dry-run ticks=0 | carry OK | press OK"
         )
-    finally:
-        adapter.close()
 
 
 def test_trace_driven_microbench_and_rsi_evolution_gate(tmp_path: Path) -> None:

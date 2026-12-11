@@ -35,14 +35,13 @@ crates/
   fulcrum-mujoco/   Direct MuJoCo C-API backend (mj_bridge.c) + `fulcrum_daemon` binary
   fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) over zero-copy SHM & bimanual
 evals/
-  shm_client.py     Zero-copy POSIX SHM client + Set-of-Mark `camera_sensor.py` for `fulcrum_mcp`
-  scene_predicates.py  3D containment & symbolic world state formatting
-  libero/           Separate LIBERO benchmark evals (`LiberoAdapter` + robosuite sim skills)
-  ycb/              Real laser-scanned YCB (`google_16k`) asset pipeline & MuJoCo evals
-  rsi/              Trace-driven strategy & AST-validated composite skill evolution (`code_rsi.py`,
-                    `ycb_microbench.py`, statistical Wilson retention `acceptance.py`)
-  tests/            End-to-end Rust binary, SHM, `fulcrum_mcp`, perception & eval tests
+  shm_client.py     Zero-copy POSIX SHM Python reader for traces, camera rendering, and tests
+  camera_sensor.py  Set-of-Mark offscreen RGB renderer invoked by `fulcrum_mcp` `capture_view`
+  scene_sync.py     POSIX SHM -> MuJoCo XML state sync for `camera_sensor.py` & `live_viewer.py`
   live_viewer.py    Optional standalone 60 FPS interactive MuJoCo viewer over POSIX SHM
+  binomial_stats.py Wilson score intervals and binomial tallies
+  rsi/              Trace-driven Rust SHM microbench (`microbench.py`) & strategy loop
+  tests/            Live cross-process Rust `fulcrum_daemon` & `fulcrum_mcp` integration tests
 scripts/
   install_mcp.py    One-command MCP config generator/installer for Claude Code, Antigravity, Cursor
 ```
@@ -58,10 +57,10 @@ cargo build --release
 cargo test --release --workspace -- --test-threads=4
 ```
 
-### 2. Run the Eval & Integration Test Suite
+### 2. Run the Cross-Process SHM & Native MCP Integration Suite
 
 ```bash
-PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m pytest evals/tests -v
+PYTHONPATH=. .venv/bin/python -m pytest evals/tests -v
 ```
 
 ### 3. Start the 1 kHz Daemon (Pure RGB-D Depth Mode by Default)
@@ -109,9 +108,4 @@ python3 scripts/install_mcp.py --client antigravity --write
 All numbers below come from live runs on Apple Silicon (no mocked physics):
 
 - **Rust 1 kHz physics, affordance, memory & native MCP suite:** **36 / 36 passing** (native `fulcrum_mcp` stdio JSON-RPC over SHM, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring, bimanual cross-arm swept guard).
-- **Python cross-process `fulcrum_mcp`, bimanual, real-YCB & RSI eval suite:** **16 / 16 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, lateral detour planning, AST-sandboxed executable composite skill RSI, real scanned YCB `google_16k` concentric plate stacking + curved banana waist grasping + rolling orange zero-drop containment, 3D containment predicates, 0–90° `SO(3)` wrist tilt).
-- **Real 3D Laser-Scanned YCB (`google_16k`) Manipulation + Robota-RSI Consolidation (pure RGB-D, zero ground-truth peeking):** Verified across multi-seed random spawns/rotations on official Yale-CMU-Berkeley textured 3D scans (`029_plate` ×2 concentric ceramic nesting with `6.9–35.0 mm` XY alignment & closed-loop RGB-D hover centering, `011_banana` medial-spine waist grasping where the OBB center sits `32.4 mm` in empty air, and `017_orange` zero-drop dish touchdown at `0.0–0.1 mm/s` residual roll), raising consolidated composite skill success from **`0%` (`v0`) -> `100%` (`v1`)** (`videos/ycb_real_plate_stack_banana_orange_1x.mp4`).
-- **Official `LIBERO-Long` (`libero_10`) with pure multi-view RGB-D perception:** **10 / 10 tasks verified (`env.check_success() == True`)**, including automatic 3D cavity/rim-grasp detection, complementary `agentview` + `wrist_cam` occlusion fusion, closed-loop `wrist_cam` XY servoing, and C11/NEON swept wrist-capsule clearance checks. Combined 10-task reel in `videos/fulcrum_libero_long_10of10_reel.mp4` and 1.0× real-time runs in `videos/libero_10_task_0_fast_1x.mp4` and `videos/libero_10_task_3_rim_async_1x.mp4`.
-- **Autonomous Frozen-VLM on unseen `LIBERO-Long` `seed=1` (zero human help):**
-  - Warm **`agy:gemini-4-neon-low`** solved **4 / 4 (`100%`)** unseen `LIBERO-Long` `seed=1` tasks (`Tasks 0, 1, 4, 5`) end-to-end (`official_check_success == True`), including `Task 4` where `yellow_white_mug` touches `plate` on spawn.
-  - On jointly solved multi-object episodes, **Async** cut wall-clock latency by **1.34×–1.61×** and VLM tokens by **50.9%–57.6%** (`Task 0` on `gemini-4-argon`: `2` calls / `7,951` tokens -> `1` call / `3,905` tokens; `Task 1` on `gemini-3-flash-preview`: `39.4 s` / `9,495` tokens -> `24.5 s` / `4,029` tokens).
+- **Cross-process SHM, RGB-D daemon, bimanual MCP & RSI integration suite:** **8 / 8 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world `capture_view` + `tag_object` + `push` + `pull_articulated` + `pour` + rotated `pick`, trace-driven `carry` microbench & strategy safety gate).
