@@ -118,6 +118,8 @@ pub extern "C" fn fulcrum_shm_push_command(
     if ok { 0 } else { -2 }
 }
 
+/// Look up the receipt of `cmd_id`: 1 = found (written to `out`), 0 = still pending,
+/// -1 = null argument, -3 = bus stalled (daemon crashed mid-update).
 #[unsafe(no_mangle)]
 pub extern "C" fn fulcrum_shm_find_receipt(
     handle: *const ShmBus,
@@ -128,13 +130,14 @@ pub extern "C" fn fulcrum_shm_find_receipt(
         return -1;
     }
     match unsafe { &*handle }.find_receipt(cmd_id) {
-        Some(r) => {
+        Err(_) => -3,
+        Ok(None) => 0,
+        Ok(Some(r)) => {
             unsafe {
                 *out = r;
             }
             1
         }
-        None => 0,
     }
 }
 

@@ -7,6 +7,8 @@
 //! Run with `--nocapture` to see the full matrix; the adapted-rate is the harness score that
 //! self-improvement iterations should raise without introducing silent failures.
 
+mod common;
+
 use fulcrum_control::{ArmState, KinematicsFrame, ManipulationKernel, RobotBackend};
 use fulcrum_memory::WorldMemory;
 use fulcrum_mujoco::{
@@ -171,6 +173,7 @@ fn setup() -> (DisturbedBackend, ManipulationKernel, ObjectKey) {
         half_extents: [HALF; 3],
         mass_kg: 0.12,
         rgba: [0.92, 0.45, 0.16, 1.0],
+        ..Default::default()
     }];
     let mut mj = MujocoBackend::new_benchmark(
         RobotPreset::FrankaPanda,
@@ -184,27 +187,8 @@ fn setup() -> (DisturbedBackend, ManipulationKernel, ObjectKey) {
     let cfg = default_kernel_config(mj.spec().clone()).expect("kernel config");
     let mut kernel = ManipulationKernel::new(cfg, 42).expect("kernel");
 
-    // Open-world flow exactly as a VLM drives it: perceive, then tag the discovered cluster.
-    let mut scratch = PointCloudSoA::with_capacity(2048);
-    mj.perceive_into_memory(&mut kernel.mem, &mut scratch);
-    let cid = kernel
-        .mem
-        .clusters
-        .first()
-        .expect("cube cluster")
-        .cluster_id;
-    let key = ObjectKey::from_label(OBJ, 1);
-    let mut tag = CommandPacket {
-        cmd_id: 1,
-        op: CommandOp::TagObject as u32,
-        primary: key,
-        secondary: ObjectKey::new(0, cid),
-        ..Default::default()
-    };
-    tag.label[..OBJ.len()].copy_from_slice(OBJ.as_bytes());
     let mut backend = DisturbedBackend::new(mj);
-    let rec = kernel.execute_command(&mut backend, tag, None);
-    assert_eq!(rec.ok, 1, "tag failed: {}", rec.fault);
+    let key = common::tag_nearest(&mut kernel, &mut backend, OBJ, [START[0], START[1]]);
     (backend, kernel, key)
 }
 
@@ -229,12 +213,7 @@ fn skill_cmd(skill: Skill, key: ObjectKey) -> CommandPacket {
 
 /// Ground truth from the simulator, independent of everything the harness believes.
 fn ground_truth_ok(skill: Skill, backend: &DisturbedBackend) -> Result<(), String> {
-    let bodies = backend.inner.inspect_scene_bodies();
-    let c = bodies
-        .iter()
-        .find(|b| b.name_str() == format!("obj_{OBJ}"))
-        .ok_or("cube body missing")?
-        .center;
+    let c = common::body_center(&backend.inner, OBJ);
     match skill {
         Skill::Pick if c[2] > (HALF + 0.03) as f32 => Ok(()),
         Skill::Pick => Err(format!("cube not lifted z={:.3}", c[2])),

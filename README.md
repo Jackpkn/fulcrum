@@ -111,10 +111,29 @@ bypasses the queue and cancels everything issued before it.
 
 Per-object grasp learning (`SkillCache`) persists in `--skill-memory`, so experience survives restarts.
 
+## Everyday Objects: Current Capability (honest)
+
+`cargo test --release -p fulcrum-mujoco --test object_zoo -- --nocapture` drives depth-only
+perception + skills on primitive stand-ins for real objects. Every case either succeeds or stops
+with a typed fault (zero silent failures); `MIN_SUCCEEDED` ratchets the score.
+
+| object (stand-in) | pick | carry | push | stack | first failure to fix |
+|---|---|---|---|---|---|
+| cube (box) | ✅ | ✅ | ✗ ForceLimit | – | push contact force limit too tight |
+| orange (sphere r=3.7 cm) | ✅ | ✗ rolls after release | ✗ rolls past goal | – | release/push strategy for rolling objects |
+| lime (sphere r=2.4 cm) | ✗ TrackingLost | ✗ | – | – | small objects drop out of tracking |
+| banana (lying capsule) | ✗ GripperEmpty | ✗ SweptCollision | ✗ off goal | – | grasp round sections at centerline height |
+| soda can (cylinder) | ✗ ForceLimit | ✗ | – | – | tall-cylinder grasp height / contact |
+| dinner plate (22 cm) | ✗ too wide | – | ✗ SweptCollision | ✗ | needs an edge/slide-to-edge grasp skill |
+| saucer (1.2 cm thin) | ✗ clearance | – | – | ✗ | flat-object pinch grasp |
+
+Not supported yet: deformables (cloth folding needs a cloth simulation, cloth state estimation
+and fold/bimanual primitives) and real hardware (implement `RobotBackend` for the arm).
+
 ---
 
 ## Verified Results
 
 All numbers below come from live runs on Apple Silicon (no mocked physics):
 
-- **Rust 1 kHz physics, affordance, memory & native MCP workspace:** **46 / 46 passing** (human-disturbance matrix 24/32 adapted with zero silent failures, async submit/status/cancel with plan reconciliation, skill memory surviving daemon restart, native `fulcrum_mcp` stdio JSON-RPC over SHM, native C11/Rust Set-of-Mark `capture_view`, dual-daemon `bimanual_parallel` execution & `SweptCollision` refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring).
+- **Rust 1 kHz physics, affordance, memory & native MCP workspace:** **48 / 48 passing** (everyday-object zoo with zero silent failures, unstacking, human-disturbance matrix 24/32 adapted with zero silent failures, async submit/status/cancel with plan reconciliation, skill memory surviving daemon restart, native `fulcrum_mcp` stdio JSON-RPC over SHM, native C11/Rust Set-of-Mark `capture_view`, dual-daemon `bimanual_parallel` execution & `SweptCollision` refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring).

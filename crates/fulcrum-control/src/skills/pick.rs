@@ -435,15 +435,33 @@ pub fn plan_grasp_pose(
     } else {
         0.65 * ctx.cfg.robot.gripper_finger_length_m
     };
-    let table_floor_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    // The fingertips must clear whatever the object rests on. Fingers may graze the table, but an
+    // object underneath (stacked) is an obstacle, so it gets the full certified clearance.
+    let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    let bottom_z = slot.pos_world[2] as f64 - slot.half_extents[2] as f64;
+    let on_object = bottom_z > table_z + ctx.cfg.spatial.voxel_size_m as f64;
+    let table_floor_z = table_z.max(bottom_z);
     let top_z = slot.pos_world[2] as f64 + slot.half_extents[2] as f64;
-    let min_safe_ee_z = (table_floor_z
+    let support_clear_z = table_floor_z
         + ctx.cfg.robot.gripper_tip_overhang_m
-        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64)
-        .min(
+        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64;
+    let min_safe_ee_z = if on_object {
+        // Clearance is certified from capsule surfaces, so add the finger capsules' radius.
+        let finger_radius = ctx
+            .cfg
+            .robot
+            .link_capsules
+            .iter()
+            .filter(|c| c.is_finger != 0)
+            .map(|c| c.radius_m as f64)
+            .fold(0.0, f64::max);
+        support_clear_z + finger_radius
+    } else {
+        support_clear_z.min(
             (top_z - 0.35 * slot.half_extents[2] as f64)
                 .max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005),
-        );
+        )
+    };
     let approach_clear =
         (skill.approach_clearance_m as f64).max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
 

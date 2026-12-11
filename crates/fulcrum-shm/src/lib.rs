@@ -4,7 +4,7 @@ pub mod ring;
 pub mod seqlock;
 
 pub use region::{
-    BlackboardLayout, CANCEL_SLOTS, CMD_RING_CAP, ClusterTableSnapshot, DeltaLogSnapshot,
+    BlackboardLayout, BusStalled, CANCEL_SLOTS, STALL_TIMEOUT, CMD_RING_CAP, ClusterTableSnapshot, DeltaLogSnapshot,
     ObjectTableSnapshot, RECEIPT_HISTORY_CAP, ReceiptHistorySnapshot, SHM_MAGIC, SHM_VERSION,
     ShmBus, SkillTableSnapshot, TraceRingSnapshot,
 };
@@ -41,7 +41,7 @@ mod tests {
             rec.cmd_id = got.cmd_id;
             rec.ok = 1;
             server.publish_receipt(rec);
-            let got_rec = client.find_receipt(i + 1).expect("receipt");
+            let got_rec = client.find_receipt(i + 1).unwrap().expect("receipt");
             assert_eq!(got_rec.cmd_id, i + 1);
         }
         let avg_ns = t0.elapsed().as_nanos() / (iters as u128);
@@ -82,9 +82,9 @@ mod tests {
 
         // Receipts stay readable by any number of clients (non-consuming).
         server.publish_receipt(CommandReceipt { cmd_id: a, ok: 1, ..Default::default() });
-        assert_eq!(client.find_receipt(a).map(|r| r.ok), Some(1));
-        assert_eq!(client.find_receipt(a).map(|r| r.ok), Some(1));
-        assert!(client.find_receipt(b).is_none());
+        assert_eq!(client.find_receipt(a).unwrap().map(|r| r.ok), Some(1));
+        assert_eq!(client.find_receipt(a).unwrap().map(|r| r.ok), Some(1));
+        assert!(client.find_receipt(b).unwrap().is_none());
 
         // Per-command cancel and the emergency-stop watermark.
         assert!(!server.is_cancelled(b));

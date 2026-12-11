@@ -25,6 +25,8 @@ pub const CMD_RING_CAP: usize = 32;
 pub const RECEIPT_HISTORY_CAP: usize = 64;
 /// Concurrent per-command cancel requests remembered (older requests are overwritten).
 pub const CANCEL_SLOTS: usize = 32;
+/// How long a polling client waits for a consistent snapshot before reporting a stalled writer.
+pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -336,16 +338,17 @@ impl ShmBus {
         self.layout().receipts.write(&snap);
     }
 
-    /// Client side: the receipt for `cmd_id`, if the kernel has finished it.
-    pub fn find_receipt(&self, cmd_id: u64) -> Option<CommandReceipt> {
-        let snap = self.layout().receipts.read();
-        snap.receipts.iter().find(|r| r.cmd_id == cmd_id && cmd_id != 0).copied()
+    /// Client side: the receipt for `cmd_id` if finished (`Ok(None)` while pending);
+    /// `Err` if the writer stalled mid-update (daemon crashed).
+    pub fn find_receipt(&self, cmd_id: u64) -> Result<Option<CommandReceipt>, BusStalled> {
+        let snap = self.layout().receipts.try_read(STALL_TIMEOUT).ok_or(BusStalled)?;
+        Ok(snap.receipts.iter().find(|r| r.cmd_id == cmd_id && cmd_id != 0).copied())
     }
 
     /// Highest command id with a published receipt (commands execute in FIFO order).
-    pub fn latest_receipt_id(&self) -> u64 {
-        let snap = self.layout().receipts.read();
-        snap.receipts.iter().map(|r| r.cmd_id).max().unwrap_or(0)
+    pub fn latest_receipt_id(&self) -> Result<u64, BusStalled> {
+        let snap = self.layout().receipts.try_read(STALL_TIMEOUT).ok_or(BusStalled)?;
+        Ok(snap.receipts.iter().map(|r| r.cmd_id).max().unwrap_or(0))
     }
 
     #[inline]
@@ -377,6 +380,18 @@ impl ShmBus {
                 || l.cancel_ids.iter().any(|c| c.load(Ordering::Acquire) == cmd_id))
     }
 }
+
+/// The kernel stopped mid-publication (crashed while writing shared memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusStalled;
+
+impl std::fmt::Display for BusStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Fulcrum bus stalled mid-update (daemon crashed?); restart fulcrum_daemon")
+    }
+}
+
+impl std::error::Error for BusStalled {}
 
 fn process_alive(pid: u64) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };

@@ -5,7 +5,7 @@ pub mod viewer;
 
 pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
 pub use scene::{
-    RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
+    ObjectShape, RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
     build_workcell_xml_full, default_home_q,
 };
 pub use scene_extras::{DrawerSpec, PourSpec, SceneExtras};
@@ -81,6 +81,7 @@ mod tests {
                 half_extents: [0.015, 0.015, 0.025],
                 mass_kg: 0.20,
                 rgba: [0.2, 0.6, 0.4, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "wide_slab".into(),
@@ -88,6 +89,7 @@ mod tests {
                 half_extents: [0.036, 0.036, 0.020],
                 mass_kg: 0.18,
                 rgba: [0.85, 0.3, 0.2, 1.0],
+                ..Default::default()
             },
         ];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
@@ -142,6 +144,7 @@ mod tests {
             half_extents: [0.026, 0.026, 0.025],
             mass_kg: 0.14,
             rgba: [0.85, 0.35, 0.20, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
         let cfg = default_kernel_config(backend.spec().clone()).unwrap();
@@ -195,6 +198,7 @@ mod tests {
                 half_extents: [0.042, 0.042, 0.025],
                 mass_kg: 0.40,
                 rgba: [0.22, 0.62, 0.42, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "top_cube".into(),
@@ -202,6 +206,7 @@ mod tests {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.28, 0.20, 1.0],
+                ..Default::default()
             },
         ];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
@@ -261,6 +266,7 @@ mod tests {
             half_extents: [0.024, 0.024, 0.024],
             mass_kg: 0.12,
             rgba: [0.85, 0.30, 0.20, 1.0],
+            ..Default::default()
         }];
         let mut f_backend = MujocoBackend::new(&flip_objs, 0.001).unwrap();
         let f_cfg = default_kernel_config(f_backend.spec().clone()).unwrap();
@@ -319,6 +325,7 @@ mod tests {
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
                 rgba: [0.22, 0.55, 0.85, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
@@ -326,6 +333,7 @@ mod tests {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.25, 0.22, 1.0],
+                ..Default::default()
             },
         ];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
@@ -439,6 +447,7 @@ mod tests {
             half_extents: [0.024, 0.024, 0.024],
             mass_kg: 0.12,
             rgba: [0.85, 0.30, 0.20, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new_with_preset(RobotPreset::Ur6Dof, &objs, 0.001).unwrap();
         assert_eq!(backend.spec().dof, 6, "expected auto-discovered 6-DoF arm");
@@ -500,6 +509,7 @@ mod tests {
             half_extents: [0.052, 0.018, 0.024], // 10.4 cm long x 3.6 cm wide: MUST align yaw!
             mass_kg: 0.14,
             rgba: [0.9, 0.3, 0.2, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new_benchmark(
             RobotPreset::FrankaPanda,
@@ -545,6 +555,7 @@ mod tests {
             half_extents: [0.068, 0.058, 0.028], // 13.6cm x 11.6cm (> 8cm gripper max!)
             mass_kg: 0.35,
             rgba: [0.55, 0.36, 0.85, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new_benchmark(
             RobotPreset::FrankaPanda,
@@ -717,6 +728,7 @@ mod tests {
                 half_extents: [0.052, 0.018, 0.024],
                 mass_kg: 0.14,
                 rgba: [0.90, 0.28, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "unknown_cube".into(),
@@ -724,6 +736,7 @@ mod tests {
                 half_extents: [0.026, 0.026, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.20, 0.68, 0.42, 1.0],
+                ..Default::default()
             },
         ];
         let yaws = vec![34.0_f64.to_radians(), 0.0];
@@ -804,6 +817,7 @@ mod tests {
                 half_extents: [0.020, 0.020, 0.024],
                 mass_kg: 0.10,
                 rgba: [0.90, 0.24, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "button_pad".into(),
@@ -811,6 +825,7 @@ mod tests {
                 half_extents: [0.030, 0.030, 0.018],
                 mass_kg: 0.80,
                 rgba: [0.22, 0.72, 0.32, 1.0],
+                ..Default::default()
             },
         ];
         let extras = SceneExtras {
@@ -894,6 +909,7 @@ mod tests {
                 half_extents: [0.055, 0.018, 0.025],
                 mass_kg: 0.14,
                 rgba: [0.85, 0.20, 0.20, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "big_crate".into(),
@@ -901,6 +917,7 @@ mod tests {
                 half_extents: [0.068, 0.062, 0.045],
                 mass_kg: 0.50,
                 rgba: [0.55, 0.30, 0.80, 1.0],
+                ..Default::default()
             },
         ];
         let extras = SceneExtras {

@@ -201,7 +201,7 @@ impl LazyShmSession {
     pub fn wait_receipt(&mut self, cmd_id: u64, timeout: Duration) -> Result<Value, String> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            if let Some(rec) = self.bus()?.find_receipt(cmd_id) {
+            if let Some(rec) = self.bus()?.find_receipt(cmd_id).map_err(|e| e.to_string())? {
                 return Ok(receipt_to_json(&rec));
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -213,7 +213,7 @@ impl LazyShmSession {
     /// (finished long ago; its receipt left the history window).
     pub fn command_status(&mut self, cmd_id: u64) -> Result<Value, String> {
         let bus = self.bus()?;
-        if let Some(rec) = bus.find_receipt(cmd_id) {
+        if let Some(rec) = bus.find_receipt(cmd_id).map_err(|e| e.to_string())? {
             let mut v = receipt_to_json(&rec);
             v["state"] = json!("done");
             return Ok(v);
@@ -222,7 +222,7 @@ impl LazyShmSession {
             "running"
         } else if bus.is_cancelled(cmd_id) {
             "cancelling"
-        } else if cmd_id > bus.latest_receipt_id() {
+        } else if cmd_id > bus.latest_receipt_id().map_err(|e| e.to_string())? {
             "queued"
         } else {
             "expired"

@@ -536,6 +536,10 @@ fn async_submit_observe_while_moving_reconcile_and_cancel() {
     assert_eq!(steps[0]["ok"], true);
     assert_eq!(steps[1]["skipped"], true, "second stack must be reconciled away: {}", steps[1]);
 
+    // 4. Unstacking: the top block is grasped clear of the block beneath it.
+    let unstack = mcp.call_tool_json("carry", json!({"label": "top_cube", "target_xyz": [0.40, -0.20, 0.024]}));
+    assert_eq!(unstack["ok"], true, "pick-from-stack failed: {unstack}");
+
     drop(mcp);
     drop(_daemon);
     let _ = std::fs::remove_dir_all(dir);

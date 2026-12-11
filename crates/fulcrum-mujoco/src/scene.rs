@@ -14,13 +14,45 @@ pub enum RobotPreset {
     Capsule7Dof,
 }
 
-#[derive(Clone, Debug)]
+/// Primitive used for an object's collision + visual geometry. `half_extents` is always the
+/// object's axis-aligned bounding box; each shape reads its dimensions from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectShape {
+    #[default]
+    Box,
+    /// Radius `half_extents[0]` (orange, apple, ball).
+    Sphere,
+    /// Upright: radius `half_extents[0]`, half height `half_extents[2]` (can, mug, plate, puck).
+    Cylinder,
+    /// Lying along local x: radius `half_extents[2]`, total half length `half_extents[0]`
+    /// (banana-like elongated produce, marker, bottle on its side).
+    Capsule,
+}
+
+impl ObjectShape {
+    /// MuJoCo `type` and `size` attribute values for a body-centered geom.
+    fn geom(self, he: [f64; 3]) -> (&'static str, String, &'static str) {
+        match self {
+            Self::Box => ("box", format!("{:.4} {:.4} {:.4}", he[0], he[1], he[2]), ""),
+            Self::Sphere => ("sphere", format!("{:.4}", he[0]), ""),
+            Self::Cylinder => ("cylinder", format!("{:.4} {:.4}", he[0], he[2]), ""),
+            Self::Capsule => (
+                "capsule",
+                format!("{:.4} {:.4}", he[2], (he[0] - he[2]).max(0.001)),
+                r#" euler="0 1.5708 0""#,
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct SceneObjectSpec {
     pub name: String,
     pub pos: [f64; 3],
     pub half_extents: [f64; 3],
     pub mass_kg: f64,
     pub rgba: [f32; 4],
+    pub shape: ObjectShape,
 }
 
 pub fn default_home_q(preset: RobotPreset) -> Vec<f64> {
@@ -48,10 +80,11 @@ fn build_objects_xml(objects: &[SceneObjectSpec], yaws_rad: &[f64]) -> String {
         let yaw = yaws_rad.get(i).copied().unwrap_or(0.0);
         let qw = (0.5 * yaw).cos();
         let qz = (0.5 * yaw).sin();
+        let (geom_type, size, orient) = o.shape.geom(o.half_extents);
         obj_xml.push_str(&format!(
             r#"    <body name="obj_{name}" pos="{x:.4} {y:.4} {z:.4}" quat="{qw:.5} 0 0 {qz:.5}">
       <freejoint name="free_{name}"/>
-      <geom name="geom_{name}" type="box" size="{hx:.4} {hy:.4} {hz:.4}" mass="{m:.4}"
+      <geom name="geom_{name}" type="{geom_type}" size="{size}"{orient} mass="{m:.4}"
             friction="1.1 0.02 0.002" condim="4" rgba="{r:.2} {g:.2} {b:.2} {a:.2}"/>
     </body>
 "#,
@@ -59,9 +92,6 @@ fn build_objects_xml(objects: &[SceneObjectSpec], yaws_rad: &[f64]) -> String {
             x = o.pos[0],
             y = o.pos[1],
             z = o.pos[2],
-            hx = o.half_extents[0],
-            hy = o.half_extents[1],
-            hz = o.half_extents[2],
             m = o.mass_kg,
             r = o.rgba[0],
             g = o.rgba[1],

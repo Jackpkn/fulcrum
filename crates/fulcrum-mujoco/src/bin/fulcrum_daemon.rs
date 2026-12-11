@@ -111,6 +111,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
                 rgba: [0.18, 0.48, 0.88, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
@@ -118,6 +119,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.95, 0.78, 0.15, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "brick_a".into(),
@@ -125,6 +127,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.92, 0.45, 0.16, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "top_cube".into(),
@@ -132,6 +135,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.24, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "base_block".into(),
@@ -139,6 +143,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.042, 0.042, 0.025],
                 mass_kg: 0.40,
                 rgba: [0.20, 0.68, 0.42, 1.0],
+                ..Default::default()
             },
         ],
         "flip" => vec![SceneObjectSpec {
@@ -147,6 +152,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
             half_extents: [0.024, 0.024, 0.024],
             mass_kg: 0.12,
             rgba: [0.92, 0.45, 0.16, 1.0],
+            ..Default::default()
         }],
         "blocker" => vec![
             SceneObjectSpec {
@@ -155,6 +161,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
                 rgba: [0.18, 0.48, 0.88, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
@@ -162,6 +169,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.95, 0.78, 0.15, 1.0],
+                ..Default::default()
             },
         ],
         _ => vec![
@@ -171,6 +179,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.045, 0.045, 0.025],
                 mass_kg: 0.35,
                 rgba: [0.20, 0.68, 0.42, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "top_cube".into(),
@@ -178,6 +187,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.24, 0.22, 1.0],
+                ..Default::default()
             },
         ],
     }
@@ -192,6 +202,7 @@ fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, 
                 half_extents: [0.052, 0.018, 0.024],
                 mass_kg: 0.14,
                 rgba: [0.90, 0.28, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "wide_crate".into(),
@@ -199,6 +210,7 @@ fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, 
                 half_extents: [0.068, 0.058, 0.028],
                 mass_kg: 0.38,
                 rgba: [0.55, 0.36, 0.85, 1.0],
+                ..Default::default()
             },
         ],
         _ => scene_objects(name),
