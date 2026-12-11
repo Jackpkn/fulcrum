@@ -16,7 +16,6 @@ pub struct LazyShmSession {
     path: PathBuf,
     bus: Option<ShmBus>,
     inode: Option<u64>,
-    next_cmd_id: u64,
     last_delta_seq: u64,
     viewer: Option<(PathBuf, SceneViewer)>,
 }
@@ -27,7 +26,6 @@ impl LazyShmSession {
             path: path.as_ref().to_path_buf(),
             bus: None,
             inode: None,
-            next_cmd_id: 1,
             last_delta_seq: 0,
             viewer: None,
         }
@@ -187,32 +185,65 @@ impl LazyShmSession {
         }))
     }
 
-    pub fn send_command(&mut self, mut cmd: CommandPacket, timeout: Duration) -> Result<Value, String> {
-        let cmd_id = self.next_cmd_id;
-        self.next_cmd_id += 1;
-        cmd.cmd_id = cmd_id;
+    /// Blocking call: submit `cmd`, then wait for its receipt.
+    pub fn send_command(&mut self, cmd: CommandPacket, timeout: Duration) -> Result<Value, String> {
+        let cmd_id = self.submit(cmd)?;
+        self.wait_receipt(cmd_id, timeout)
+    }
 
-        {
-            let bus = self.bus()?;
-            if !bus.push_command(cmd) {
-                return Err("SHM command ring full".to_string());
-            }
-        }
+    /// Enqueue `cmd` and return immediately with its bus-wide unique id.
+    pub fn submit(&mut self, cmd: CommandPacket) -> Result<u64, String> {
+        self.bus()?
+            .submit_command(cmd)
+            .ok_or_else(|| "SHM command ring full or bus contended".to_string())
+    }
 
+    pub fn wait_receipt(&mut self, cmd_id: u64, timeout: Duration) -> Result<Value, String> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            let popped = {
-                let bus = self.bus()?;
-                bus.pop_receipt()
-            };
-            if let Some(rec) = popped {
-                if rec.cmd_id == cmd_id {
-                    return Ok(receipt_to_json(&rec));
-                }
+            if let Some(rec) = self.bus()?.find_receipt(cmd_id) {
+                return Ok(receipt_to_json(&rec));
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         Err(format!("Timed out waiting for SHM receipt of cmd_id={cmd_id}"))
+    }
+
+    /// Non-blocking state of `cmd_id`: `done` (with receipt), `running`, `queued`, or `expired`
+    /// (finished long ago; its receipt left the history window).
+    pub fn command_status(&mut self, cmd_id: u64) -> Result<Value, String> {
+        let bus = self.bus()?;
+        if let Some(rec) = bus.find_receipt(cmd_id) {
+            let mut v = receipt_to_json(&rec);
+            v["state"] = json!("done");
+            return Ok(v);
+        }
+        let state = if bus.active_cmd() == cmd_id {
+            "running"
+        } else if bus.is_cancelled(cmd_id) {
+            "cancelling"
+        } else if cmd_id > bus.latest_receipt_id() {
+            "queued"
+        } else {
+            "expired"
+        };
+        Ok(json!({ "cmd_id": cmd_id, "state": state }))
+    }
+
+    /// Request cancellation; the kernel stops the motion (or skips the queued command) and holds.
+    pub fn cancel(&mut self, cmd_id: u64) -> Result<(), String> {
+        self.bus()?.request_cancel(cmd_id);
+        Ok(())
+    }
+
+    /// Cancel every command issued before this one (the running motion aborts within a control
+    /// tick, queued ones are skipped), then hold position. Callers must also halt their own job
+    /// queues so no new motion is submitted afterwards.
+    pub fn emergency_stop(&mut self, timeout: Duration) -> Result<Value, String> {
+        let cmd = CommandPacket { op: CommandOp::EmergencyStop as u32, ..CommandPacket::default() };
+        let cmd_id = self.submit(cmd)?;
+        self.bus()?.cancel_all_before(cmd_id);
+        self.wait_receipt(cmd_id, timeout)
     }
 
     pub fn get_traces(&mut self, cmd_id: u64, limit: usize) -> Result<Vec<TraceSummaryJson>, String> {
@@ -355,6 +386,7 @@ fn fault_name(kind: FaultKind) -> &'static str {
         FaultKind::GripperOccupied => "GripperOccupied",
         FaultKind::EmergencyStop => "EmergencyStop",
         FaultKind::MotionStalled => "MotionStalled",
+        FaultKind::Cancelled => "Cancelled",
     }
 }
 

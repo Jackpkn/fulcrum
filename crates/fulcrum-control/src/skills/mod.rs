@@ -118,6 +118,8 @@ pub struct SkillContext<'a> {
     pub verifier: &'a mut SweptVerifier,
     pub observer: &'a mut MomentumObserver,
     pub shm: Option<&'a ShmBus>,
+    /// Command being executed; motions abort with `Cancelled` when a client cancels it.
+    pub cmd_id: u64,
     pub held: Option<HeldVolume>,
     pub peak_force_n: f32,
     pub min_clearance_m: f32,
@@ -223,6 +225,18 @@ impl<'a> SkillContext<'a> {
             backend.step_torque(&tau, jaw);
         }
         self.publish_telemetry(backend, ControllerMode::SafeHold, Vector3::zeros(), fault);
+    }
+
+    /// Back straight up (jaws open) far enough that the fingers clear anything they were touching,
+    /// so perception sees the workspace unoccluded and a fresh plan can start from free space.
+    pub fn retreat_up(&mut self, backend: &mut dyn RobotBackend, contact: &[ObjectKey]) -> Result<(), SafetyFault> {
+        let fk = backend.forward_kinematics(&backend.state().q);
+        let lift = self.cfg.robot.gripper_finger_length_m + 4.0 * self.cfg.spatial.safety_clearance_m as f64;
+        let goal = fk.ee_pos + Vector3::new(0.0, 0.0, lift);
+        let (path, _) = self.plan_verified_to_pose(backend, goal, fk.ee_rot, ObjectKey::EMPTY, contact)?;
+        let open_w = self.cfg.robot.gripper_max_width_m;
+        self.execute_verified_path(backend, &path, open_w, contact, None, false, self.cfg.safety.default_force_limit_n)
+            .map(|_| ())
     }
 
     /// Open the jaws and forget the payload (failed lift plan, slip, snatch). Its pose stays

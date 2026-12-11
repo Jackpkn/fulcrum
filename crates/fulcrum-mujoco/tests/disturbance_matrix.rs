@@ -22,7 +22,7 @@ const START: [f64; 3] = [0.46, -0.10, 0.024];
 const HALF: f64 = 0.024;
 const CARRY_DEST: [f32; 3] = [0.40, 0.18, 0.024];
 /// Ratchet: raise this whenever a harness change adapts to more disturbances; never lower it.
-const MIN_ADAPTED: usize = 14;
+const MIN_ADAPTED: usize = 24;
 
 // ---------------------------------------------------------------------------------------------
 // Decorator: a RobotBackend that injects a scheduled human disturbance at a given control tick.

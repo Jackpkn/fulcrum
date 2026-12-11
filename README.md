@@ -66,6 +66,9 @@ Flags:
 - `--scene benchmark | arena | stack | flip | blocker`
 - `--perception rgbd | oracle` (default: `rgbd`, calibrated depth raycast with zero ground-truth peeking)
 - `--start-untagged` / `--randomize-seed <N>`
+- `--trace-log <path>` episode log, one JSON line per command (default `/tmp/fulcrum_trace.jsonl`)
+- `--skill-memory <path>` learned per-object grasp priors, persisted across restarts (default `~/.fulcrum/skills.json`, `""` disables)
+- `--report` print the failure report from `--trace-log` and exit
 
 ### 3. Connect Claude Code, Antigravity, or Cursor in One Command
 
@@ -83,8 +86,35 @@ python3 scripts/install_mcp.py --client antigravity --write
 
 ---
 
+## Async Control: Think While the Arm Moves
+
+Skill tools block until the motion finishes. To keep reasoning while the robot moves, use:
+
+- `submit` — `{skill, args}` or `{steps: [...]}`; returns a `job_id` immediately.
+- `status` — `queued | running | succeeded | failed | cancelled`, current step, per-step receipts.
+- `cancel` — stops the motion in flight within one control tick and holds; drops remaining steps.
+
+Before every step (in `submit` jobs and `execute_plan`) the live world is re-checked and steps whose
+goal already holds are skipped (`pick` of an already-held object, `carry`/`stack` already ON/INSIDE
+the target), so a plan made from a stale observation does not redo or undo work. `emergency_stop`
+bypasses the queue and cancels everything issued before it.
+
+## Self-Improvement Loop
+
+1. **Score:** `cargo test --release -p fulcrum-mujoco --test disturbance_matrix -- --nocapture`
+   moves objects while the VLM is thinking and mid-skill (approach, grasp, carry). It fails on any
+   silent failure (a success receipt the simulator disagrees with) and on a score below the
+   `MIN_ADAPTED` ratchet (currently 24/32; the other 8 are out of reach and must fault honestly).
+2. **Diagnose:** `fulcrum_daemon --report` (or the `get_harness_report` MCP tool) ranks failure
+   clusters `(skill → fault, link, failing stage)` from the persistent episode log.
+3. **Improve** the harness, keep the change only if the suite stays green, then raise `MIN_ADAPTED`.
+
+Per-object grasp learning (`SkillCache`) persists in `--skill-memory`, so experience survives restarts.
+
+---
+
 ## Verified Results
 
 All numbers below come from live runs on Apple Silicon (no mocked physics):
 
-- **Rust 1 kHz physics, affordance, memory & native MCP workspace:** **41 / 41 passing** (native `fulcrum_mcp` stdio JSON-RPC over SHM, native C11/Rust Set-of-Mark `capture_view`, dual-daemon `bimanual_parallel` execution & `SweptCollision` refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring).
+- **Rust 1 kHz physics, affordance, memory & native MCP workspace:** **46 / 46 passing** (human-disturbance matrix 24/32 adapted with zero silent failures, async submit/status/cancel with plan reconciliation, skill memory surviving daemon restart, native `fulcrum_mcp` stdio JSON-RPC over SHM, native C11/Rust Set-of-Mark `capture_view`, dual-daemon `bimanual_parallel` execution & `SweptCollision` refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring).

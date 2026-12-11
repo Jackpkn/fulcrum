@@ -237,6 +237,11 @@ impl<'a> SkillContext<'a> {
             let mut last_contact_force_n = 0.0f64;
 
             for step in 0..hard_tick_cap {
+                if self.shm.is_some_and(|b| b.is_cancelled(self.cmd_id)) {
+                    let fault = SafetyFault::simple(FaultKind::Cancelled);
+                    self.enter_safe_hold(backend, fault);
+                    return Err(fault);
+                }
                 let moving_target = live_track_key.is_some() && tracked_vel.norm() > 0.015;
                 let perceive_stride = if moving_target { 16 } else { 64 };
                 global_tick += 1;

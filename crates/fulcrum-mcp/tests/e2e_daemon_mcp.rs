@@ -43,9 +43,15 @@ fn daemon_binary() -> PathBuf {
 }
 
 fn spawn_daemon(scene: &str, perception: &str, shm_path: &Path, xml_path: &Path) -> ChildGuard {
+    // Each test owns its episode log and skill memory (never the user's ~/.fulcrum).
+    let dir = shm_path.parent().expect("test dir");
     let bin = daemon_binary();
     let mut child = Command::new(bin)
         .args([
+            "--trace-log",
+            &dir.join("trace.jsonl").to_string_lossy(),
+            "--skill-memory",
+            &dir.join("skills.json").to_string_lossy(),
             "--scene",
             scene,
             "--perception",
@@ -95,6 +101,9 @@ impl McpProc {
             .stderr(Stdio::piped());
         if let Some(xml) = xml_path {
             cmd.env("FULCRUM_SCENE_XML", xml);
+        }
+        if let Some(dir) = shm_path.parent() {
+            cmd.env("FULCRUM_TRACE_LOG", dir.join("trace.jsonl"));
         }
         if let Some((l, r)) = bimanual {
             cmd.env("FULCRUM_LEFT_SHM", l).env("FULCRUM_RIGHT_SHM", r);
@@ -451,4 +460,123 @@ fn pure_rgbd_daemon_carry_dry_run_and_press_and_bimanual() {
     drop(_dr);
     let _ = std::fs::remove_dir_all(dl);
     let _ = std::fs::remove_dir_all(dr);
+}
+
+fn wait_job(mcp: &mut McpProc, job_id: u64, timeout: Duration) -> Value {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let st = mcp.call_tool_json("status", json!({ "job_id": job_id }));
+        if matches!(st["state"].as_str(), Some("succeeded" | "failed" | "cancelled")) {
+            return st;
+        }
+        assert!(Instant::now() < deadline, "job {job_id} did not finish: {st}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn async_submit_observe_while_moving_reconcile_and_cancel() {
+    let (dir, shm, xml) = temp_paths("async");
+    let _daemon = spawn_daemon("stack", "oracle", &shm, &xml);
+    let mut mcp = McpProc::spawn(&shm, Some(&xml), None);
+
+    // 1. Submit returns at once; the VLM keeps observing while the arm moves; cancel stops the
+    //    motion in flight.
+    let carry = json!({"skill": "carry", "args": {"label": "top_cube", "target_xyz": [0.40, -0.25, 0.024]}});
+    let t0 = Instant::now();
+    let job1 = mcp.call_tool_json("submit", carry)["job_id"].as_u64().expect("job_id");
+    assert!(t0.elapsed() < Duration::from_millis(500), "submit blocked: {:?}", t0.elapsed());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let st = mcp.call_tool_json("status", json!({ "job_id": job1 }));
+        let world = mcp.call_tool_json("observe_world", json!({}));
+        assert!(world["objects"].as_array().is_some(), "observe_world must work mid-motion");
+        if !st["active_cmd_id"].is_null() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "carry never started: {st}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    let t_cancel = Instant::now();
+    mcp.call_tool_json("cancel", json!({ "job_id": job1 }));
+    let cancelled = wait_job(&mut mcp, job1, Duration::from_secs(10));
+    assert!(t_cancel.elapsed() < Duration::from_secs(2), "cancel too slow: {:?}", t_cancel.elapsed());
+    assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["steps_executed"][0]["fault"]["kind"], "Cancelled");
+
+    // 2. Emergency stop halts the running job AND everything queued behind it.
+    let carry = json!({"skill": "carry", "args": {"label": "top_cube", "target_xyz": [0.40, -0.25, 0.024]}});
+    let running = mcp.call_tool_json("submit", carry.clone())["job_id"].as_u64().unwrap();
+    let queued = mcp.call_tool_json("submit", carry)["job_id"].as_u64().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while mcp.call_tool_json("status", json!({ "job_id": running }))["active_cmd_id"].is_null() {
+        assert!(Instant::now() < deadline, "carry never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    mcp.call_tool_json("emergency_stop", json!({}));
+    for job in [running, queued] {
+        let st = wait_job(&mut mcp, job, Duration::from_secs(10));
+        assert_eq!(st["state"], "cancelled", "job {job} kept going after e-stop: {st}");
+    }
+    let mode_after = mcp.call_tool_json("observe_world", json!({}))["telemetry"]["mode"].clone();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(mcp.call_tool_json("status", json!({}))["jobs"][0]["active_cmd_id"], Value::Null);
+    assert_eq!(mcp.call_tool_json("observe_world", json!({}))["telemetry"]["mode"], mode_after);
+
+    // 3. After a cancel/e-stop the arm accepts new work; a duplicated step whose goal already holds is
+    //    reconciled away instead of re-executed.
+    let stack = json!({"skill": "stack", "args": {"top_label": "top_cube", "base_label": "base_block"}});
+    let job2 = mcp.call_tool_json("submit", json!({ "steps": [stack.clone(), stack] }))["job_id"]
+        .as_u64()
+        .unwrap();
+    let done = wait_job(&mut mcp, job2, Duration::from_secs(120));
+    assert_eq!(done["state"], "succeeded", "{done}");
+    let steps = done["steps_executed"].as_array().unwrap();
+    assert_eq!(steps[0]["ok"], true);
+    assert_eq!(steps[1]["skipped"], true, "second stack must be reconciled away: {}", steps[1]);
+
+    drop(mcp);
+    drop(_daemon);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn skill_memory_survives_restart_and_episode_report_ranks_failures() {
+    let (dir, shm, xml) = temp_paths("persist");
+    let top_hash = format!("0x{:x}", class_hash("top_cube"));
+    {
+        let _daemon = spawn_daemon("stack", "oracle", &shm, &xml);
+        let mut mcp = McpProc::spawn(&shm, Some(&xml), None);
+        let rec = mcp.call_tool_json("stack", json!({"top_label": "top_cube", "base_label": "base_block"}));
+        assert_eq!(rec["ok"], true, "stack failed: {rec}");
+        let bad = mcp.call_tool_json("pick", json!({"label": "ghost_object"}));
+        assert_eq!(bad["ok"], false);
+
+        let resp = mcp.call_tool("get_harness_report", json!({}));
+        let md = resp["result"]["content"][0]["text"].as_str().expect("markdown");
+        assert!(md.contains("| stack | 1 | 100 |"), "{md}");
+        assert!(md.contains("pick → InvalidTarget"), "{md}");
+    }
+
+    // Learned grasp priors were written to disk and come back after a daemon restart.
+    let saved: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(dir.join("skills.json")).unwrap()).unwrap();
+    assert!(saved.iter().any(|e| e["successes"].as_u64().unwrap_or(0) >= 1), "{saved:?}");
+    let _daemon = spawn_daemon("stack", "oracle", &shm, &xml);
+    let mut mcp = McpProc::spawn(&shm, Some(&xml), None);
+    let world = mcp.call_tool_json("observe_world", json!({}));
+    let restored = world["skills"].as_array().unwrap().iter().any(|s| s["class_hash"] == top_hash && s["successes"].as_u64() >= Some(1));
+    assert!(restored, "skill memory not restored: {}", world["skills"]);
+
+    // The same report is available offline to a coding agent.
+    let out = Command::new(daemon_binary())
+        .args(["--report", "--trace-log", &dir.join("trace.jsonl").to_string_lossy()])
+        .output()
+        .expect("run --report");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("## Failure clusters"), "{text}");
+
+    drop(mcp);
+    drop(_daemon);
+    let _ = std::fs::remove_dir_all(dir);
 }

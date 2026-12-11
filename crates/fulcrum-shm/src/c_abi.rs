@@ -119,14 +119,15 @@ pub extern "C" fn fulcrum_shm_push_command(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn fulcrum_shm_pop_receipt(
+pub extern "C" fn fulcrum_shm_find_receipt(
     handle: *const ShmBus,
+    cmd_id: u64,
     out: *mut CommandReceipt,
 ) -> i32 {
     if handle.is_null() || out.is_null() {
         return -1;
     }
-    match unsafe { &*handle }.pop_receipt() {
+    match unsafe { &*handle }.find_receipt(cmd_id) {
         Some(r) => {
             unsafe {
                 *out = r;

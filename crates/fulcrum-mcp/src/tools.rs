@@ -2,9 +2,10 @@
 
 use crate::bimanual::{BimanualSession, opt_vec3, req_vec3};
 use crate::capture::capture_view_native;
+use crate::jobs::{Blocking, JobQueue, run_plan};
 use crate::predicates::enrich_world_state;
 use crate::shm_client::{LazyShmSession, build_tag_cmd, make_key};
-use fulcrum_types::{CommandOp, CommandPacket, ObjectKey};
+use fulcrum_types::{CommandOp, CommandPacket, HarnessReport, ObjectKey};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -186,7 +187,7 @@ pub fn all_tools() -> Value {
         },
         {
             "name": "execute_plan",
-            "description": "Execute a multi-step sequence of Fulcrum 1 kHz skills continuously with zero VLM pause between steps.",
+            "description": "Execute a multi-step sequence of skills and wait for the result. Steps whose goal already holds in the live world are skipped; stops at the first failure. Use `submit` to run the same plan without blocking.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -204,6 +205,40 @@ pub fn all_tools() -> Value {
                 },
                 "required": ["steps"]
             }
+        },
+        {
+            "name": "submit",
+            "description": "Start a skill or plan WITHOUT waiting and return a job_id at once, so you can keep observing and reasoning while the arm moves. Pass {skill, args} or {steps:[{skill,args}]}. Before each step the live world is re-checked and steps whose goal already holds are skipped.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "skill": {"type": "string"},
+                    "args": {"type": "object"},
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"skill": {"type": "string"}, "args": {"type": "object"}},
+                            "required": ["skill", "args"]
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "status",
+            "description": "Progress of a submitted job (queued/running/succeeded/failed/cancelled, current step, per-step receipts). Omit job_id to list all jobs.",
+            "inputSchema": {"type": "object", "properties": {"job_id": {"type": "integer"}}}
+        },
+        {
+            "name": "cancel",
+            "description": "Cancel a submitted job: the motion in progress stops within milliseconds and the arm holds; remaining steps are dropped.",
+            "inputSchema": {"type": "object", "properties": {"job_id": {"type": "integer"}}, "required": ["job_id"]}
+        },
+        {
+            "name": "get_harness_report",
+            "description": "Markdown report from the persistent episode log: per-skill success rates and failure clusters (skill, fault, link, failing stage) ranked by frequency. Use it to decide what to retry differently or what the harness must improve.",
+            "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "emergency_stop",
@@ -269,6 +304,7 @@ pub fn all_tools() -> Value {
 pub fn handle_rpc(
     session: &mut LazyShmSession,
     bimanual: &BimanualSession,
+    jobs: &JobQueue,
     msg: &Value,
 ) -> Option<Value> {
     let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
@@ -286,7 +322,7 @@ pub fn handle_rpc(
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match call_tool(session, bimanual, name, &args) {
+            match call_tool(session, bimanual, jobs, name, &args) {
                 Ok(tool_result) => return Some(json!({ "jsonrpc": "2.0", "id": req_id, "result": tool_result })),
                 Err(err) => {
                     return Some(json!({
@@ -314,6 +350,7 @@ pub fn handle_rpc(
 fn call_tool(
     session: &mut LazyShmSession,
     bimanual: &BimanualSession,
+    jobs: &JobQueue,
     name: &str,
     args: &Value,
 ) -> Result<Value, String> {
@@ -325,214 +362,29 @@ fn call_tool(
         return capture_view_native(session, args);
     }
 
+    if let Some(packet) = skill_packet(name, args)? {
+        let receipt = session.send_command(packet, CMD_TIMEOUT)?;
+        return Ok(json!({ "content": [{ "type": "text", "text": receipt.to_string() }] }));
+    }
+
     let payload = match name {
         "observe_world" => enrich_world_state(session.observe_world()?),
-        "tag_object" => {
-            let cid = args.get("cluster_id").and_then(|v| v.as_u64()).ok_or("Missing cluster_id")? as u32;
-            let lbl = req_str(args, "label")?;
-            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let mat = args.get("material").and_then(|v| v.as_str()).unwrap_or("unknown");
-            let frag = args.get("fragility").and_then(|v| v.as_f64()).unwrap_or(0.3);
-            let is_cont = args.get("is_container").and_then(|v| v.as_bool()).unwrap_or(false);
-            let has_liq = args.get("has_liquid").and_then(|v| v.as_bool()).unwrap_or(false);
-            session.send_command(build_tag_cmd(cid, lbl, inst, mat, frag, is_cont, has_liq), CMD_TIMEOUT)?
-        }
-        "pick" => {
-            let lbl = req_str(args, "label")?;
-            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Pick as u32,
-                    primary: make_key(lbl, inst),
-                    allow_auto_clear_blocker: auto,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "place" => {
-            let xyz = req_vec3(args, "xyz")?;
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::PlaceAtPose as u32,
-                    target_pos: xyz,
-                    upright_lock: 1,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "stack" => {
-            let top = req_str(args, "top_label")?;
-            let base = req_str(args, "base_label")?;
-            let top_i = args.get("top_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let base_i = args.get("base_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Stack as u32,
-                    primary: make_key(top, top_i),
-                    secondary: make_key(base, base_i),
-                    allow_auto_clear_blocker: auto,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "flip" => {
-            let lbl = req_str(args, "label")?;
-            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let ax = opt_vec3(args, "axis").unwrap_or([1.0, 0.0, 0.0]);
-            let ang = args.get("angle_rad").and_then(|v| v.as_f64()).unwrap_or(std::f64::consts::PI) as f32;
-            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Flip as u32,
-                    primary: make_key(lbl, inst),
-                    target_axis: ax,
-                    angle_rad: ang,
-                    allow_auto_clear_blocker: auto,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "push" => {
-            let lbl = req_str(args, "label")?;
-            let xyz = req_vec3(args, "target_xyz")?;
-            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Push as u32,
-                    primary: make_key(lbl, inst),
-                    target_pos: xyz,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "pour" => {
-            let src = req_str(args, "source_label")?;
-            let dst = req_str(args, "target_label")?;
-            let si = args.get("source_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let ti = args.get("target_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let ang = args.get("angle_rad").and_then(|v| v.as_f64()).unwrap_or(1.82) as f32;
-            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Pour as u32,
-                    primary: make_key(src, si),
-                    secondary: make_key(dst, ti),
-                    angle_rad: ang,
-                    allow_auto_clear_blocker: auto,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "pull_articulated" => {
-            let h = req_str(args, "handle_label")?;
-            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let ax = opt_vec3(args, "pull_axis_hint").unwrap_or([0.0, -1.0, 0.0]);
-            let dist = args.get("distance_m").and_then(|v| v.as_f64()).unwrap_or(0.12) as f32;
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::PullArticulated as u32,
-                    primary: make_key(h, inst),
-                    target_axis: ax,
-                    angle_rad: dist,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "carry" => {
-            let lbl = req_str(args, "label")?;
-            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let ti = args.get("target_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let sec = args
-                .get("target_label")
-                .and_then(|v| v.as_str())
-                .map(|t| make_key(t, ti))
-                .unwrap_or(ObjectKey::EMPTY);
-            let tpos = opt_vec3(args, "target_xyz").unwrap_or([0.0; 3]);
-            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Carry as u32,
-                    primary: make_key(lbl, inst),
-                    secondary: sec,
-                    target_pos: tpos,
-                    allow_auto_clear_blocker: auto,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "press" => {
-            let lbl = req_str(args, "label")?;
-            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let ax = opt_vec3(args, "axis").unwrap_or([0.0, 0.0, -1.0]);
-            let force_n = args.get("force_n").and_then(|v| v.as_f64()).unwrap_or(5.0) as f32;
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Press as u32,
-                    primary: make_key(lbl, inst),
-                    target_axis: ax,
-                    angle_rad: force_n,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
-        "insert" => {
-            let src = req_str(args, "source_label")?;
-            let dst = req_str(args, "receptacle_label")?;
-            let si = args.get("source_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let ti = args.get("receptacle_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
-            session.send_command(
-                CommandPacket {
-                    op: CommandOp::Insert as u32,
-                    primary: make_key(src, si),
-                    secondary: make_key(dst, ti),
-                    allow_auto_clear_blocker: auto,
-                    ..CommandPacket::default()
-                },
-                CMD_TIMEOUT,
-            )?
-        }
         "execute_plan" => {
             let steps = args.get("steps").and_then(|v| v.as_array()).ok_or("Missing steps array")?;
-            let mut results = Vec::new();
-            let mut all_ok = true;
-            for st in steps {
-                let st_name = st.get("skill").and_then(|v| v.as_str()).unwrap_or("");
-                let st_args = st.get("args").cloned().unwrap_or_else(|| json!({}));
-                let sub = call_tool(session, bimanual, st_name, &st_args)?;
-                let txt = sub["content"][0]["text"].as_str().unwrap_or("{}");
-                let mut sub_payload: Value = serde_json::from_str(txt).unwrap_or_else(|_| json!({}));
-                if let Some(m) = sub_payload.as_object_mut() {
-                    m.insert("skill".to_string(), Value::String(st_name.to_string()));
-                }
-                let step_ok = sub_payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                results.push(sub_payload);
-                if !step_ok {
-                    all_ok = false;
-                    break;
-                }
-            }
-            let ew = enrich_world_state(session.observe_world()?);
-            json!({
-                "ok": all_ok,
-                "steps_executed": results,
-                "gripper_state": ew["gripper_state"],
-                "containment": ew["containment"],
-            })
+            run_plan(session, steps, &Blocking)
         }
+        "submit" => jobs.submit(args)?,
+        "status" => jobs.status(args.get("job_id").and_then(|v| v.as_u64()))?,
+        "cancel" => jobs.cancel(args.get("job_id").and_then(|v| v.as_u64()).ok_or("Missing job_id")?)?,
         "emergency_stop" => {
-            session.send_command(CommandPacket { op: CommandOp::EmergencyStop as u32, ..CommandPacket::default() }, CMD_TIMEOUT)?
+            jobs.halt_all();
+            session.emergency_stop(CMD_TIMEOUT)?
+        }
+        "get_harness_report" => {
+            let path = std::env::var("FULCRUM_TRACE_LOG").unwrap_or_else(|_| "/tmp/fulcrum_trace.jsonl".into());
+            let log = std::fs::read_to_string(&path).map_err(|e| format!("cannot read episode log {path}: {e}"))?;
+            let report = HarnessReport::from_jsonl(&log);
+            return Ok(json!({ "content": [{ "type": "text", "text": report.to_markdown() }] }));
         }
         "get_trace" => {
             let cmd_id = args.get("cmd_id").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -543,6 +395,166 @@ fn call_tool(
         other => return Err(format!("Unknown tool: {other}")),
     };
     Ok(json!({ "content": [{ "type": "text", "text": payload.to_string() }] }))
+}
+
+/// Kernel command for a skill tool, or `None` if `name` is not a kernel skill. Shared by the
+/// blocking tools and async `submit`, so each skill's argument mapping lives in one place.
+pub fn skill_packet(name: &str, args: &Value) -> Result<Option<CommandPacket>, String> {
+    let packet = match name {
+        "tag_object" => {
+            let cid = args.get("cluster_id").and_then(|v| v.as_u64()).ok_or("Missing cluster_id")? as u32;
+            let lbl = req_str(args, "label")?;
+            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let mat = args.get("material").and_then(|v| v.as_str()).unwrap_or("unknown");
+            let frag = args.get("fragility").and_then(|v| v.as_f64()).unwrap_or(0.3);
+            let is_cont = args.get("is_container").and_then(|v| v.as_bool()).unwrap_or(false);
+            let has_liq = args.get("has_liquid").and_then(|v| v.as_bool()).unwrap_or(false);
+            build_tag_cmd(cid, lbl, inst, mat, frag, is_cont, has_liq)
+        }
+        "pick" => {
+            let lbl = req_str(args, "label")?;
+            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
+            CommandPacket {
+                op: CommandOp::Pick as u32,
+                primary: make_key(lbl, inst),
+                allow_auto_clear_blocker: auto,
+                ..CommandPacket::default()
+            }
+        }
+        "place" => {
+            let xyz = req_vec3(args, "xyz")?;
+            CommandPacket {
+                op: CommandOp::PlaceAtPose as u32,
+                target_pos: xyz,
+                upright_lock: 1,
+                ..CommandPacket::default()
+            }
+        }
+        "stack" => {
+            let top = req_str(args, "top_label")?;
+            let base = req_str(args, "base_label")?;
+            let top_i = args.get("top_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let base_i = args.get("base_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
+            CommandPacket {
+                op: CommandOp::Stack as u32,
+                primary: make_key(top, top_i),
+                secondary: make_key(base, base_i),
+                allow_auto_clear_blocker: auto,
+                ..CommandPacket::default()
+            }
+        }
+        "flip" => {
+            let lbl = req_str(args, "label")?;
+            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ax = opt_vec3(args, "axis").unwrap_or([1.0, 0.0, 0.0]);
+            let ang = args.get("angle_rad").and_then(|v| v.as_f64()).unwrap_or(std::f64::consts::PI) as f32;
+            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
+            CommandPacket {
+                op: CommandOp::Flip as u32,
+                primary: make_key(lbl, inst),
+                target_axis: ax,
+                angle_rad: ang,
+                allow_auto_clear_blocker: auto,
+                ..CommandPacket::default()
+            }
+        }
+        "push" => {
+            let lbl = req_str(args, "label")?;
+            let xyz = req_vec3(args, "target_xyz")?;
+            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            CommandPacket {
+                op: CommandOp::Push as u32,
+                primary: make_key(lbl, inst),
+                target_pos: xyz,
+                ..CommandPacket::default()
+            }
+        }
+        "pour" => {
+            let src = req_str(args, "source_label")?;
+            let dst = req_str(args, "target_label")?;
+            let si = args.get("source_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ti = args.get("target_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ang = args.get("angle_rad").and_then(|v| v.as_f64()).unwrap_or(1.82) as f32;
+            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
+            CommandPacket {
+                op: CommandOp::Pour as u32,
+                primary: make_key(src, si),
+                secondary: make_key(dst, ti),
+                angle_rad: ang,
+                allow_auto_clear_blocker: auto,
+                ..CommandPacket::default()
+            }
+        }
+        "pull_articulated" => {
+            let h = req_str(args, "handle_label")?;
+            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ax = opt_vec3(args, "pull_axis_hint").unwrap_or([0.0, -1.0, 0.0]);
+            let dist = args.get("distance_m").and_then(|v| v.as_f64()).unwrap_or(0.12) as f32;
+            CommandPacket {
+                op: CommandOp::PullArticulated as u32,
+                primary: make_key(h, inst),
+                target_axis: ax,
+                angle_rad: dist,
+                ..CommandPacket::default()
+            }
+        }
+        "carry" => {
+            let lbl = req_str(args, "label")?;
+            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ti = args.get("target_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let sec = args
+                .get("target_label")
+                .and_then(|v| v.as_str())
+                .map(|t| make_key(t, ti))
+                .unwrap_or(ObjectKey::EMPTY);
+            // A destination is required; a malformed `target_xyz` is an error, never the origin.
+            let tpos = if args.get("target_xyz").is_some() || sec.is_empty() {
+                req_vec3(args, "target_xyz")?
+            } else {
+                [0.0; 3]
+            };
+            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
+            CommandPacket {
+                op: CommandOp::Carry as u32,
+                primary: make_key(lbl, inst),
+                secondary: sec,
+                target_pos: tpos,
+                allow_auto_clear_blocker: auto,
+                ..CommandPacket::default()
+            }
+        }
+        "press" => {
+            let lbl = req_str(args, "label")?;
+            let inst = args.get("instance_id").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ax = opt_vec3(args, "axis").unwrap_or([0.0, 0.0, -1.0]);
+            let force_n = args.get("force_n").and_then(|v| v.as_f64()).unwrap_or(5.0) as f32;
+            CommandPacket {
+                op: CommandOp::Press as u32,
+                primary: make_key(lbl, inst),
+                target_axis: ax,
+                angle_rad: force_n,
+                ..CommandPacket::default()
+            }
+        }
+        "insert" => {
+            let src = req_str(args, "source_label")?;
+            let dst = req_str(args, "receptacle_label")?;
+            let si = args.get("source_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let ti = args.get("receptacle_instance").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let auto = u8::from(args.get("allow_auto_clear").and_then(|v| v.as_bool()).unwrap_or(true));
+            CommandPacket {
+                op: CommandOp::Insert as u32,
+                primary: make_key(src, si),
+                secondary: make_key(dst, ti),
+                allow_auto_clear_blocker: auto,
+                ..CommandPacket::default()
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(packet))
 }
 
 fn req_str<'a>(args: &'a Value, k: &str) -> Result<&'a str, String> {
@@ -576,12 +588,13 @@ mod tests {
 
         let mut session = LazyShmSession::new(&shm_path);
         let bimanual = BimanualSession::from_env();
+        let jobs = JobQueue::spawn(&shm_path.to_string_lossy());
 
-        let init = handle_rpc(&mut session, &bimanual, &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
+        let init = handle_rpc(&mut session, &bimanual, &jobs, &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
             .expect("init response");
         assert_eq!(init["result"]["serverInfo"]["name"], "fulcrum-mcp");
 
-        let tools = handle_rpc(&mut session, &bimanual, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        let tools = handle_rpc(&mut session, &bimanual, &jobs, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
             .expect("tools/list");
         let list = tools["result"]["tools"].as_array().expect("tool array");
         assert!(list.iter().any(|t| t["name"] == "observe_world"));
@@ -590,6 +603,7 @@ mod tests {
         let obs = handle_rpc(
             &mut session,
             &bimanual,
+            &jobs,
             &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "observe_world", "arguments": {}}}),
         )
         .expect("observe_world");
@@ -600,17 +614,21 @@ mod tests {
         // Simulate daemon replying on SHM for a tag_object call.
         std::thread::scope(|s| {
             s.spawn(|| {
-                while server.pop_command().is_none() {
+                let cmd = loop {
+                    if let Some(c) = server.pop_command() {
+                        break c;
+                    }
                     std::thread::sleep(Duration::from_millis(1));
-                }
+                };
                 let mut rec = CommandReceipt::default();
-                rec.cmd_id = 1;
+                rec.cmd_id = cmd.cmd_id;
                 rec.ok = 1;
-                assert!(server.push_receipt(rec));
+                server.publish_receipt(rec);
             });
             let tag_resp = handle_rpc(
                 &mut session,
                 &bimanual,
+                &jobs,
                 &json!({
                     "jsonrpc": "2.0",
                     "id": 4,

@@ -30,7 +30,73 @@ pub fn object_grasp_yaw_rad(quat_world: [f32; 4], half_extents: [f32; 3]) -> f64
     yaw
 }
 
+/// Pick with bounded recovery: when an attempt fails on contact/stall/miss AND perception shows
+/// the target moved meanwhile (someone nudged it), back off, re-observe and re-plan once. Faults
+/// with a static target are returned immediately, so real obstructions still fail fast.
 pub fn execute_pick(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+) -> Result<(), SafetyFault> {
+    let now_ns = backend.state().timestamp_ns;
+    let before = ctx
+        .mem
+        .objects
+        .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?
+        .pos_world;
+    let t_fail = std::time::Instant::now();
+    let fault = match pick_once(ctx, backend, target_key, requested_mode) {
+        Err(f) if ctx.held.is_none() && disturbance_recoverable(f.kind) => f,
+        done => return done,
+    };
+    // Back off; a cancel during the retreat wins, any other retreat problem reports the original.
+    match ctx.retreat_up(backend, &[target_key]) {
+        Err(f) if f.kind == FaultKind::Cancelled => return Err(f),
+        Err(_) => return Err(fault),
+        Ok(()) => {}
+    }
+    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    let now_ns = backend.state().timestamp_ns;
+    let Ok(after) = ctx
+        .mem
+        .objects
+        .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)
+        .map(|s| s.pos_world)
+    else {
+        return Err(fault);
+    };
+    let moved_m = (0..3).map(|i| (after[i] - before[i]).powi(2)).sum::<f32>().sqrt();
+    if moved_m <= 2.0 * ctx.cfg.spatial.voxel_size_m {
+        return Err(fault);
+    }
+    // Keep the first failure visible to the episode log even if the retry succeeds (it may be
+    // the arm's own shove rather than a human): the report counts `retry:*` stages.
+    ctx.mem.deltas.push(
+        now_ns,
+        DeltaEventKind::SafetyFaultRaised,
+        target_key,
+        ObjectKey::EMPTY,
+        after,
+        moved_m,
+        fault.kind,
+    );
+    ctx.trace.push_stage(&format!("retry:{:?}", fault.kind), t_fail.elapsed().as_micros() as u64, 0);
+    pick_once(ctx, backend, target_key, requested_mode)
+}
+
+fn disturbance_recoverable(kind: FaultKind) -> bool {
+    matches!(
+        kind,
+        FaultKind::MotionStalled
+            | FaultKind::SweptCollision
+            | FaultKind::ForceLimitExceeded
+            | FaultKind::GripperEmpty
+            | FaultKind::SlipDetected
+    )
+}
+
+fn pick_once(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,

@@ -1,10 +1,12 @@
 pub mod config;
+pub mod episode;
 pub mod fault;
 pub mod hash;
 pub mod state;
 pub mod trace;
 
 pub use config::{KernelConfig, LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
+pub use episode::{EpisodeRecord, HarnessReport, op_name};
 pub use fault::{FaultKind, SafetyFault};
 pub use hash::{ObjectKey, class_hash};
 pub use state::{

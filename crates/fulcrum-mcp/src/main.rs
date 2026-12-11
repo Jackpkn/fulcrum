@@ -2,6 +2,7 @@
 
 mod bimanual;
 mod capture;
+mod jobs;
 mod png;
 mod predicates;
 mod shm_client;
@@ -23,6 +24,7 @@ fn main() {
     let cli = Cli::parse();
     let mut session = LazyShmSession::new(&cli.shm_path);
     let bimanual = BimanualSession::from_env();
+    let jobs = jobs::JobQueue::spawn(&cli.shm_path);
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -41,7 +43,7 @@ fn main() {
                 continue;
             }
         };
-        if let Some(resp) = tools::handle_rpc(&mut session, &bimanual, &msg) {
+        if let Some(resp) = tools::handle_rpc(&mut session, &bimanual, &jobs, &msg) {
             if let Ok(serialized) = serde_json::to_string(&resp) {
                 let _ = writeln!(out, "{serialized}");
                 let _ = out.flush();

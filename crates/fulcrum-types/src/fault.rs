@@ -22,6 +22,8 @@ pub enum FaultKind {
     EmergencyStop = 11,
     /// A commanded waypoint stopped making progress (obstruction, unreachable contact, stale goal).
     MotionStalled = 12,
+    /// The client cancelled the command (queued or mid-motion); the arm holds its pose.
+    Cancelled = 13,
 }
 
 /// Fixed-size `#[repr(C)]` safety fault packet suitable for zero-copy shared memory.
