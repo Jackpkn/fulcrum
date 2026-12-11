@@ -26,7 +26,11 @@ pub struct LinkCapsule {
 
 impl LinkCapsule {
     pub fn name_str(&self) -> &str {
-        let len = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        let len = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.name.len());
         std::str::from_utf8(&self.name[..len]).unwrap_or("link")
     }
 }
@@ -52,6 +56,12 @@ pub struct RobotSpec {
     /// Auto-derived lateral half-width of the gripper palm housing.
     pub palm_half_width_m: f64,
     pub link_capsules: Vec<LinkCapsule>,
+    /// Configuration-invariant bound on the distance from joint `i`'s axis to any collision point
+    /// it moves (derived from the kinematic model). Any robot point's speed is bounded by
+    /// `sum_i |qdot_i| * joint_sweep_radius_m[i]`, which makes continuous collision checks sound.
+    pub joint_sweep_radius_m: Vec<f64>,
+    /// Same bound restricted to the end-effector site (used to bound held-payload motion).
+    pub joint_ee_radius_m: Vec<f64>,
     pub workspace_min_m: [f64; 3],
     pub workspace_max_m: [f64; 3],
 }
@@ -80,8 +90,25 @@ impl RobotSpec {
                 return Err(format!("joint {i}: non-positive torque/velocity limit"));
             }
         }
+        if self.joint_sweep_radius_m.len() != self.dof || self.joint_ee_radius_m.len() != self.dof {
+            return Err("joint sweep radius vectors must match dof".to_string());
+        }
+        if self
+            .joint_sweep_radius_m
+            .iter()
+            .chain(self.joint_ee_radius_m.iter())
+            .any(|r| !r.is_finite() || *r < 0.0)
+            || self.joint_sweep_radius_m.iter().all(|r| *r <= 0.0)
+        {
+            return Err(
+                "joint sweep radii must be finite, non-negative, and not all zero".to_string(),
+            );
+        }
         if self.link_capsules.is_empty() {
-            return Err("link_capsules cannot be empty (collision safety requires robot geometry)".to_string());
+            return Err(
+                "link_capsules cannot be empty (collision safety requires robot geometry)"
+                    .to_string(),
+            );
         }
         Ok(())
     }
@@ -94,6 +121,8 @@ pub struct SpatialConfig {
     pub voxel_size_m: f32,
     /// Number of voxel cells around occupied points over which signed distance is maintained.
     pub esdf_truncation_cells: i32,
+    /// 1-sigma depth/tracking measurement noise (m).
+    pub tracking_sigma_m: f32,
     /// Minimum swept-volume surface clearance required to approve motion (m).
     pub safety_clearance_m: f32,
     /// Step resolution used when sweeping capsules along trajectory segments (m).
@@ -121,19 +150,20 @@ impl SpatialConfig {
             || controller_pos_tol_m <= 0.0
             || min_object_feature_m <= 0.0
         {
-            return Err("all sensor/geometry derivation inputs must be strictly positive".to_string());
+            return Err(
+                "all sensor/geometry derivation inputs must be strictly positive".to_string(),
+            );
         }
         // Nyquist-aligned voxel pitch: coarse enough to bridge depth spacing, fine enough for min feature.
-        let voxel_size_m = (2.0 * depth_pixel_spacing_m).clamp(
-            0.25 * min_object_feature_m,
-            0.5 * min_object_feature_m,
-        );
+        let voxel_size_m = (2.0 * depth_pixel_spacing_m)
+            .clamp(0.25 * min_object_feature_m, 0.5 * min_object_feature_m);
         // 3-sigma tracking uncertainty + controller error = mathematically grounded clearance margin.
         let safety_clearance_m = 3.0 * tracking_sigma_m + controller_pos_tol_m;
         let ccd_sweep_step_m = 0.5 * voxel_size_m;
         Ok(Self {
             voxel_size_m,
             esdf_truncation_cells: 6,
+            tracking_sigma_m,
             safety_clearance_m,
             ccd_sweep_step_m,
             tracker_assoc_radius_m: 3.0 * min_object_feature_m,
@@ -172,6 +202,10 @@ pub struct MotionConfig {
     pub rrt_max_iters: usize,
     pub rrt_step_rad: f64,
     pub rrt_shortcut_iters: usize,
+    /// Random IK restarts explored beyond the current and mid-range seeds.
+    pub ik_restarts: usize,
+    /// End-effector orientation tolerance accepted by IK (rad).
+    pub ik_rot_tol_rad: f64,
 }
 
 /// Complete validated kernel configuration loaded at startup.

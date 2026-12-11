@@ -8,6 +8,9 @@ use nalgebra::{DMatrix, DVector, Vector3};
 pub enum ContactReflex {
     None,
     Touchdown,
+    /// Motion intended to make contact stopped converging while the observer measured a contact
+    /// force: the environment (pushed object, drawer end stop, seated part) limits further travel.
+    ContactLimited,
 }
 
 pub struct MomentumObserver {
@@ -100,7 +103,11 @@ impl MomentumObserver {
             } else {
                 [0.0; 3]
             };
-            return Err(SafetyFault::force_limit(f_mag as f32, force_limit_n as f32, axis));
+            return Err(SafetyFault::force_limit(
+                f_mag as f32,
+                force_limit_n as f32,
+                axis,
+            ));
         }
         if holding {
             if jaw_width_m < safety.slip_jaw_collapse_m {

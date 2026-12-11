@@ -44,12 +44,9 @@ pub fn execute_pick(
     )?;
     // Automatically align gripper yaw to the object's live orientation (handles arbitrary human rotation!).
     let yaw = object_grasp_yaw_rad(slot.quat_world, slot.half_extents);
-    let aligned = crate::skills::rotate_around_axis(
-        SkillContext::top_down_rot(),
-        Vector3::z(),
-        yaw,
-    );
-    execute_pick_with_rot(ctx, backend, target_key, requested_mode, aligned)
+    let aligned =
+        crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
+    execute_pick_with_rot(ctx, backend, target_key, requested_mode, aligned, true)
 }
 
 pub fn execute_pick_with_rot(
@@ -58,6 +55,7 @@ pub fn execute_pick_with_rot(
     target_key: ObjectKey,
     requested_mode: GraspMode,
     rot: nalgebra::Matrix3<f64>,
+    allow_yaw_alternatives: bool,
 ) -> Result<(), SafetyFault> {
     if ctx.held.is_some() {
         return Err(SafetyFault::simple(FaultKind::GripperOccupied));
@@ -78,7 +76,8 @@ pub fn execute_pick_with_rot(
     }
 
     // Consult object-centric SkillCache[class_hash] for local offset & learned grip force.
-    let default_force = (ctx.cfg.safety.default_force_limit_n as f32) * (1.0 - 0.5 * slot.fragility);
+    let default_force =
+        (ctx.cfg.safety.default_force_limit_n as f32) * (1.0 - 0.5 * slot.fragility);
     let skill = *ctx.mem.skills.get_or_init(
         target_key.class_hash,
         default_force,
@@ -94,14 +93,21 @@ pub fn execute_pick_with_rot(
     let min_safe_ee_z = (table_floor_z
         + ctx.cfg.robot.gripper_tip_overhang_m
         + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64)
-        .min((top_z - 0.35 * slot.half_extents[2] as f64).max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005));
-    let approach_clear = (skill.approach_clearance_m as f64)
-        .max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
+        .min(
+            (top_z - 0.35 * slot.half_extents[2] as f64)
+                .max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005),
+        );
+    let approach_clear =
+        (skill.approach_clearance_m as f64).max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
 
     // For wide open containers (bowls, mugs > jaw width), grasp the robot-facing rim wall so
     // one finger enters the interior while the other grips the exterior.
     let (rim_offset_xy, base_rot) = if use_rim_grasp {
-        let mut dir = Vector3::new(-(slot.pos_world[0] as f64), -(slot.pos_world[1] as f64), 0.0);
+        let mut dir = Vector3::new(
+            -(slot.pos_world[0] as f64),
+            -(slot.pos_world[1] as f64),
+            0.0,
+        );
         if dir.norm() < 1e-4 {
             dir = Vector3::new(-1.0, 0.0, 0.0);
         } else {
@@ -110,7 +116,8 @@ pub fn execute_pick_with_rot(
         let radius = (slot.half_extents[0].max(slot.half_extents[1]) as f64 - 0.012).max(0.015);
         // Align gripper Y jaw opening along radial `dir` so fingers straddle the rim wall.
         let rim_yaw = dir.y.atan2(dir.x) - std::f64::consts::FRAC_PI_2;
-        let rim_rot = crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), rim_yaw);
+        let rim_rot =
+            crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), rim_yaw);
         (dir * radius, rim_rot)
     } else {
         (Vector3::zeros(), rot)
@@ -133,15 +140,30 @@ pub fn execute_pick_with_rot(
 
     // If default grasp yaw clips a neighbor with open fingers, try a 90° wrist-yaw grasp
     // (still strictly swept-CCD verified — zero unsafe fallback!).
-    let yaw90_rot = crate::skills::rotate_around_axis(base_rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
+    let yaw90_rot =
+        crate::skills::rotate_around_axis(base_rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
     let alt_width = (2.0 * slot.half_extents[0].max(slot.half_extents[1])) as f64;
-    let can_try_yaw90 = !use_rim_grasp && alt_width <= ctx.cfg.robot.gripper_max_width_m;
+    // Callers that mandate a wrist frame (e.g. flips that need the palm aligned with the flip axis)
+    // disable the antipodal yaw alternatives.
+    let can_try_yaw90 =
+        allow_yaw_alternatives && !use_rim_grasp && alt_width <= ctx.cfg.robot.gripper_max_width_m;
+    // Grasp selection as search: rank the antipodal yaw candidates by the certified clearance of
+    // their grasp configuration (fingers may touch only the target) and try the best first.
+    let (base_rot, yaw90_rot) = if can_try_yaw90
+        && ctx.grasp_clearance_margin(backend, grasp_pos, yaw90_rot, &excluded)
+            > ctx.grasp_clearance_margin(backend, grasp_pos, base_rot, &excluded)
+    {
+        (yaw90_rot, base_rot)
+    } else {
+        (base_rot, yaw90_rot)
+    };
 
     let mut chosen_rot = base_rot;
-    let (pre_path, _) = match ctx.plan_verified_to_pose(backend, pre_pos, base_rot, target_key, &excluded) {
+    let (pre_path, _) = match ctx.plan_verified_to_pose(backend, pre_pos, base_rot, target_key, &[])
+    {
         Ok(p) => p,
         Err(first_err) if can_try_yaw90 => {
-            match ctx.plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &excluded) {
+            match ctx.plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[]) {
                 Ok(p90) => {
                     chosen_rot = yaw90_rot;
                     p90
@@ -160,14 +182,17 @@ pub fn execute_pick_with_rot(
         backend,
         &pre_path,
         open_w,
-        &excluded,
+        &[],
         Some((
             target_key,
-            Vector3::new(rim_offset_xy.x, rim_offset_xy.y, slot.half_extents[2] as f64 + approach_clear),
+            Vector3::new(
+                rim_offset_xy.x,
+                rim_offset_xy.y,
+                slot.half_extents[2] as f64 + approach_clear,
+            ),
         )),
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
     ctx.trace.push_stage(
         "pick_pre",
@@ -197,44 +222,40 @@ pub fn execute_pick_with_rot(
         live_grasp_z,
     );
     let grasp_z_above_center = (live_grasp_z - live_slot.pos_world[2] as f64).max(0.0);
-    let (desc_path, _) = match ctx.plan_verified_to_pose(
-        backend,
-        live_grasp,
-        chosen_rot,
-        target_key,
-        &excluded,
-    ) {
-        Ok(p) => p,
-        Err(first_err) if can_try_yaw90 && chosen_rot == base_rot => {
-            // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
-            let (rot_path, _) = ctx
-                .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &excluded)
-                .map_err(|_| first_err)?;
-            ctx.execute_verified_path(
-                backend,
-                &rot_path,
-                open_w,
-                &excluded,
-                None,
-                false,
-                ctx.cfg.safety.default_force_limit_n,
-                500,
-            )?;
-            chosen_rot = yaw90_rot;
-            ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded)
-                .map_err(|_| first_err)?
-        }
-        Err(e) => return Err(e),
-    };
+    let (desc_path, _) =
+        match ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded) {
+            Ok(p) => p,
+            Err(first_err) if can_try_yaw90 && chosen_rot == base_rot => {
+                // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
+                let (rot_path, _) = ctx
+                    .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[])
+                    .map_err(|_| first_err)?;
+                ctx.execute_verified_path(
+                    backend,
+                    &rot_path,
+                    open_w,
+                    &[],
+                    None,
+                    false,
+                    ctx.cfg.safety.default_force_limit_n,
+                )?;
+                chosen_rot = yaw90_rot;
+                ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded)
+                    .map_err(|_| first_err)?
+            }
+            Err(e) => return Err(e),
+        };
     ctx.execute_verified_path(
         backend,
         &desc_path,
         open_w,
         &excluded,
-        Some((target_key, Vector3::new(rim_offset_xy.x, rim_offset_xy.y, grasp_z_above_center))),
+        Some((
+            target_key,
+            Vector3::new(rim_offset_xy.x, rim_offset_xy.y, grasp_z_above_center),
+        )),
         false,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
     ctx.trace.push_stage(
         "pick_desc",
@@ -293,21 +314,23 @@ pub fn execute_pick_with_rot(
     ctx.mem
         .objects
         .set_held(target_key, true, backend.state().timestamp_ns);
+    ctx.claim_payload_voxels(backend);
 
     let t_lift = std::time::Instant::now();
     let sim_lift = backend.state().timestamp_ns;
     let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, live_top_z + approach_clear);
-    let (lift_path, _) = match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
-        Ok(p) => p,
-        Err(fault) => {
-            ctx.settle_gripper(backend, open_w, 35, 100, false);
-            ctx.held = None;
-            ctx.mem
-                .objects
-                .set_held(target_key, false, backend.state().timestamp_ns);
-            return Err(fault);
-        }
-    };
+    let (lift_path, _) =
+        match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
+            Ok(p) => p,
+            Err(fault) => {
+                ctx.settle_gripper(backend, open_w, 35, 100, false);
+                ctx.held = None;
+                ctx.mem
+                    .objects
+                    .set_held(target_key, false, backend.state().timestamp_ns);
+                return Err(fault);
+            }
+        };
     if let Err(fault) = ctx.execute_verified_path(
         backend,
         &lift_path,
@@ -316,7 +339,6 @@ pub fn execute_pick_with_rot(
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     ) {
         if fault.kind == FaultKind::SlipDetected {
             ctx.held = None;

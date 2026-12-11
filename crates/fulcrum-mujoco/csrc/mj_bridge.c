@@ -122,6 +122,9 @@ typedef struct {
     double base_pos[3];
     double max_reach_m;
     FulcrumMjCapsuleMeta capsules[MAX_COLLISION_CAPSULES];
+    /* Configuration-invariant per-joint sweep radii (see compute_joint_sweep_radii). */
+    double joint_sweep_radius_m[MAX_ARM_DOF];
+    double joint_ee_radius_m[MAX_ARM_DOF];
 } FulcrumMjLimits;
 
 typedef struct {
@@ -461,6 +464,104 @@ void fulcrum_mj_reset(FulcrumMj* ctx, const double* q_init, int n_q, int settle_
     mj_kinematics(ctx->m, ctx->dyn_d);
 }
 
+static int body_is_ancestor_or_self(const mjModel* m, int anc, int b) {
+    while (b > 0) {
+        if (b == anc) return 1;
+        b = m->body_parentid[b];
+    }
+    return anc == 0;
+}
+
+/* Deepest arm joint index whose motion moves body `b` (-1 if none). */
+static int deepest_arm_joint_for_body(const FulcrumMj* ctx, int b) {
+    int k = -1;
+    for (int i = 0; i < ctx->dof; ++i) {
+        int jb = ctx->m->jnt_bodyid[ctx->jnt_id[i]];
+        if (body_is_ancestor_or_self(ctx->m, jb, b)) k = i;
+    }
+    return k;
+}
+
+static double dist3(const double* a, const double* b) {
+    double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/*
+ * Configuration-invariant upper bound R_i on the distance between arm joint i's axis anchor and
+ * any point of the robot's collision geometry it moves (and separately the ee site).
+ *
+ * For a point p rigidly attached after joint k (the deepest arm joint moving it), the triangle
+ * inequality over the serial chain gives |p - a_i| <= sum_{t=i}^{k-1} |a_{t+1} - a_t| + |p - a_k|.
+ * Every term is invariant under arm motion because consecutive anchors and p are rigidly fixed in
+ * the respective link frames. Finger capsules are evaluated at both slide-joint range limits
+ * (distance to a point moving on a line is convex, so the extremes bound every opening).
+ * Any point's speed is then bounded by sum_i |qdot_i| * R_i, which makes swept checks sound.
+ */
+static void compute_joint_sweep_radii(const FulcrumMj* ctx, const mjData* d, double* radii, double* ee_radii) {
+    const mjModel* m = ctx->m;
+    double chain[MAX_ARM_DOF];
+    chain[0] = 0.0;
+    for (int i = 1; i < ctx->dof; ++i) {
+        chain[i] = chain[i - 1] + dist3(d->xanchor + 3 * ctx->jnt_id[i], d->xanchor + 3 * ctx->jnt_id[i - 1]);
+    }
+    for (int i = 0; i < MAX_ARM_DOF; ++i) {
+        radii[i] = 0.0;
+        ee_radii[i] = 0.0;
+    }
+
+    for (int c = 0; c < ctx->n_capsules; ++c) {
+        const LocalCapsule* lc = &ctx->capsules[c];
+        int k = deepest_arm_joint_for_body(ctx, lc->body_id);
+        if (k < 0) continue;
+        const double* ak = d->xanchor + 3 * ctx->jnt_id[k];
+        float w0f[3], w1f[3];
+        mat3_mul_vec3_f32(d->xmat + 9 * lc->body_id, d->xpos + 3 * lc->body_id, lc->p0_local, w0f);
+        mat3_mul_vec3_f32(d->xmat + 9 * lc->body_id, d->xpos + 3 * lc->body_id, lc->p1_local, w1f);
+        double pts[4][3];
+        int n_pts = 2;
+        for (int a = 0; a < 3; ++a) {
+            pts[0][a] = w0f[a];
+            pts[1][a] = w1f[a];
+        }
+        if (lc->is_finger) {
+            for (int f = 0; f < ctx->n_fingers; ++f) {
+                if (ctx->finger_body_id[f] != lc->body_id) continue;
+                int jid = ctx->finger_jnt_id[f];
+                double cur = d->qpos[ctx->finger_qpos[f]];
+                const double* ax = d->xaxis + 3 * jid;
+                double lo = m->jnt_range[2 * jid] - cur;
+                double hi = m->jnt_range[2 * jid + 1] - cur;
+                n_pts = 4;
+                for (int a = 0; a < 3; ++a) {
+                    pts[2][a] = pts[0][a] + ax[a] * hi;
+                    pts[3][a] = pts[1][a] + ax[a] * hi;
+                    pts[0][a] += ax[a] * lo;
+                    pts[1][a] += ax[a] * lo;
+                }
+            }
+        }
+        double local = 0.0;
+        for (int p = 0; p < n_pts; ++p) {
+            double dp = dist3(pts[p], ak) + lc->radius_m;
+            if (dp > local) local = dp;
+        }
+        for (int i = 0; i <= k; ++i) {
+            double r = chain[k] - chain[i] + local;
+            if (r > radii[i]) radii[i] = r;
+        }
+    }
+
+    int k_ee = deepest_arm_joint_for_body(ctx, ctx->ee_body_id);
+    if (k_ee >= 0) {
+        double local = dist3(d->site_xpos + 3 * ctx->ee_site_id, d->xanchor + 3 * ctx->jnt_id[k_ee]);
+        for (int i = 0; i <= k_ee; ++i) {
+            ee_radii[i] = chain[k_ee] - chain[i] + local;
+            if (ee_radii[i] > radii[i]) radii[i] = ee_radii[i];
+        }
+    }
+}
+
 void fulcrum_mj_get_limits(const FulcrumMj* ctx, FulcrumMjLimits* out) {
     memset(out, 0, sizeof(*out));
     const mjModel* m = ctx->m;
@@ -569,6 +670,8 @@ void fulcrum_mj_get_limits(const FulcrumMj* ctx, FulcrumMjLimits* out) {
     out->palm_half_width_m = max_palm_half;
     out->gripper_palm_radius_m = palm_rad;
     out->gripper_finger_half_thick_m = finger_half_thick;
+
+    compute_joint_sweep_radii(ctx, ctx->d, out->joint_sweep_radius_m, out->joint_ee_radius_m);
 
     // Usable finger throat depth from finger mounting base (hand palm bottom) to ee_tip.
     double throat_depth = (min_finger_z_along_ee < 0.0) ? fabs(min_finger_z_along_ee) : 0.0;

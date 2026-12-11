@@ -36,6 +36,7 @@ FAULT_NAMES = {
     9: "GripperEmpty",
     10: "GripperOccupied",
     11: "EmergencyStop",
+    12: "MotionStalled",
 }
 
 VISIBILITY_NAMES = {

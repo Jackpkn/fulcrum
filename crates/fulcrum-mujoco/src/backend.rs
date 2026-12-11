@@ -137,6 +137,8 @@ struct FulcrumMjLimits {
     base_pos: [f64; 3],
     max_reach_m: f64,
     capsules: [FulcrumMjCapsuleMeta; MAX_LINK_CAPSULES],
+    joint_sweep_radius_m: [f64; MAX_DOF],
+    joint_ee_radius_m: [f64; MAX_DOF],
 }
 
 impl Default for FulcrumMjLimits {
@@ -159,6 +161,8 @@ impl Default for FulcrumMjLimits {
             base_pos: [0.0; 3],
             max_reach_m: 0.0,
             capsules: [FulcrumMjCapsuleMeta::default(); MAX_LINK_CAPSULES],
+            joint_sweep_radius_m: [0.0; MAX_DOF],
+            joint_ee_radius_m: [0.0; MAX_DOF],
         }
     }
 }
@@ -482,6 +486,8 @@ impl MujocoBackend {
             wrist_length_m: lim.wrist_length_m,
             palm_half_width_m: lim.palm_half_width_m,
             link_capsules: capsules,
+            joint_sweep_radius_m: lim.joint_sweep_radius_m[..dof].to_vec(),
+            joint_ee_radius_m: lim.joint_ee_radius_m[..dof].to_vec(),
             workspace_min_m: [bp[0] + 0.22 * r, bp[1] - 0.42 * r, bp[2]],
             workspace_max_m: [bp[0] + 0.78 * r, bp[1] + 0.42 * r, bp[2] + 0.66 * r],
         };

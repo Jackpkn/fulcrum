@@ -92,7 +92,11 @@ impl ManipulationKernel {
 
         let outcome: Result<bool, SafetyFault> = match cmd.op {
             x if x == CommandOp::TagObject as u32 => {
-                let len = cmd.label.iter().position(|&b| b == 0).unwrap_or(cmd.label.len());
+                let len = cmd
+                    .label
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(cmd.label.len());
                 let label = std::str::from_utf8(&cmd.label[..len]).unwrap_or("object");
                 let now_ns = backend.state().timestamp_ns;
                 let mat = match cmd.grasp_mode {
@@ -183,19 +187,27 @@ impl ManipulationKernel {
                     execute_pour(c, b, cmd.primary, cmd.secondary, cmd.angle_rad)
                 })
             }
-            x if x == CommandOp::PullArticulated as u32 => {
-                execute_pull_articulated(&mut ctx, backend, cmd.primary, cmd.target_axis, cmd.angle_rad)
-                    .map(|()| false)
-            }
+            x if x == CommandOp::PullArticulated as u32 => execute_pull_articulated(
+                &mut ctx,
+                backend,
+                cmd.primary,
+                cmd.target_axis,
+                cmd.angle_rad,
+            )
+            .map(|()| false),
             x if x == CommandOp::Carry as u32 => {
                 run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
                     execute_carry(c, b, cmd.primary, cmd.secondary, cmd.target_pos, grasp_mode)
                 })
             }
-            x if x == CommandOp::Press as u32 => {
-                execute_press(&mut ctx, backend, cmd.primary, cmd.target_axis, cmd.angle_rad)
-                    .map(|()| false)
-            }
+            x if x == CommandOp::Press as u32 => execute_press(
+                &mut ctx,
+                backend,
+                cmd.primary,
+                cmd.target_axis,
+                cmd.angle_rad,
+            )
+            .map(|()| false),
             x if x == CommandOp::Insert as u32 => {
                 run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
                     execute_insert(c, b, cmd.primary, cmd.secondary)

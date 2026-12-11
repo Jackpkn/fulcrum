@@ -5,6 +5,7 @@ pub mod fabric;
 pub mod kernel;
 pub mod observer;
 pub mod planner;
+pub mod shield;
 pub mod skills;
 pub mod swept;
 
@@ -15,4 +16,5 @@ pub use fabric::GeometricFabricController;
 pub use kernel::ManipulationKernel;
 pub use observer::{ContactReflex, MomentumObserver};
 pub use planner::GlobalPlanner;
-pub use swept::{HeldVolume, SweptVerifier};
+pub use shield::{SafetyShield, ShieldAction};
+pub use swept::{HeldVolume, ObstacleScope, ObstacleSet, SweptVerifier};

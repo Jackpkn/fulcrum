@@ -42,6 +42,8 @@ pub fn default_kernel_config(robot: RobotSpec) -> Result<KernelConfig, String> {
         rrt_max_iters: 180,
         rrt_step_rad: 0.25,
         rrt_shortcut_iters: 24,
+        ik_restarts: 8,
+        ik_rot_tol_rad: 0.06,
     };
     let cfg = KernelConfig {
         robot,

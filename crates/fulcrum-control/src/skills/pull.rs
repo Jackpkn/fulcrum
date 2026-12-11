@@ -63,7 +63,8 @@ pub fn execute_pull_articulated(
         slot.pos_world[1] as f64,
         (slot.pos_world[2] as f64).max(min_safe_ee_z),
     );
-    let hover_pos = grasp_pos + Vector3::new(0.0, 0.0, ctx.cfg.robot.gripper_finger_length_m + 0.055);
+    let hover_pos =
+        grasp_pos + Vector3::new(0.0, 0.0, ctx.cfg.robot.gripper_finger_length_m + 0.055);
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     let close_w = (grasp_width * 0.65).max(ctx.cfg.robot.gripper_min_width_m);
     let excluded = [handle_key];
@@ -71,18 +72,18 @@ pub fn execute_pull_articulated(
     // 1. Swept-verified approach & grasp onto handle.
     let t_pull = Instant::now();
     let sim_pull = backend.state().timestamp_ns;
-    let (pre_path, _) = ctx.plan_verified_to_pose(backend, hover_pos, rot, handle_key, &excluded)?;
+    let (pre_path, _) = ctx.plan_verified_to_pose(backend, hover_pos, rot, handle_key, &[])?;
     ctx.execute_verified_path(
         backend,
         &pre_path,
         open_w,
-        &excluded,
+        &[],
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
-    let (desc_path, _) = ctx.plan_verified_to_pose(backend, grasp_pos, rot, handle_key, &excluded)?;
+    let (desc_path, _) =
+        ctx.plan_verified_to_pose(backend, grasp_pos, rot, handle_key, &excluded)?;
     ctx.execute_verified_path(
         backend,
         &desc_path,
@@ -91,7 +92,6 @@ pub fn execute_pull_articulated(
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
     ctx.settle_gripper(backend, close_w, 50, 140, false);
 
@@ -121,14 +121,9 @@ pub fn execute_pull_articulated(
             grasp_pos.z,
         );
         let q_cur = backend.state().q;
-        let q_next = ctx.planner.solve_target_config(
-            backend,
-            &q_cur,
-            next_pos,
-            rot,
-            0.006,
-            0.08,
-        )?;
+        let q_next = ctx
+            .planner
+            .solve_target_config(backend, &q_cur, next_pos, rot, 0.006, 0.08)?;
         let seg = vec![q_cur, q_next];
         if let Err(fault) = ctx.execute_verified_path(
             backend,
@@ -138,7 +133,6 @@ pub fn execute_pull_articulated(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            450,
         ) {
             ctx.settle_gripper(backend, open_w, 35, 90, false);
             return Err(fault);
@@ -162,7 +156,6 @@ pub fn execute_pull_articulated(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            600,
         );
     }
     ctx.trace.push_stage(

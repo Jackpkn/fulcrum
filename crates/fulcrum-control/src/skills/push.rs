@@ -38,7 +38,8 @@ pub fn execute_push(
     let rows = fulcrum_memory::quat_to_world_to_local_rows(slot.quat_world);
     let lx = rows[0] as f64 * dir.x + rows[1] as f64 * dir.y;
     let ly = rows[3] as f64 * dir.x + rows[4] as f64 * dir.y;
-    let proj_r = lx.abs() * (slot.half_extents[0] as f64) + ly.abs() * (slot.half_extents[1] as f64);
+    let proj_r =
+        lx.abs() * (slot.half_extents[0] as f64) + ly.abs() * (slot.half_extents[1] as f64);
 
     let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
     let min_safe_ee_z = table_z
@@ -71,20 +72,20 @@ pub fn execute_push(
     // 1. Move closed bumper cleanly to hover behind the object.
     let t_s = Instant::now();
     let sim_s = backend.state().timestamp_ns;
-    let (h_path, _) = ctx.plan_verified_to_pose(backend, hover_pos, push_rot, target_key, &excluded)?;
+    let (h_path, _) = ctx.plan_verified_to_pose(backend, hover_pos, push_rot, target_key, &[])?;
     ctx.execute_verified_path(
         backend,
         &h_path,
         closed_w,
-        &excluded,
+        &[],
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
 
     // 2. Descend behind the object cleanly.
-    let (d_path, _) = ctx.plan_verified_to_pose(backend, contact_start, push_rot, target_key, &excluded)?;
+    let (d_path, _) =
+        ctx.plan_verified_to_pose(backend, contact_start, push_rot, target_key, &excluded)?;
     ctx.execute_verified_path(
         backend,
         &d_path,
@@ -93,7 +94,6 @@ pub fn execute_push(
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
 
     // 3. Smooth incremental compliant slide at low contact velocity (0.14 m/s prevents rigid impact spikes).
@@ -105,7 +105,8 @@ pub fn execute_push(
             behind_xy.y + (end_xy.y - behind_xy.y) * u,
             push_z,
         );
-        let (p_path, _) = ctx.plan_verified_to_pose(backend, wp, push_rot, target_key, &excluded)?;
+        let (p_path, _) =
+            ctx.plan_verified_to_pose(backend, wp, push_rot, target_key, &excluded)?;
         ctx.execute_verified_path_at_speed(
             backend,
             &p_path,
@@ -114,7 +115,6 @@ pub fn execute_push(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            700,
             Some(0.14),
         )?;
     }
@@ -136,7 +136,6 @@ pub fn execute_push(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            600,
         );
     }
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);

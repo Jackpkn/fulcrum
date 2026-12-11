@@ -20,6 +20,8 @@ pub enum FaultKind {
     GripperEmpty = 9,
     GripperOccupied = 10,
     EmergencyStop = 11,
+    /// A commanded waypoint stopped making progress (obstruction, unreachable contact, stale goal).
+    MotionStalled = 12,
 }
 
 /// Fixed-size `#[repr(C)]` safety fault packet suitable for zero-copy shared memory.
@@ -124,7 +126,12 @@ impl SafetyFault {
         }
     }
 
-    pub fn unstable_stack(subject: ObjectKey, base: ObjectKey, com_offset_m: f32, max_margin_m: f32) -> Self {
+    pub fn unstable_stack(
+        subject: ObjectKey,
+        base: ObjectKey,
+        com_offset_m: f32,
+        max_margin_m: f32,
+    ) -> Self {
         Self {
             kind: FaultKind::UnstableStack,
             link_or_code: 0,
@@ -150,6 +157,24 @@ impl SafetyFault {
         }
     }
 
+    pub fn motion_stalled(
+        waypoint: u32,
+        residual_m: f32,
+        tolerance_m: f32,
+        target_xyz: [f32; 3],
+    ) -> Self {
+        Self {
+            kind: FaultKind::MotionStalled,
+            link_or_code: waypoint,
+            subject: ObjectKey::EMPTY,
+            blocker: ObjectKey::EMPTY,
+            metric_a: residual_m,
+            metric_b: tolerance_m,
+            vec_a: target_xyz,
+            _pad: 0,
+        }
+    }
+
     pub fn invalid_target(subject: ObjectKey) -> Self {
         Self {
             kind: FaultKind::InvalidTarget,
@@ -164,10 +189,7 @@ impl SafetyFault {
     }
 
     pub fn simple(kind: FaultKind) -> Self {
-        Self {
-            kind,
-            ..Self::NONE
-        }
+        Self { kind, ..Self::NONE }
     }
 }
 

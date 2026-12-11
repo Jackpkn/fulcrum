@@ -42,9 +42,11 @@ pub fn execute_place(
         + ctx.cfg.robot.gripper_tip_overhang_m
         + (ctx.cfg.spatial.safety_clearance_m as f64)
         + 0.003;
-    let mut place_vec =
-        Vector3::new(target_pos[0] as f64, target_pos[1] as f64, target_pos[2] as f64)
-            - ee_offset_world;
+    let mut place_vec = Vector3::new(
+        target_pos[0] as f64,
+        target_pos[1] as f64,
+        target_pos[2] as f64,
+    ) - ee_offset_world;
     place_vec.z = place_vec.z.max(min_safe_ee_z);
     let hover_vec = place_vec + Vector3::new(0.0, 0.0, hover_h);
     let jaw_hold = held.grip_cmd_width_m;
@@ -52,16 +54,15 @@ pub fn execute_place(
     // 1. Swept-verified transit to hover above placement spot.
     let t_tr = std::time::Instant::now();
     let sim_tr = backend.state().timestamp_ns;
-    let (hover_path, _) = ctx.plan_verified_to_pose(backend, hover_vec, rot, held.key, &excluded)?;
+    let (hover_path, _) = ctx.plan_verified_to_pose(backend, hover_vec, rot, held.key, &[])?;
     ctx.execute_verified_path(
         backend,
         &hover_path,
         jaw_hold,
-        &excluded,
+        &[],
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
     ctx.trace.push_stage(
         "place_transit",
@@ -81,7 +82,6 @@ pub fn execute_place(
         None,
         true,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
     ctx.trace.push_stage(
         "place_down",
@@ -111,7 +111,6 @@ pub fn execute_place(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            500,
         );
     }
 
