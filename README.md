@@ -32,14 +32,9 @@ crates/
   fulcrum-shm/      Zero-copy POSIX mmap SeqLock + lock-free SPSC ring buffers
   fulcrum-memory/   Multi-view RGB-D clustering, 3D affordances, SparseEsdf, SkillCache, 3D re-ID
   fulcrum-control/  1 kHz torque controller, swept CCD, RRT-Connect, blocker clearing, skills
-  fulcrum-mujoco/   Direct MuJoCo C-API backend (mj_bridge.c) + `fulcrum_daemon` binary
-  fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) over zero-copy SHM & bimanual
-evals/
-  shm_client.py     Zero-copy POSIX SHM Python reader for camera rendering and integration tests
-  camera_sensor.py  Set-of-Mark offscreen RGB renderer invoked by `fulcrum_mcp` `capture_view`
-  scene_sync.py     POSIX SHM -> MuJoCo XML state sync for `camera_sensor.py` & `live_viewer.py`
-  live_viewer.py    Optional standalone 60 FPS interactive MuJoCo viewer over POSIX SHM
-  tests/            Live cross-process Rust `fulcrum_daemon` & `fulcrum_mcp` integration tests
+  fulcrum-mujoco/   Direct MuJoCo C-API backend (`mj_bridge.c`, `mj_viewer.c`) + `fulcrum_daemon` binary
+  fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) with native Set-of-Mark `capture_view`,
+                    bimanual coordination over SHM, and cross-process E2E tests (`tests/e2e_daemon_mcp.rs`)
 scripts/
   install_mcp.py    One-command MCP config generator/installer for Claude Code, Antigravity, Cursor
 ```
@@ -48,20 +43,14 @@ scripts/
 
 ## Quick Start
 
-### 1. Build and Test the Rust/C11 Kernel & Native MCP Server
+### 1. Build and Test the Pure Rust/C11 Workspace
 
 ```bash
-cargo build --release
+cargo build --release --workspace
 cargo test --release --workspace -- --test-threads=4
 ```
 
-### 2. Run the Cross-Process SHM & Native MCP Integration Suite
-
-```bash
-PYTHONPATH=. .venv/bin/python -m pytest evals/tests -v
-```
-
-### 3. Start the 1 kHz Daemon (Pure RGB-D Depth Mode by Default)
+### 2. Start the 1 kHz Daemon (Pure RGB-D Depth Mode by Default)
 
 ```bash
 ./target/release/fulcrum_daemon \
@@ -78,14 +67,7 @@ Flags:
 - `--perception rgbd | oracle` (default: `rgbd`, calibrated depth raycast with zero ground-truth peeking)
 - `--start-untagged` / `--randomize-seed <N>`
 
-Watch live at 60 FPS on macOS:
-
-```bash
-PYTHONPATH=. .venv/bin/mjpython -m evals.live_viewer \
-  --shm-path /tmp/fulcrum_bus.shm --xml-path /tmp/fulcrum_scene.xml
-```
-
-### 4. Connect Claude Code, Antigravity, or Cursor in One Command
+### 3. Connect Claude Code, Antigravity, or Cursor in One Command
 
 Print the ready-to-paste MCP config:
 
@@ -105,5 +87,4 @@ python3 scripts/install_mcp.py --client antigravity --write
 
 All numbers below come from live runs on Apple Silicon (no mocked physics):
 
-- **Rust 1 kHz physics, affordance, memory & native MCP suite:** **36 / 36 passing** (native `fulcrum_mcp` stdio JSON-RPC over SHM, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring, bimanual cross-arm swept guard).
-- **Cross-process SHM, RGB-D daemon & bimanual MCP integration suite:** **7 / 7 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world `capture_view` + `tag_object` + `push` + `pull_articulated` + `pour` + rotated `pick`).
+- **Rust 1 kHz physics, affordance, memory & native MCP workspace:** **41 / 41 passing** (native `fulcrum_mcp` stdio JSON-RPC over SHM, native C11/Rust Set-of-Mark `capture_view`, dual-daemon `bimanual_parallel` execution & `SweptCollision` refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring).

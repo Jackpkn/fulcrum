@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
+fulcrum-mujoco = { path = "../fulcrum-mujoco" }
 fulcrum-shm = { workspace = true }
 fulcrum-types = { workspace = true }
 serde = { workspace = true }

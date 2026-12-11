@@ -1,9 +1,10 @@
 //! Zero-copy POSIX shared-memory client for Fulcrum's native Rust MCP server.
 
+use fulcrum_mujoco::{RenderedCameraFrame, SceneViewer};
 use fulcrum_shm::ShmBus;
 use fulcrum_types::{
     CommandOp, CommandPacket, CommandReceipt, FaultKind, ObjectKey, ObjectSlot, SafetyFault,
-    TRACE_RING_CAPACITY, TraceSummaryJson, VisibilityState, class_hash,
+    TRACE_RING_CAPACITY, TraceSummaryJson, UnlabeledCluster, VisibilityState, class_hash,
 };
 use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
@@ -17,6 +18,7 @@ pub struct LazyShmSession {
     inode: Option<u64>,
     next_cmd_id: u64,
     last_delta_seq: u64,
+    viewer: Option<(PathBuf, SceneViewer)>,
 }
 
 impl LazyShmSession {
@@ -27,11 +29,42 @@ impl LazyShmSession {
             inode: None,
             next_cmd_id: 1,
             last_delta_seq: 0,
+            viewer: None,
         }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn render_camera_view(
+        &mut self,
+        xml_path: &Path,
+        camera: &str,
+        width: usize,
+        height: usize,
+    ) -> Result<(RenderedCameraFrame, Vec<ObjectSlot>, Vec<UnlabeledCluster>), String> {
+        let (telem, obj_snap, cluster_snap) = {
+            let bus = self.bus()?;
+            (bus.read_telemetry(), bus.read_objects(), bus.read_clusters())
+        };
+        let n_obj = (obj_snap.count as usize).min(obj_snap.slots.len());
+        let objects: Vec<ObjectSlot> = obj_snap.slots[..n_obj]
+            .iter()
+            .copied()
+            .filter(|s| s.visibility != VisibilityState::Empty as u8)
+            .collect();
+        let n_cl = (cluster_snap.count as usize).min(cluster_snap.clusters.len());
+        let clusters: Vec<UnlabeledCluster> = cluster_snap.clusters[..n_cl].to_vec();
+
+        let reload = self
+            .viewer
+            .as_ref()
+            .map(|(p, _)| p != xml_path)
+            .unwrap_or(true);
+        if reload {
+            let v = SceneViewer::open(xml_path)?;
+            self.viewer = Some((xml_path.to_path_buf(), v));
+        }
+        let (_, viewer) = self.viewer.as_mut().expect("viewer initialized");
+        let frame = viewer.sync_and_render(camera, width, height, &telem, &objects, &clusters)?;
+        Ok((frame, objects, clusters))
     }
 
     pub fn bus(&mut self) -> Result<&ShmBus, String> {
@@ -268,6 +301,7 @@ fn slot_to_json(s: &ObjectSlot) -> Value {
             round_n(s.quat_world[2] as f64, 5),
             round_n(s.quat_world[3] as f64, 5),
         ],
+        "top_normal_world": round_vec3(&s.top_normal_world, 3),
         "visibility": visibility_name(s.visibility),
         "is_container": s.is_container != 0,
         "has_liquid": s.has_liquid != 0,

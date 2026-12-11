@@ -1,6 +1,7 @@
 //! MCP JSON-RPC 2.0 router & tool definitions for `fulcrum_mcp`.
 
 use crate::bimanual::{BimanualSession, opt_vec3, req_vec3};
+use crate::capture::capture_view_native;
 use crate::predicates::enrich_world_state;
 use crate::shm_client::{LazyShmSession, build_tag_cmd, make_key};
 use fulcrum_types::{CommandOp, CommandPacket, ObjectKey};
@@ -321,7 +322,7 @@ fn call_tool(
         return Ok(json!({ "content": [{"type": "text", "text": payload.to_string()}] }));
     }
     if name == "capture_view" {
-        return capture_view_via_renderer(session, args);
+        return capture_view_native(session, args);
     }
 
     let payload = match name {
@@ -542,52 +543,6 @@ fn call_tool(
         other => return Err(format!("Unknown tool: {other}")),
     };
     Ok(json!({ "content": [{ "type": "text", "text": payload.to_string() }] }))
-}
-
-fn capture_view_via_renderer(session: &LazyShmSession, args: &Value) -> Result<Value, String> {
-    let cam = args.get("camera").and_then(|v| v.as_str()).unwrap_or("overhead_cam");
-    let xml_path = std::env::var("FULCRUM_SCENE_XML").unwrap_or_else(|_| "/tmp/fulcrum_scene.xml".to_string());
-    let py_bin = std::env::var("FULCRUM_PYTHON").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
-        let venv = std::path::Path::new(".venv/bin/python");
-        if venv.is_file() {
-            venv.to_string_lossy().into_owned()
-        } else {
-            "python3".to_string()
-        }
-    });
-
-    let mut cmd = std::process::Command::new(py_bin);
-    if std::env::var_os("PYTHONPATH").is_none() {
-        cmd.env("PYTHONPATH", ".");
-    }
-    let out = cmd
-        .args([
-            "-m",
-            "evals.camera_sensor",
-            "--shm-path",
-            &session.path().to_string_lossy(),
-            "--xml-path",
-            &xml_path,
-            "--camera",
-            cam,
-        ])
-        .output()
-        .map_err(|e| format!("Failed to invoke camera renderer for `capture_view`: {e}"))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("`capture_view` renderer failed (rc={:?}): {stderr}", out.status.code()));
-    }
-    let parsed: Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("Invalid JSON from camera renderer: {e}"))?;
-    let b64 = parsed.get("image_b64").and_then(|v| v.as_str()).ok_or("Renderer missing image_b64")?;
-    let meta = parsed.get("meta").cloned().unwrap_or_else(|| json!({}));
-    Ok(json!({
-        "content": [
-            { "type": "image", "data": b64, "mimeType": "image/png" },
-            { "type": "text", "text": meta.to_string() }
-        ]
-    }))
 }
 
 fn req_str<'a>(args: &'a Value, k: &str) -> Result<&'a str, String> {

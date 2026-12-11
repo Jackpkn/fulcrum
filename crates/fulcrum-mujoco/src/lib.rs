@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod scene;
 pub mod scene_extras;
+pub mod viewer;
 
 pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
 pub use scene::{
@@ -8,6 +9,7 @@ pub use scene::{
     build_workcell_xml_full, default_home_q,
 };
 pub use scene_extras::{DrawerSpec, PourSpec, SceneExtras};
+pub use viewer::{RenderedCameraFrame, SceneViewer};
 
 use fulcrum_types::{KernelConfig, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
 

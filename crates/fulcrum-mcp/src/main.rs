@@ -1,6 +1,8 @@
 //! Fulcrum native Rust stdio MCP server (`fulcrum_mcp`) over zero-copy POSIX SHM.
 
 mod bimanual;
+mod capture;
+mod png;
 mod predicates;
 mod shm_client;
 mod tools;

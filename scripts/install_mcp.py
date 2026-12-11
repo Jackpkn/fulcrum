@@ -12,19 +12,14 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import sys
 
 
-def build_mcp_entry(repo_root: Path, python_bin: str, shm_path: str) -> dict[str, object]:
+def build_mcp_entry(repo_root: Path, shm_path: str) -> dict[str, object]:
     mcp_bin = repo_root / "target" / "release" / "fulcrum_mcp"
     return {
         "command": str(mcp_bin),
         "args": ["--shm-path", shm_path],
         "cwd": str(repo_root),
-        "env": {
-            "FULCRUM_PYTHON": python_bin,
-            "PYTHONPATH": str(repo_root),
-        },
     }
 
 
@@ -47,9 +42,7 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
-    venv_py = repo_root / ".venv" / "bin" / "python"
-    python_bin = str(venv_py) if venv_py.is_file() else sys.executable
-    entry = build_mcp_entry(repo_root, python_bin, args.shm_path)
+    entry = build_mcp_entry(repo_root, args.shm_path)
 
     if not args.write:
         print(json.dumps({"mcpServers": {"fulcrum": entry}}, indent=2))

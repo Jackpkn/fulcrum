@@ -178,6 +178,7 @@ name = "fulcrum-mcp"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "fulcrum-mujoco",
  "fulcrum-shm",
  "fulcrum-types",
  "serde",
