@@ -62,14 +62,6 @@ def execute_tag_object(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str
         region_anchor=(args.get("box_uv") is not None),
     )
     adapter._tags[label] = tag_entry
-    adapter._episodic.update(
-        {
-            "total_steps": adapter._total_steps,
-            "objects": [{"label": label, **tag_entry, "visibility": "Visible"}],
-            "containment": [],
-        },
-        visible_labels={label},
-    )
     return {
         "ok": True,
         "tagged": label,
@@ -301,9 +293,6 @@ def _execute_plate_scoop_pick(
     adapter._held_rim_offset_xy = scoop.rim_offset_xy.copy()
     adapter._held_label = req_lbl
     adapter._held_initial_jaw_w = jaw_w
-    if req_lbl is not None:
-        orig_p = obj["pos_world"] if obj is not None else [float(p[0]), float(p[1]), float(p[2])]
-        adapter._episodic.note_pickup(req_lbl, orig_p, adapter._total_steps)
     adapter._record_current_frame(force=True)
     return {
         "ok": True,
@@ -316,17 +305,6 @@ def _execute_plate_scoop_pick(
 
 def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
     req_lbl = str(args["label"]) if args.get("label") is not None else None
-    if req_lbl is not None and req_lbl in adapter._tags and adapter._tags[req_lbl].get("visibility") == "Occluded":
-        perm = adapter._episodic.resolve_permanence_position(req_lbl, adapter._tags)
-        if perm is not None:
-            return {
-                "ok": False,
-                "fault": {
-                    "kind": "BlockedByClosedContainer",
-                    "container": perm["container"],
-                    "anchor_xyz": perm["anchor_xyz"],
-                },
-            }
     resolved = adapter._resolve_point(args, "label")
     if resolved is None:
         return {"ok": False, "fault": {"kind": "TrackingLost"}}
@@ -568,9 +546,6 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
         }
     adapter._held_label = req_lbl
     adapter._held_initial_jaw_w = jaw_w
-    if req_lbl is not None:
-        orig_p = obj["pos_world"] if obj is not None else [float(p[0]), float(p[1]), float(p[2])]
-        adapter._episodic.note_pickup(req_lbl, orig_p, adapter._total_steps)
     adapter._record_current_frame(force=True)
     return {
         "ok": True,

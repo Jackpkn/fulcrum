@@ -15,7 +15,6 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from evals.episodic_memory import EpisodicMemoryGraph
 from evals.libero.arm_collision import check_swept_wrist_clearance, extract_mujoco_arm_capsules
 from evals.base import NativeRgbdPerception, PlatformAdapter, RgbdFrame, RobotProfile
 from evals.libero.contact_auditor import PerStepContactAuditor
@@ -102,7 +101,6 @@ class LiberoAdapter(PlatformAdapter):
         )
         disable_offscreen_camera_observables(self._env.env)
         self._rgbd = NativeRgbdPerception()
-        self._episodic = EpisodicMemoryGraph()
         self._fuse_wrist_depth = bool(fuse_wrist_depth)
         self._wrist_servo = bool(wrist_servo)
         self._tags: dict[str, dict[str, Any]] = {}
@@ -165,10 +163,6 @@ class LiberoAdapter(PlatformAdapter):
         """Per-step whole-arm contact auditor, or `None` when no auditor is attached to the sim."""
         return self._contact_auditor
 
-    @property
-    def episodic_memory(self) -> EpisodicMemoryGraph:
-        return self._episodic
-
     def _discover_robot_profile(self, suite_name: str) -> RobotProfile:
         prof, adrs = discover_mujoco_robot_profile(
             self._env.env.sim,
@@ -204,7 +198,6 @@ class LiberoAdapter(PlatformAdapter):
         self._total_steps = 0
         self._env_done = False
         self._tags.clear()
-        self._episodic.reset()
         self._clear_held_state()
         self._active_support_labels = set()
         self._held_audit_phys_target = None
@@ -417,7 +410,6 @@ class LiberoAdapter(PlatformAdapter):
                 "success": self.check_success(),
             }
         )
-        enriched["episodic_memory"] = self._episodic.update(enriched, visible_labels=matched_labels)
         return enriched
 
     def query_pixels_3d(self, points_uv: list[list[float]]) -> list[dict[str, Any]]:

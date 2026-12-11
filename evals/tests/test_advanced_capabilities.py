@@ -1,5 +1,4 @@
 """Unit and live cross-process tests for Fulcrum's advanced capabilities:
-  - Persistent 3D Object Permanence & Episodic Memory (`EpisodicMemoryGraph`)
   - 3D Topple-Invariant & Chromatic-Contrast Re-ID (`compute_visual_sig_py`)
   - Lateral Detour Planning & Blocker Auto-Parking (`planner_bridge`)
   - AST-Sandboxed Executable Composite-Skill RSI (`CodeRsiEvolutionLoop`)
@@ -15,7 +14,6 @@ import time
 import numpy as np
 
 from evals.binomial_stats import BinomialTally
-from evals.episodic_memory import EpisodicMemoryGraph
 from evals.native_core import (
     compute_visual_sig as compute_visual_sig_py,
     find_clear_parking_xyz,
@@ -30,50 +28,7 @@ from evals.rsi.code_rsi import (
     CompositeSkillRegistry,
     validate_skill_code_ast,
 )
-from evals.scene_predicates import enrich_world_state, format_stateless_snapshot
 from evals.tests.mcp_client import FulcrumMcpSubprocess
-
-
-def test_episodic_object_permanence_closed_container_and_demo_rules() -> None:
-    mem = EpisodicMemoryGraph()
-    w0 = enrich_world_state(
-        {
-            "table_z": 0.42,
-            "total_steps": 0,
-            "telemetry": {"ee_pos": [0.0, 0.0, 0.7], "jaw_width_m": 0.08, "gripper_closed": False},
-            "objects": [
-                {"label": "mug", "pos_world": [-0.10, -0.15, 0.47], "half_extents": [0.04, 0.04, 0.05], "mean_rgb": [0.85, 0.2, 0.2]},
-                {"label": "drawer", "pos_world": [0.05, 0.22, 0.48], "half_extents": [0.10, 0.10, 0.06], "is_container": True},
-            ],
-            "clusters": [],
-        }
-    )
-    mem.update(w0, visible_labels={"mug", "drawer"})
-    mem.note_pickup("mug", [-0.10, -0.15, 0.47], step=40)
-
-    # Mug placed inside drawer, then drawer closes so mug vanishes from live depth (`visible_labels={"drawer"}`).
-    w_closed = enrich_world_state(
-        {
-            "table_z": 0.42,
-            "total_steps": 180,
-            "telemetry": {"ee_pos": [0.0, 0.0, 0.7], "jaw_width_m": 0.08, "gripper_closed": False},
-            "objects": [
-                {"label": "mug", "pos_world": [0.05, 0.22, 0.47], "half_extents": [0.04, 0.04, 0.05], "mean_rgb": [0.85, 0.2, 0.2], "visibility": "Occluded"},
-                {"label": "drawer", "pos_world": [0.05, 0.26, 0.48], "half_extents": [0.10, 0.10, 0.06], "is_container": True},
-            ],
-            "clusters": [],
-        }
-    )
-    summary = mem.update(w_closed, visible_labels={"drawer"})
-    w_closed["episodic_memory"] = summary
-    perm = mem.resolve_permanence_position("mug", {"drawer": w_closed["objects"][1]})
-    assert perm is not None and perm["status"] == "STORED_INSIDE" and perm["container"] == "drawer"
-    assert mem.records["mug"].pickup_count == 1
-    snap_txt = format_stateless_snapshot(w_closed, goal="find the mug")
-    assert "STORED_INSIDE drawer" in snap_txt
-
-    rules = mem.infer_sorting_rules_from_demo(w0, w_closed)
-    assert len(rules) == 1 and rules[0]["subject"] == "mug" and rules[0]["destination"] == "drawer"
 
 
 def test_topple_invariant_visual_signature_and_lateral_detour_planner() -> None:

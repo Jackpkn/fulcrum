@@ -214,11 +214,6 @@ def format_stateless_snapshot(
         lines.append("CONTAINMENT (3D geometric verification):")
         for rel in ew["containment"]:
             lines.append(f"  - {rel['text']}")
-    ep_mem = ew.get("episodic_memory")
-    if isinstance(ep_mem, dict) and ep_mem.get("lines"):
-        lines.append("EPISODIC MEMORY (object permanence & event history):")
-        for eline in ep_mem["lines"]:
-            lines.append(f"  - {eline}")
     if active_op or queued_ops:
         lines.append(f"PLAN STATE: active={active_op} | queued={queued_ops or []}")
     if recent_reports:

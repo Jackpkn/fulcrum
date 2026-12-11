@@ -18,7 +18,6 @@ from typing import Any, Literal
 
 import numpy as np
 
-from evals.episodic_memory import EpisodicMemoryGraph
 from evals.base import NativeRgbdPerception, RgbdFrame, RobotProfile
 from evals.libero.contact_auditor import PerStepContactAuditor
 from evals.libero.fk_swept_guard import FkSweptClearanceGuard
@@ -202,7 +201,6 @@ class YcbRealAdapter(LiberoAdapter):
         disable_offscreen_camera_observables(self._env.env)
 
         self._rgbd = NativeRgbdPerception()
-        self._episodic = EpisodicMemoryGraph()
         self._fuse_wrist_depth = bool(fuse_wrist_depth)
         self._wrist_servo = bool(wrist_servo)
         self._tags: dict[str, dict[str, Any]] = {}
@@ -293,7 +291,6 @@ class YcbRealAdapter(LiberoAdapter):
         self._total_steps = 0
         self._env_done = False
         self._tags.clear()
-        self._episodic.reset()
         self._clear_held_state()
         self._active_support_labels = set()
         self._held_audit_phys_target = None

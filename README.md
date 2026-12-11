@@ -36,9 +36,8 @@ crates/
   fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) over zero-copy SHM & bimanual
 evals/
   shm_client.py     Zero-copy POSIX SHM client + Set-of-Mark `camera_sensor.py` for `fulcrum_mcp`
-  providers.py      Model-agnostic VLM clients (`agy_provider`, OpenAI-compat, Anthropic, Gemini)
-  async_orchestrator.py  Sync vs. Async eval harness loop, `plan_versioning.py`, `scene_predicates.py`
-  libero/           Separate LIBERO benchmark evals (`LiberoAdapter`, `parallel_libero`, `benchmark_runner`)
+  scene_predicates.py  3D containment & symbolic world state formatting
+  libero/           Separate LIBERO benchmark evals (`LiberoAdapter` + robosuite sim skills)
   ycb/              Real laser-scanned YCB (`google_16k`) asset pipeline & MuJoCo evals
   rsi/              Trace-driven strategy & AST-validated composite skill evolution (`code_rsi.py`,
                     `ycb_microbench.py`, statistical Wilson retention `acceptance.py`)
@@ -103,25 +102,6 @@ Or install it directly into your client config (`claude`, `antigravity`, or `cur
 python3 scripts/install_mcp.py --client antigravity --write
 ```
 
-### 5. Run the Autonomous Frozen-VLM Benchmark (Sync vs. Async)
-
-```bash
-PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m evals.libero.benchmark_runner \
-  --suite libero_10 \
-  --tasks 0,1,4,5 \
-  --init-states 1,2,3 \
-  --modes async \
-  --workers 2 \
-  --backend agy \
-  --model gemini-4-neon-low \
-  --out-dir benchmarks
-```
-
-Results are written incrementally as normalized RFC 4180 CSV and JSON under `benchmarks/`: one row per
-(task, init state, mode) episode plus a `_summary.csv` with per-task and aggregate success rates and
-Wilson intervals (`--confidence`, default `0.95`). Pass `--workers N` to run LIBERO episodes in parallel
-across `N` isolated CPU worker processes.
-
 ---
 
 ## Verified Results
@@ -129,7 +109,7 @@ across `N` isolated CPU worker processes.
 All numbers below come from live runs on Apple Silicon (no mocked physics):
 
 - **Rust 1 kHz physics, affordance, memory & native MCP suite:** **36 / 36 passing** (native `fulcrum_mcp` stdio JSON-RPC over SHM, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring, bimanual cross-arm swept guard).
-- **Python cross-process `fulcrum_mcp`, bimanual, real-YCB & RSI eval suite:** **21 / 21 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, closed-container `STORED_INSIDE` permanence + demo sorting rule inference, lateral detour planning, AST-sandboxed executable composite skill RSI, real scanned YCB `google_16k` concentric plate stacking + curved banana waist grasping + rolling orange zero-drop containment, 3D containment predicates, 0–90° `SO(3)` wrist tilt, delayed-plan reconciliation, warm `agy` CLI provider).
+- **Python cross-process `fulcrum_mcp`, bimanual, real-YCB & RSI eval suite:** **16 / 16 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, lateral detour planning, AST-sandboxed executable composite skill RSI, real scanned YCB `google_16k` concentric plate stacking + curved banana waist grasping + rolling orange zero-drop containment, 3D containment predicates, 0–90° `SO(3)` wrist tilt).
 - **Real 3D Laser-Scanned YCB (`google_16k`) Manipulation + Robota-RSI Consolidation (pure RGB-D, zero ground-truth peeking):** Verified across multi-seed random spawns/rotations on official Yale-CMU-Berkeley textured 3D scans (`029_plate` ×2 concentric ceramic nesting with `6.9–35.0 mm` XY alignment & closed-loop RGB-D hover centering, `011_banana` medial-spine waist grasping where the OBB center sits `32.4 mm` in empty air, and `017_orange` zero-drop dish touchdown at `0.0–0.1 mm/s` residual roll), raising consolidated composite skill success from **`0%` (`v0`) -> `100%` (`v1`)** (`videos/ycb_real_plate_stack_banana_orange_1x.mp4`).
 - **Official `LIBERO-Long` (`libero_10`) with pure multi-view RGB-D perception:** **10 / 10 tasks verified (`env.check_success() == True`)**, including automatic 3D cavity/rim-grasp detection, complementary `agentview` + `wrist_cam` occlusion fusion, closed-loop `wrist_cam` XY servoing, and C11/NEON swept wrist-capsule clearance checks. Combined 10-task reel in `videos/fulcrum_libero_long_10of10_reel.mp4` and 1.0× real-time runs in `videos/libero_10_task_0_fast_1x.mp4` and `videos/libero_10_task_3_rim_async_1x.mp4`.
 - **Autonomous Frozen-VLM on unseen `LIBERO-Long` `seed=1` (zero human help):**

@@ -18,7 +18,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
-from evals.providers import AnthropicProvider, GeminiStudioProvider, OpenAICompatProvider, create_provider
 from evals.shm_client import FulcrumShmClient, class_hash
 from evals.tests.mcp_client import FulcrumMcpSubprocess
 
@@ -104,23 +103,6 @@ def test_class_hash_normalization() -> None:
     assert class_hash("Top Cube") == class_hash("  top_cube ")
     assert class_hash("top-cube") == class_hash("TOP_CUBE")
     assert class_hash("top_cube") != class_hash("base_block")
-
-
-def test_provider_factory_supports_any_model_name() -> None:
-    p_gpt = create_provider("openai", model="gpt-6.2-astra")
-    assert isinstance(p_gpt, OpenAICompatProvider)
-    assert p_gpt.name == "openai:gpt-6.2-astra"
-
-    p_claude = create_provider("anthropic", model="claude-opus-4-6")
-    assert isinstance(p_claude, AnthropicProvider)
-    assert p_claude.name == "anthropic:claude-opus-4-6"
-
-    p_gemini = create_provider("gemini", model="gemini-3-flash-preview")
-    assert isinstance(p_gemini, GeminiStudioProvider)
-    assert p_gemini.name == "gemini:gemini-3-flash-preview"
-
-    with pytest.raises(ValueError):
-        create_provider("unknown_backend")
 
 
 def test_cross_process_shm_latency_and_mcp_stack(live_stack_daemon: Path) -> None:
