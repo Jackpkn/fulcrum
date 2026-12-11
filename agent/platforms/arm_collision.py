@@ -53,8 +53,10 @@ def extract_mujoco_arm_capsules(sim: Any, grip_site_id: int) -> tuple[np.ndarray
         cur = int(m.body_parentid[cur])
     chain.reverse()
     hand_bodies = {ee_body}
-    # Include all descendant bodies under the wrist/hand (fingers, finger tips, pads).
-    parent_set = set(chain[-2:]) if len(chain) >= 2 else {ee_body}
+    geom_chain = [b for b in chain if int(m.body_geomnum[b]) > 0]
+    # Include the last 4 geom-bearing arm/wrist bodies (forearm, link5, link6, link7, hand)
+    # regardless of zero-geom wrapper frames (`right_hand`, `eef`), plus all finger descendants.
+    parent_set = set(geom_chain[-5:]) if len(geom_chain) >= 5 else set(geom_chain)
     changed = True
     while changed:
         changed = False

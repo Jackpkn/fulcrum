@@ -44,83 +44,21 @@ def select_curved_spine_grasp(
     return s_xyz, yaw
 
 
-def select_plate_scoop_pose(
-    center_xyz: np.ndarray,
-    half_extents: list[float],
+def _build_scoop_plan_for_dir(
+    center_xy: np.ndarray,
+    r_outer: float,
+    lip_top_z: float,
     table_z: float,
-    plate_lip: dict[str, Any] | None,
-    clusters: list[dict[str, Any]],
-    arm_base_xyz: tuple[float, float, float],
+    tilt_deg: float,
     home_yaw: float,
+    out_u: np.ndarray,
 ) -> ObliquePlateScoopPlan:
-    """Synthesize an obstacle-clear oblique `SO(3)` scoop-pinch onto a wide thin plate's flared bevel.
-
-    At `yaw_rad == tilt_dir_rad` (where `tilt_dir_rad` points radially INWARD toward the plate center),
-    `build_ee_rot` pitches the gripper forward axis inward while separating the two parallel fingers
-    vertically (`+Z / -Z`): the lower finger slides horizontally into the elevated underside bevel gap
-    (`18-21 mm` above the table) while the upper finger clamps down onto the top of the ceramic rim.
-    """
-    cx, cy = float(center_xyz[0]), float(center_xyz[1])
-    r_outer = 0.5 * (float(half_extents[0]) + float(half_extents[1]))
-    lip_top_z = (
-        float(plate_lip["xyz"][2])
-        if plate_lip is not None and plate_lip.get("xyz") is not None
-        else float(table_z) + 2.0 * float(half_extents[2])
-    )
-    # Two-phase oblique bevel-to-cradle grasp (`tilt_deg ≈ 22 deg` at open-jaw bite -> `47 deg` carry):
-    # At `tilt_deg = 22 deg` with wide-open 80 mm jaws (`gcmd = -1`), the lower finger clears the
-    # table plane while reaching `bite = 46 mm` inward underneath the flared bevel/foot-ring (`5.1 N`
-    # lever couple << `20 N` Panda finger limit). Once closed, pitching upward to `47 deg` cradles
-    # the 26 cm plate across a 40+ cm transit with zero slip and < 0.6 mm lever-arm prediction error.
-    raw_tilt_rad = float(plate_lip.get("tilt_rad", 0.39)) if plate_lip is not None else 0.39
-    tilt_deg = float(np.clip(math.degrees(raw_tilt_rad), 22.2, 26.0))
-
-    sweet_xy = np.array([float(arm_base_xyz[0]) + 0.34, float(arm_base_xyz[1])], dtype=np.float64)
-    to_sweet = np.array([sweet_xy[0] - cx, sweet_xy[1] - cy], dtype=np.float64)
-    base_ang = math.atan2(float(to_sweet[1]), float(to_sweet[0])) if float(np.linalg.norm(to_sweet)) > 1e-4 else math.pi
-
-    best_out_u = np.array([math.cos(base_ang), math.sin(base_ang)], dtype=np.float64)
-    best_score = -1e9
-    for k in range(16):
-        ang = -math.pi + k * (2.0 * math.pi / 16.0)
-        u_out = np.array([math.cos(ang), math.sin(ang)], dtype=np.float64)
-        if float(u_out[0]) > -0.50:
-            continue
-        cand_tdir = math.atan2(-float(u_out[1]), -float(u_out[0]))
-        c_raw = wrap_angle_rad(cand_tdir)
-        c_alt = wrap_angle_rad(cand_tdir + math.pi)
-        yaw_twist = min(abs(wrap_angle_rad(c_raw - home_yaw)), abs(wrap_angle_rad(c_alt - home_yaw)))
-        # Keep wrist yaw twist within +-52 deg of `home_yaw` so joint-7 retains full SO(3) tilt authority.
-        if yaw_twist > math.radians(52.0):
-            continue
-        pre_cand_xy = np.array([cx, cy], dtype=np.float64) + u_out * (r_outer + 0.025)
-        if abs(float(pre_cand_xy[1])) > 0.240 or float(pre_cand_xy[0]) < float(arm_base_xyz[0]) + 0.22:
-            continue
-        min_clear = 1.0
-        for cl in clusters:
-            cxy = np.asarray(cl["centroid"][:2], dtype=np.float64)
-            if float(np.linalg.norm(cxy - np.array([cx, cy]))) < max(0.65 * r_outer, 0.04):
-                continue
-            # Use geometric-mean horizontal radius (`sqrt(hx*hy)`) + tall-obstacle weighting so flat
-            # elongated items (e.g. a banana 18 cm away) are not inflated into 18x18 cm cylinders.
-            che = math.sqrt(max(1e-6, float(cl["half_extents"][0]) * float(cl["half_extents"][1])))
-            min_clear = min(min_clear, float(np.linalg.norm(pre_cand_xy - cxy)) - che)
-        ang_pen = abs(wrap_angle_rad(ang - base_ang))
-        y_span_pen = max(0.0, abs(float(u_out[1])) - 0.72) * 0.25 + max(0.0, 0.35 - abs(float(u_out[1]))) * 0.15
-        score = min(min_clear, 0.09) - 0.065 * ang_pen - y_span_pen
-        if score > best_score:
-            best_score = score
-            best_out_u = u_out
-
-    u_in = -best_out_u
+    u_in = -out_u
     tilt_dir_rad = math.atan2(float(u_in[1]), float(u_in[0]))
     raw_yaw = wrap_angle_rad(tilt_dir_rad)
     alt_yaw = wrap_angle_rad(tilt_dir_rad + math.pi)
     yaw_rad = raw_yaw if abs(wrap_angle_rad(raw_yaw - home_yaw)) <= abs(wrap_angle_rad(alt_yaw - home_yaw)) else alt_yaw
 
-    # Derive `z_ee_scoop` directly from gripper finger kinematics (`dz_lower` below `grip_site` at
-    # open 80 mm aperture and `tilt_deg`) so the lower finger center always enters at `table_z + 17 mm`
-    # (~3 mm above table friction contact and ~3 mm beneath the 20 mm flared bevel pocket).
     tilt_rad_use = math.radians(tilt_deg)
     dz_lower = 0.0427 * math.sin(tilt_rad_use) - 0.0036 * math.cos(tilt_rad_use)
     z_ee_scoop = float(table_z) + 0.0144 + dz_lower
@@ -129,14 +67,13 @@ def select_plate_scoop_pose(
     r_ee_pre = r_outer + 0.025
     r_ee_scoop = max(0.035, r_outer - bite_m)
 
-    center_xy = np.array([cx, cy], dtype=np.float64)
-    pre_xy = center_xy + best_out_u * r_ee_pre
-    grasp_xy = center_xy + best_out_u * r_ee_scoop
+    pre_xy = center_xy + out_u * r_ee_pre
+    grasp_xy = center_xy + out_u * r_ee_scoop
     rim_offset_xy = (grasp_xy - center_xy).copy()
 
     pre_scoop_xyz = np.array([pre_xy[0], pre_xy[1], z_ee_pre], dtype=np.float64)
     grasp_xyz = np.array([grasp_xy[0], grasp_xy[1], z_ee_scoop], dtype=np.float64)
-    lift_xyz = np.array([grasp_xy[0], grasp_xy[1], max(lip_top_z + 0.17, float(table_z) + 0.193)], dtype=np.float64)
+    lift_xyz = np.array([grasp_xy[0], grasp_xy[1], max(lip_top_z + 0.19, float(table_z) + 0.212)], dtype=np.float64)
     return ObliquePlateScoopPlan(
         pre_scoop_xyz=pre_scoop_xyz,
         grasp_xyz=grasp_xyz,
@@ -146,6 +83,94 @@ def select_plate_scoop_pose(
         tilt_dir_rad=tilt_dir_rad,
         rim_offset_xy=rim_offset_xy,
     )
+
+
+def rank_plate_scoop_candidates(
+    center_xyz: np.ndarray,
+    half_extents: list[float],
+    table_z: float,
+    plate_lip: dict[str, Any] | None,
+    clusters: list[dict[str, Any]],
+    arm_base_xyz: tuple[float, float, float],
+    home_yaw: float,
+    *,
+    preferred_out_xy: list[float] | np.ndarray | None = None,
+) -> list[ObliquePlateScoopPlan]:
+    """Return all ergonomically valid `SO(3)` plate-scoop plans ranked by obstacle clearance."""
+    cx, cy = float(center_xyz[0]), float(center_xyz[1])
+    center_xy = np.array([cx, cy], dtype=np.float64)
+    r_outer = 0.5 * (float(half_extents[0]) + float(half_extents[1]))
+    lip_top_z = (
+        float(plate_lip["xyz"][2])
+        if plate_lip is not None and plate_lip.get("xyz") is not None
+        else float(table_z) + 2.0 * float(half_extents[2])
+    )
+    raw_tilt_rad = float(plate_lip.get("tilt_rad", 0.39)) if plate_lip is not None else 0.39
+    tilt_deg = float(np.clip(math.degrees(raw_tilt_rad), 22.2, 26.0))
+
+    if preferred_out_xy is not None:
+        v = np.asarray(preferred_out_xy, dtype=np.float64).reshape(-1)[:2]
+        n = float(np.linalg.norm(v))
+        if n > 1e-6:
+            return [_build_scoop_plan_for_dir(center_xy, r_outer, lip_top_z, table_z, tilt_deg, home_yaw, v / n)]
+
+    sweet_xy = np.array([float(arm_base_xyz[0]) + 0.34, float(arm_base_xyz[1])], dtype=np.float64)
+    to_sweet = np.array([sweet_xy[0] - cx, sweet_xy[1] - cy], dtype=np.float64)
+    base_ang = math.atan2(float(to_sweet[1]), float(to_sweet[0])) if float(np.linalg.norm(to_sweet)) > 1e-4 else math.pi
+
+    scored: list[tuple[float, ObliquePlateScoopPlan]] = []
+    for k in range(24):
+        ang = -math.pi + k * (2.0 * math.pi / 24.0)
+        u_out = np.array([math.cos(ang), math.sin(ang)], dtype=np.float64)
+        if float(u_out[0]) > -0.45:
+            continue
+        cand_tdir = math.atan2(-float(u_out[1]), -float(u_out[0]))
+        c_raw = wrap_angle_rad(cand_tdir)
+        c_alt = wrap_angle_rad(cand_tdir + math.pi)
+        yaw_twist = min(abs(wrap_angle_rad(c_raw - home_yaw)), abs(wrap_angle_rad(c_alt - home_yaw)))
+        if yaw_twist > math.radians(55.0):
+            continue
+        pre_cand_xy = center_xy + u_out * (r_outer + 0.025)
+        if abs(float(pre_cand_xy[1])) > 0.248 or float(pre_cand_xy[0]) < float(arm_base_xyz[0]) + 0.21:
+            continue
+        # Check both lower-finger entry `pre_cand_xy` AND upper-wrist overhang `center_xy + u_out * (r_outer + 0.065)`!
+        overhang_xy = center_xy + u_out * (r_outer + 0.065)
+        min_clear = 1.0
+        for cl in clusters:
+            cxy = np.asarray(cl["centroid"][:2], dtype=np.float64)
+            if float(np.linalg.norm(cxy - center_xy)) < max(0.65 * r_outer, 0.04):
+                continue
+            che = math.sqrt(max(1e-6, float(cl["half_extents"][0]) * float(cl["half_extents"][1])))
+            tall_bonus = 0.025 if float(cl["half_extents"][2]) >= 0.055 else 0.0
+            d_pre = float(np.linalg.norm(pre_cand_xy - cxy)) - che - tall_bonus
+            d_ovh = float(np.linalg.norm(overhang_xy - cxy)) - che - tall_bonus
+            min_clear = min(min_clear, d_pre, d_ovh)
+        ang_pen = abs(wrap_angle_rad(ang - base_ang))
+        y_span_pen = max(0.0, abs(float(u_out[1])) - 0.75) * 0.25 + max(0.0, 0.30 - abs(float(u_out[1]))) * 0.15
+        score = min(min_clear, 0.11) - 0.055 * ang_pen - y_span_pen
+        scored.append((score, _build_scoop_plan_for_dir(center_xy, r_outer, lip_top_z, table_z, tilt_deg, home_yaw, u_out)))
+
+    if not scored:
+        fallback_u = np.array([math.cos(base_ang), math.sin(base_ang)], dtype=np.float64)
+        return [_build_scoop_plan_for_dir(center_xy, r_outer, lip_top_z, table_z, tilt_deg, home_yaw, fallback_u)]
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [plan for _, plan in scored]
+
+
+def select_plate_scoop_pose(
+    center_xyz: np.ndarray,
+    half_extents: list[float],
+    table_z: float,
+    plate_lip: dict[str, Any] | None,
+    clusters: list[dict[str, Any]],
+    arm_base_xyz: tuple[float, float, float],
+    home_yaw: float,
+) -> ObliquePlateScoopPlan:
+    """Synthesize the top-ranked obstacle-clear oblique `SO(3)` scoop-pinch onto a wide thin plate."""
+    return rank_plate_scoop_candidates(
+        center_xyz, half_extents, table_z, plate_lip, clusters, arm_base_xyz, home_yaw
+    )[0]
 
 
 def compute_held_plate_hover_correction_xy(

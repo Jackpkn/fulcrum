@@ -347,11 +347,11 @@ fn split_touching_color_plateaus(
         let Some(cl) = fit_oriented_cluster(pts, table_z) else {
             return vec![comp_pts.to_vec()];
         };
-        // Guard against splitting a single two-tone mug/box in half: both halves must have
-        // full standalone 2D thickness (>= 4.8 cm minor axis, <= 2.2 XY aspect ratio).
+        // Guard against splitting a single two-tone mug/box in half while allowing elongated
+        // curved fruit (e.g. 19 cm yellow banana touching a 26 cm plate rim) to separate cleanly.
         let min_span = 2.0 * cl.half_extents[0].min(cl.half_extents[1]);
         let max_span = 2.0 * cl.half_extents[0].max(cl.half_extents[1]);
-        if min_span < 0.048 || (max_span / min_span.max(1e-4)) > 2.2 {
+        if min_span < 0.036 || (max_span / min_span.max(1e-4)) > 3.4 {
             return vec![comp_pts.to_vec()];
         }
         fitted.push((cl, *mean_c));
@@ -363,7 +363,7 @@ fn split_touching_color_plateaus(
             let dist_xy = (a.centroid[0] - b.centroid[0]).hypot(a.centroid[1] - b.centroid[1]);
             let r_a = 0.5 * (a.half_extents[0] + a.half_extents[1]);
             let r_b = 0.5 * (b.half_extents[0] + b.half_extents[1]);
-            if dist_xy < 0.90 * (r_a + r_b) || color_dist(ca, cb) < 0.25 {
+            if dist_xy < 0.76 * (r_a + r_b) || color_dist(ca, cb) < 0.25 {
                 return vec![comp_pts.to_vec()];
             }
         }
