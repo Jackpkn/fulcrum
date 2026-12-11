@@ -4,18 +4,35 @@ Runs multi-step skill plans continuously with ZERO pause while a stateless VLM p
 revises the remaining plan in parallel, reconciles delayed revisions against intervening
 completions and gripper state, AND immediately flushes pending ops + wakes the planner on
 any 1 kHz physical safety fault (avoiding blind-async long-horizon failure cascades).
+
+Every reconciled plan is versioned and stamped with the pose + held/containment state of the
+objects it references (`agent.plan_versioning`). Before each step the stamp is compared with the
+live world; if a referenced object drifted beyond `pose_tolerance_m` (the perception tracking
+tolerance, an explicit constructor argument because no tracking sigma is exposed through
+`observe_world` / the SHM client), changed held/containment state, or lost tracking, the stale
+remainder is discarded with a logged reason and a replan is requested.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import logging
 import threading
 import time
 from typing import Any, Callable
 
+from agent.plan_versioning import (
+    PlanStamp,
+    find_stale_references,
+    referenced_labels_of_args,
+    snapshot_object_states,
+    validate_pose_tolerance,
+)
 from agent.platforms.base import PlatformAdapter
 from agent.scene_predicates import enrich_world_state, format_stateless_snapshot
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -44,6 +61,11 @@ class PlanOp:
             xyz = [round(float(v), 2) for v in self.args["xyz"]]
             dst = f"xyz:{xyz}"
         return f"{self.skill.lower()}|{lbl}|{dst}"
+
+    @property
+    def referenced_labels(self) -> frozenset[str]:
+        """Tracked-object labels this operation depends on (sources, handles, destinations)."""
+        return referenced_labels_of_args(self.args)
 
     def to_dict(self) -> dict[str, Any]:
         return {"skill": self.skill, "args": dict(self.args)}
@@ -112,6 +134,13 @@ def reconcile_delayed_plan(
     return ops, should_preempt
 
 
+def labels_referenced_by(ops: list[PlanOp]) -> frozenset[str]:
+    labels: set[str] = set()
+    for op in ops:
+        labels |= op.referenced_labels
+    return frozenset(labels)
+
+
 PlannerFn = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
@@ -129,9 +158,11 @@ class EventDrivenAsyncOrchestrator:
         max_ops: int = 20,
         max_wall_s: float = 120.0,
         snapshot_enricher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        pose_tolerance_m: float,
     ) -> None:
         if mode not in ("async", "sync"):
             raise ValueError(f"mode must be 'async' or 'sync', got {mode!r}")
+        self._pose_tolerance_m = validate_pose_tolerance(pose_tolerance_m)
         self._adapter = adapter
         self._planner_fn = planner_fn
         self._goal = goal
@@ -145,6 +176,9 @@ class EventDrivenAsyncOrchestrator:
         self._wake_planner = threading.Event()
         self._stop = threading.Event()
         self._pending: list[PlanOp] = []
+        self._pending_stamp: PlanStamp | None = None
+        self._plan_version = 0
+        self._stale_invalidations = 0
         self._pending_tags: list[dict[str, Any]] = []
         self._completed: list[PlanOp] = []
         self._reports: list[str] = []
@@ -209,9 +243,44 @@ class EventDrivenAsyncOrchestrator:
                 preempt_counts=self._preempt_counts,
             )
             self._pending = new_pending
+            self._pending_stamp = self._stamp_plan_locked(new_pending, snapshot_world, completed_since)
             self._reconciled_plans += 1
             if bool(reply.get("done", False)) and not holding and not self._pending:
                 self._planner_done = True
+
+    def _stamp_plan_locked(
+        self, ops: list[PlanOp], snapshot_world: dict[str, Any], completed_since: list[PlanOp]
+    ) -> PlanStamp:
+        """Version the plan against the world the planner saw, folding in our own progress since."""
+        self._plan_version += 1
+        labels = labels_referenced_by(ops)
+        stamp = PlanStamp(self._plan_version, snapshot_object_states(snapshot_world, labels))
+        own_progress = labels_referenced_by(completed_since + ([self._active_op] if self._active_op else []))
+        if own_progress and self._latest_world:
+            stamp = stamp.rebaselined(own_progress & labels, self._latest_world)
+        return stamp
+
+    def _discard_if_stale_locked(self, next_op: PlanOp) -> bool:
+        """Compare the pending plan's stamp with the live world before executing `next_op`."""
+        stamp = self._pending_stamp
+        if stamp is None or not self._latest_world:
+            return False
+        remaining = [next_op, *self._pending]
+        labels = labels_referenced_by(remaining)
+        stamp = stamp.adopt_untracked(labels, self._latest_world)
+        self._pending_stamp = stamp
+        reasons = find_stale_references(stamp, self._latest_world, labels, pose_tolerance_m=self._pose_tolerance_m)
+        if not reasons:
+            return False
+        detail = "; ".join(reasons)
+        logger.warning(
+            "discarding stale plan v%d (%d ops, next=%s): %s", stamp.version, len(remaining), next_op.key, detail
+        )
+        self._reports.append(f"STALE_PLAN v{stamp.version} -> discarded {len(remaining)} ops: {detail}")
+        self._pending.clear()
+        self._pending_stamp = None
+        self._stale_invalidations += 1
+        return True
 
     def _planner_loop(self) -> None:
         consecutive_errs = 0
@@ -272,6 +341,10 @@ class EventDrivenAsyncOrchestrator:
                     else:
                         need_sync_plan = False
                         op = self._pending.pop(0)
+                        if self._discard_if_stale_locked(op):
+                            if self._mode == "async":
+                                self._wake_planner.set()
+                            continue
                         self._active_op = op
                         self._active_started_t = time.monotonic()
 
@@ -302,6 +375,9 @@ class EventDrivenAsyncOrchestrator:
                     ok = bool(res.get("ok", False))
                     if ok:
                         self._completed.append(op)
+                        if self._pending_stamp is not None:
+                            # Our own completed op is an expected change, not a stale-plan signal.
+                            self._pending_stamp = self._pending_stamp.rebaselined(op.referenced_labels, world_after)
                         self._reports.append(f"OK {op.key} -> {json.dumps({k: v for k, v in res.items() if k in ('steps', 'success', 'grasp_mode')})}")
                         if self._mode == "sync":
                             # Blocking sync baseline: re-plan from fresh observation after every op.
@@ -309,6 +385,7 @@ class EventDrivenAsyncOrchestrator:
                     else:
                         # Event-driven safety interrupt: flush stale pending ops & wake VLM immediately!
                         self._pending.clear()
+                        self._pending_stamp = None
                         self._fault_interrupts += 1
                         fault_obj = res.get("fault") or res.get("error")
                         self._reports.append(f"FAULT {op.key} -> {fault_obj}")
@@ -333,6 +410,8 @@ class EventDrivenAsyncOrchestrator:
             "ops_executed": ops_executed,
             "reconciled_plans": self._reconciled_plans,
             "fault_interrupts": self._fault_interrupts,
+            "stale_plan_invalidations": self._stale_invalidations,
+            "plan_versions": self._plan_version,
             "wall_s": round(time.monotonic() - t0, 2),
             "containment": self._latest_world.get("containment", []),
             "reports": list(self._reports),

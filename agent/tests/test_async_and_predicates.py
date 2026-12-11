@@ -223,7 +223,7 @@ def test_event_driven_async_orchestrator_flushes_queue_on_fault_and_recovers() -
             }
         return {"plan": [], "done": False}
 
-    orch = EventDrivenAsyncOrchestrator(adapter, planner, goal="put a and b in bin", mode="async")
+    orch = EventDrivenAsyncOrchestrator(adapter, planner, goal="put a and b in bin", mode="async", pose_tolerance_m=0.01)
     res = orch.run()
     assert res["success"] is True, res
     assert res["fault_interrupts"] == 1

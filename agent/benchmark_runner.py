@@ -3,6 +3,10 @@
 Evaluates Fulcrum's `EventDrivenAsyncOrchestrator` + `LiberoAdapter` + pure RGB-D C11/NEON
 perception end-to-end with ZERO human intervention on unseen initial states (`init_state_idx`),
 measuring official `env.check_success()`, wall-clock time, planner calls, and exact API tokens.
+
+Each task runs over several init states; per-task and aggregate success rates are reported with
+Wilson score intervals at an explicit confidence level, plus unplanned-contact safety metrics
+from the per-step contact auditor whenever one is attached to the adapter.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import time
 from typing import Any
 
 from agent.async_orchestrator import EventDrivenAsyncOrchestrator
+from agent.benchmark_stats import SUMMARY_CSV_FIELDS, summarize_episodes, summary_csv_rows
 from agent.platforms.libero_adapter import LiberoAdapter
 from agent.providers import VLMProvider, create_provider, load_env_file
 
@@ -70,6 +75,7 @@ def run_episode(
     max_ops: int = 8,
     max_wall_s: float = 300.0,
     record_dir: Path | None = None,
+    pose_tolerance_m: float,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`."""
     rec_path = (
@@ -121,9 +127,11 @@ def run_episode(
             max_ops=max_ops,
             max_wall_s=max_wall_s,
             snapshot_enricher=enrich_with_images,
+            pose_tolerance_m=pose_tolerance_m,
         )
         res = orch.run()
         vid_info = adapter.save_video()
+        auditor = adapter.contact_auditor
         return {
             "suite": suite,
             "task_id": task_id,
@@ -139,6 +147,10 @@ def run_episode(
             "ops_executed": int(res["ops_executed"]),
             "reconciled_plans": int(res["reconciled_plans"]),
             "fault_interrupts": int(res["fault_interrupts"]),
+            "stale_plan_invalidations": int(res["stale_plan_invalidations"]),
+            "contact_audited": auditor is not None,
+            "unintended_contact_count": auditor.unintended_contact_count if auditor is not None else None,
+            "unintended_contacts": auditor.summary_dicts() if auditor is not None else [],
             "input_tokens": usage_totals["input_tokens"],
             "output_tokens": usage_totals["output_tokens"],
             "total_tokens": usage_totals["total_tokens"],
@@ -149,31 +161,22 @@ def run_episode(
         adapter.close()
 
 
-def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    by_mode: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
-        by_mode.setdefault(r["mode"], []).append(r)
-    summary: dict[str, Any] = {}
-    for mode, items in by_mode.items():
-        n = max(1, len(items))
-        wins = sum(1 for x in items if x["success"])
-        summary[mode] = {
-            "episodes": len(items),
-            "successes": wins,
-            "success_rate_pct": round(100.0 * wins / n, 1),
-            "mean_wall_s": round(sum(x["wall_s"] for x in items) / n, 2),
-            "mean_vlm_wall_s": round(sum(x["vlm_wall_s"] for x in items) / n, 2),
-            "mean_planner_calls": round(sum(x["planner_calls"] for x in items) / n, 2),
-            "mean_total_tokens": round(sum(x["total_tokens"] for x in items) / n, 1),
-        }
-    return summary
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fulcrum Autonomous Frozen-VLM Benchmark (Sync vs Async)")
     parser.add_argument("--suite", default="libero_10")
     parser.add_argument("--tasks", default="0,1,2,4,5", help="Comma-separated LIBERO task IDs")
-    parser.add_argument("--init-state", type=int, default=1, help="Unseen LIBERO init_state_idx")
+    parser.add_argument(
+        "--init-states", required=True, help="Comma-separated unseen LIBERO init_state_idx values run per task"
+    )
+    parser.add_argument(
+        "--confidence", type=float, required=True, help="Two-sided Wilson interval confidence level, e.g. 0.95"
+    )
+    parser.add_argument(
+        "--plan-pose-tolerance-m",
+        type=float,
+        required=True,
+        help="Perception tracking tolerance (m) beyond which a referenced object's motion invalidates a queued plan",
+    )
     parser.add_argument("--modes", default="sync,async", help="Comma-separated modes: sync,async")
     parser.add_argument("--backend", default="gemini", help="openai|anthropic|gemini|agy")
     parser.add_argument("--model", default=None, help="Optional model override")
@@ -181,7 +184,9 @@ def main() -> int:
     parser.add_argument("--out-dir", default="benchmarks", help="Directory for CSV + JSON results")
     parser.add_argument("--out-prefix", default=None, help="Optional filename prefix for CSV/JSON outputs")
     parser.add_argument("--max-wall-s", type=float, default=300.0, help="Per-episode wall-clock budget in seconds")
-    parser.add_argument("--resume", action="store_true", help="Resume from existing JSON file and skip completed (task_id, mode) rows")
+    parser.add_argument(
+        "--resume", action="store_true", help="Resume from existing JSON file and skip completed (task_id, init_state, mode) rows"
+    )
     parser.add_argument("--record-videos", action="store_true", help="Also save 1.0x MP4 per episode")
     args = parser.parse_args()
 
@@ -190,14 +195,19 @@ def main() -> int:
     provider = create_provider(args.backend, model=args.model)
 
     task_ids = [int(t.strip()) for t in args.tasks.split(",") if t.strip()]
+    init_states = [int(t.strip()) for t in args.init_states.split(",") if t.strip()]
+    if not task_ids or not init_states:
+        parser.error("--tasks and --init-states must each list at least one integer")
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rec_dir = out_dir / "videos" if args.record_videos else None
 
     slug = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in provider.name)
-    prefix = args.out_prefix or f"{args.suite}_seed{args.init_state}_{slug}_sync_vs_async"
+    seeds_slug = "-".join(str(i) for i in init_states)
+    prefix = args.out_prefix or f"{args.suite}_seeds{seeds_slug}_{slug}_sync_vs_async"
     csv_path = out_dir / f"{prefix}.csv"
+    summary_csv_path = out_dir / f"{prefix}_summary.csv"
     json_path = out_dir / f"{prefix}.json"
     fields = [
         "suite",
@@ -214,6 +224,9 @@ def main() -> int:
         "ops_executed",
         "reconciled_plans",
         "fault_interrupts",
+        "stale_plan_invalidations",
+        "contact_audited",
+        "unintended_contact_count",
         "input_tokens",
         "output_tokens",
         "total_tokens",
@@ -221,75 +234,100 @@ def main() -> int:
     ]
 
     def _flush() -> dict[str, Any]:
-        summary = _summarize(rows)
+        summary = summarize_episodes(rows, confidence=args.confidence) if rows else {}
         with csv_path.open("w", newline="", encoding="utf-8") as fh:
             writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows(
+                {**r, "unintended_contact_count": "" if r.get("unintended_contact_count") is None else r["unintended_contact_count"]}
+                for r in rows
+            )
+        with summary_csv_path.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=SUMMARY_CSV_FIELDS)
+            writer.writeheader()
+            writer.writerows(summary_csv_rows(summary))
         json_path.write_text(json.dumps({"summary": summary, "episodes": rows}, indent=2), encoding="utf-8")
         return summary
 
     rows: list[dict[str, Any]] = []
-    done_keys: set[tuple[int, str]] = set()
+    done_keys: set[tuple[int, int, str]] = set()
     if args.resume and json_path.exists():
         prev = json.loads(json_path.read_text(encoding="utf-8"))
         rows = list(prev.get("episodes") or [])
-        done_keys = {(int(r["task_id"]), str(r["mode"])) for r in rows}
+        done_keys = {(int(r["task_id"]), int(r["init_state_idx"]), str(r["mode"])) for r in rows}
     try:
         for tid in task_ids:
-            for mode in modes:
-                if (tid, mode) in done_keys:
-                    print(f"[SKIP] suite={args.suite} task={tid} seed={args.init_state} mode={mode} (already recorded)", flush=True)
-                    continue
-                print(f"[BENCH] suite={args.suite} task={tid} seed={args.init_state} mode={mode} model={provider.name} ...", flush=True)
-                try:
-                    row = run_episode(
-                        suite=args.suite,
-                        task_id=tid,
-                        init_state_idx=args.init_state,
-                        mode=mode,
-                        provider=provider,
-                        max_wall_s=args.max_wall_s,
-                        record_dir=rec_dir,
+            for init_state in init_states:
+                for mode in modes:
+                    if (tid, init_state, mode) in done_keys:
+                        print(f"[SKIP] suite={args.suite} task={tid} seed={init_state} mode={mode} (already recorded)", flush=True)
+                        continue
+                    print(f"[BENCH] suite={args.suite} task={tid} seed={init_state} mode={mode} model={provider.name} ...", flush=True)
+                    rows.append(_run_or_record_error(args, provider, tid, init_state, mode, rec_dir))
+                    _flush()
+                    row = rows[-1]
+                    status = "PASS" if row["success"] else "FAIL"
+                    print(
+                        f"  -> {status} | wall={row['wall_s']}s (vlm={row['vlm_wall_s']}s) | "
+                        f"calls={row['planner_calls']} | ops={row['ops_executed']} | tokens={row['total_tokens']}",
+                        flush=True,
                     )
-                except Exception as exc:
-                    row = {
-                        "suite": args.suite,
-                        "task_id": tid,
-                        "task_language": "",
-                        "init_state_idx": args.init_state,
-                        "mode": mode,
-                        "model": provider.name,
-                        "success": False,
-                        "wall_s": 0.0,
-                        "vlm_wall_s": 0.0,
-                        "sim_steps": 0,
-                        "planner_calls": 0,
-                        "ops_executed": 0,
-                        "reconciled_plans": 0,
-                        "fault_interrupts": 0,
-                        "input_tokens": 0,
-                        "output_tokens": 0,
-                        "total_tokens": 0,
-                        "video_path": "",
-                        "reports": [f"episode_error: {exc}"],
-                    }
-                rows.append(row)
-                _flush()
-                status = "PASS" if row["success"] else "FAIL"
-                print(
-                    f"  -> {status} | wall={row['wall_s']}s (vlm={row['vlm_wall_s']}s) | "
-                    f"calls={row['planner_calls']} | ops={row['ops_executed']} | tokens={row['total_tokens']}",
-                    flush=True,
-                )
-                time.sleep(2.5)
+                    time.sleep(2.5)
     finally:
         provider.close()
 
     summary = _flush()
     print(f"\n[SUMMARY] {json.dumps(summary, indent=2)}")
-    print(f"[SAVED] {csv_path} & {json_path}")
+    print(f"[SAVED] {csv_path} & {summary_csv_path} & {json_path}")
     return 0
+
+
+def _run_or_record_error(
+    args: argparse.Namespace,
+    provider: VLMProvider,
+    tid: int,
+    init_state: int,
+    mode: str,
+    rec_dir: Path | None,
+) -> dict[str, Any]:
+    """Run one episode; an episode crash is recorded as an explicit failed row with its error."""
+    try:
+        return run_episode(
+            suite=args.suite,
+            task_id=tid,
+            init_state_idx=init_state,
+            mode=mode,
+            provider=provider,
+            max_wall_s=args.max_wall_s,
+            record_dir=rec_dir,
+            pose_tolerance_m=args.plan_pose_tolerance_m,
+        )
+    except Exception as exc:
+        return {
+            "suite": args.suite,
+            "task_id": tid,
+            "task_language": "",
+            "init_state_idx": init_state,
+            "mode": mode,
+            "model": provider.name,
+            "success": False,
+            "wall_s": 0.0,
+            "vlm_wall_s": 0.0,
+            "sim_steps": 0,
+            "planner_calls": 0,
+            "ops_executed": 0,
+            "reconciled_plans": 0,
+            "fault_interrupts": 0,
+            "stale_plan_invalidations": 0,
+            "contact_audited": False,
+            "unintended_contact_count": None,
+            "unintended_contacts": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "video_path": "",
+            "reports": [f"episode_error: {exc}"],
+        }
 
 
 if __name__ == "__main__":

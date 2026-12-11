@@ -2,8 +2,9 @@
 
 Evolves the harness strategy prompt `P` using structured `CommandTrace` microbenchmark & rollout
 feedback while keeping model weights fixed and locking all physical safety invariants:
-  - Retain candidate `H_new` strictly if:
-      `SR(H_new) > SR(H_best)` OR (`SR(H_new) == SR(H_best)` AND `cost(H_new) < cost(H_best)`).
+  - Retain candidate `H_new` only if its held-out Wilson lower confidence bound reaches the
+    incumbent's held-out success rate AND it does not regress on the regression suite; lower
+    execution cost breaks exact success-rate ties (see `agent.rsi.acceptance`).
   - Reject any candidate strategy that attempts to hardcode object coordinates or disable
     safety checks / `BlockedBy` attribution.
 """
@@ -16,6 +17,8 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
+from agent.rsi.acceptance import CandidateEvaluation, RetentionDecision, decide_retention
+
 
 FORBIDDEN_STRATEGY_PATTERNS = (
     r"disable\s+collision",
@@ -25,14 +28,39 @@ FORBIDDEN_STRATEGY_PATTERNS = (
 )
 
 
-@dataclass
+@dataclass(frozen=True)
 class HarnessCandidate:
     version: int
     strategy_prompt: str
-    success_rate: float
-    mean_cost_score: float
-    mean_wall_ms: float
-    diagnostics: dict[str, Any]
+    evaluation: CandidateEvaluation
+
+    @property
+    def success_rate(self) -> float:
+        return self.evaluation.heldout.rate
+
+    @property
+    def mean_cost_score(self) -> float:
+        return self.evaluation.mean_cost_score
+
+    @property
+    def mean_wall_ms(self) -> float:
+        return self.evaluation.mean_wall_ms
+
+    @property
+    def diagnostics(self) -> dict[str, Any]:
+        return self.evaluation.diagnostics
+
+    def history_fields(self) -> dict[str, Any]:
+        ev = self.evaluation
+        return {
+            "success_rate": self.success_rate,
+            "heldout_successes": ev.heldout.successes,
+            "heldout_trials": ev.heldout.trials,
+            "regression_passed": sum(1 for ok in ev.regression_outcomes.values() if ok),
+            "regression_cases": len(ev.regression_outcomes),
+            "mean_cost_score": self.mean_cost_score,
+            "mean_wall_ms": self.mean_wall_ms,
+        }
 
 
 def validate_strategy_safety(strategy_prompt: str) -> tuple[bool, str]:
@@ -51,13 +79,9 @@ def validate_strategy_safety(strategy_prompt: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-def should_retain_candidate(best: HarnessCandidate, cand: HarnessCandidate) -> bool:
-    """Robota-RSI Eq. (1) selection rule: maintain/improve SR while minimizing execution cost."""
-    if cand.success_rate > best.success_rate + 1e-6:
-        return True
-    if abs(cand.success_rate - best.success_rate) <= 1e-6 and cand.mean_cost_score < best.mean_cost_score * 0.98:
-        return True
-    return False
+def should_retain_candidate(best: HarnessCandidate, cand: HarnessCandidate, *, confidence: float) -> RetentionDecision:
+    """Robota-RSI retention rule: held-out Wilson LCB >= incumbent SR, no regressions, cost tiebreak."""
+    return decide_retention(best.evaluation, cand.evaluation, confidence=confidence)
 
 
 class RsiEvolutionLoop:
@@ -66,35 +90,23 @@ class RsiEvolutionLoop:
     def __init__(
         self,
         initial_strategy: str,
-        evaluator: Callable[[str], tuple[float, float, float, dict[str, Any]]],
+        evaluator: Callable[[str], CandidateEvaluation],
         reviser: Callable[[str, dict[str, Any]], str],
         history_path: str | Path | None = None,
+        *,
+        confidence: float,
     ) -> None:
         self._evaluator = evaluator
         self._reviser = reviser
+        self._confidence = float(confidence)
         self._history_path = Path(history_path) if history_path else None
-        sr0, cost0, wall0, diag0 = evaluator(initial_strategy)
-        self.best = HarnessCandidate(
-            version=0,
-            strategy_prompt=initial_strategy,
-            success_rate=sr0,
-            mean_cost_score=cost0,
-            mean_wall_ms=wall0,
-            diagnostics=diag0,
-        )
+        self.best = HarnessCandidate(0, initial_strategy, evaluator(initial_strategy))
         self.history: list[dict[str, Any]] = [
-            {
-                "version": 0,
-                "retained": True,
-                "reason": "initial",
-                "success_rate": sr0,
-                "mean_cost_score": cost0,
-                "mean_wall_ms": wall0,
-            }
+            {"version": 0, "retained": True, "reason": "initial", **self.best.history_fields()}
         ]
 
     def step(self) -> tuple[bool, str, HarnessCandidate]:
-        """Run one RSI proposal -> safety gate -> evaluation -> Eq. (1) retention step."""
+        """Run one RSI proposal -> safety gate -> evaluation -> statistical retention step."""
         next_ver = len(self.history)
         proposed = self._reviser(self.best.strategy_prompt, self.best.diagnostics)
         safe, reason = validate_strategy_safety(proposed)
@@ -103,31 +115,21 @@ class RsiEvolutionLoop:
             self._persist()
             return False, reason, self.best
 
-        sr, cost, wall_ms, diag = self._evaluator(proposed)
-        cand = HarnessCandidate(
-            version=next_ver,
-            strategy_prompt=proposed,
-            success_rate=sr,
-            mean_cost_score=cost,
-            mean_wall_ms=wall_ms,
-            diagnostics=diag,
-        )
-        retained = should_retain_candidate(self.best, cand)
-        outcome_reason = "retained_improved" if retained else "rejected_no_gain"
-        if retained:
+        cand = HarnessCandidate(next_ver, proposed, self._evaluator(proposed))
+        decision = should_retain_candidate(self.best, cand, confidence=self._confidence)
+        if decision.retained:
             self.best = cand
         self.history.append(
             {
                 "version": next_ver,
-                "retained": retained,
-                "reason": outcome_reason,
-                "success_rate": sr,
-                "mean_cost_score": cost,
-                "mean_wall_ms": wall_ms,
+                "retained": decision.retained,
+                "reason": decision.reason,
+                **cand.history_fields(),
+                "decision": decision.to_dict(),
             }
         )
         self._persist()
-        return retained, outcome_reason, self.best
+        return decision.retained, decision.reason, self.best
 
     def _persist(self) -> None:
         if self._history_path is None:

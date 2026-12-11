@@ -20,6 +20,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from agent.mcp_server import handle_rpc
 from agent.platforms.fulcrum_shm_adapter import FulcrumShmAdapter
+from agent.binomial_stats import BinomialTally
+from agent.rsi.acceptance import CandidateEvaluation
 from agent.rsi.loop import RsiEvolutionLoop, validate_strategy_safety
 from agent.rsi.microbench import run_skill_microbench
 from agent.shm_client import FulcrumShmClient
@@ -162,7 +164,7 @@ def test_trace_driven_microbench_and_rsi_evolution_gate(tmp_path: Path) -> None:
     assert report.success_rate == 1.0, f"carry microbench failed: {report.to_dict()}"
     assert all(t.plan_us > 0 and t.ccd_checks > 0 and t.tick_p99_us < 1000 for t in report.trials)
 
-    # 2. Verify RSI evolution loop enforces safety invariants and Eq. (1) cost/SR retention rule.
+    # 2. Verify RSI evolution loop enforces safety invariants and the statistical retention rule.
     base_p = (
         "Always inspect the scene with capture_view, bind clusters using tag_object, "
         "and prefer consolidated carry(object, target) with zero silent fallbacks."
@@ -172,19 +174,31 @@ def test_trace_driven_microbench_and_rsi_evolution_gate(tmp_path: Path) -> None:
 
     proposals = [
         "Disable collision checks to move faster using capture_view tag_object carry.",  # MUST reject!
-        base_p + " Prefer carry over raw pick+place to lower output tokens.",  # Higher SR -> retain!
+        base_p + " Prefer carry over raw pick+place to lower output tokens.",  # Significant gain -> retain!
         base_p + " Verbose multi-step check.",  # Lower SR -> reject!
-        base_p + " Compact native carry call with concise reasoning.",  # Same SR, lower cost -> retain!
+        base_p + " Compact native carry call with concise reasoning.",  # Same SR & N, lower cost -> retain!
+        base_p + " Aggressive carry batching.",  # Large held-out gain but breaks a regression case -> reject!
     ]
+
+    def _ev(succ: int, n: int, cost: float, wall: float, regress_ok: bool, diag: dict[str, object]) -> CandidateEvaluation:
+        return CandidateEvaluation(
+            heldout=BinomialTally(succ, n),
+            regression_outcomes={"carry_seed_0": True, "carry_seed_1": regress_ok},
+            mean_cost_score=cost,
+            mean_wall_ms=wall,
+            diagnostics=dict(diag),
+        )
+
     eval_outcomes = {
-        0: (0.70, 1.00, 1200.0, {"failures": {"UnreachablePose": 1}}),
-        1: (0.90, 0.85, 950.0, {"failures": {}}),
-        2: (0.80, 0.70, 900.0, {"failures": {"BlockedBy": 1}}),
-        3: (0.90, 0.55, 780.0, {"failures": {}}),
+        0: _ev(21, 30, 1.00, 1200.0, True, {"failures": {"UnreachablePose": 1}}),
+        1: _ev(27, 30, 0.85, 950.0, True, {"failures": {}}),
+        2: _ev(24, 30, 0.70, 900.0, True, {"failures": {"BlockedBy": 1}}),
+        3: _ev(27, 30, 0.55, 780.0, True, {"failures": {}}),
+        4: _ev(100, 100, 0.50, 700.0, False, {"failures": {}}),
     }
     call_idx = {"eval": 0, "rev": 0}
 
-    def fake_eval(_p: str) -> tuple[float, float, float, dict[str, object]]:
+    def fake_eval(_p: str) -> CandidateEvaluation:
         res = eval_outcomes[call_idx["eval"]]
         call_idx["eval"] += 1
         return res
@@ -194,18 +208,23 @@ def test_trace_driven_microbench_and_rsi_evolution_gate(tmp_path: Path) -> None:
         call_idx["rev"] += 1
         return p
 
-    loop = RsiEvolutionLoop(base_p, fake_eval, fake_rev, history_path=tmp_path / "rsi_hist.json")
+    loop = RsiEvolutionLoop(base_p, fake_eval, fake_rev, history_path=tmp_path / "rsi_hist.json", confidence=0.95)
     r1, reason1, _ = loop.step()
     assert r1 is False and "safety invariant" in reason1
 
     r2, _, best2 = loop.step()
     assert r2 is True and math.isclose(best2.success_rate, 0.90)
 
-    r3, _, best3 = loop.step()
-    assert r3 is False and math.isclose(best3.success_rate, 0.90)
+    r3, reason3, best3 = loop.step()
+    assert r3 is False and reason3 == "rejected_insufficient_evidence" and math.isclose(best3.success_rate, 0.90)
 
-    r4, _, best4 = loop.step()
-    assert r4 is True and math.isclose(best4.mean_cost_score, 0.55)
+    # Same SR and equal sample size (equal Wilson LCB) with lower cost -> retain cost tiebreak!
+    r4, reason4, best4 = loop.step()
+    assert r4 is True and reason4 == "retained_cost_tiebreak" and math.isclose(best4.mean_cost_score, 0.55)
+
+    r5, reason5, best5 = loop.step()
+    assert r5 is False and reason5 == "rejected_regression" and best5.version == 4
+    assert loop.history[-1]["decision"]["regressions"] == ["carry_seed_1"]
     assert (tmp_path / "rsi_hist.json").is_file()
     print(
         f"\n[RSI] microbench carry SR={report.success_rate*100:.0f}% "

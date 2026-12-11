@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from agent.binomial_stats import BinomialTally
 from agent.bimanual_mcp import BimanualMcpSession
 from agent.episodic_memory import EpisodicMemoryGraph
 from agent.mcp_server import handle_rpc
@@ -33,11 +34,13 @@ from agent.platforms.planner_bridge import (
     find_clear_parking_xyz,
     plan_clear_transit_waypoints,
 )
+from agent.rsi.acceptance import CandidateEvaluation
 from agent.rsi.code_rsi import (
     CodeRsiEvolutionLoop,
     CompositeSkillRegistry,
     validate_skill_code_ast,
 )
+from agent.rsi.sandbox import SandboxLimits
 from agent.scene_predicates import enrich_world_state, format_stateless_snapshot
 from agent.shm_client import FulcrumShmClient
 
@@ -221,19 +224,23 @@ def test_executable_composite_skill_ast_sandbox_and_code_rsi_loop() -> None:
         "    return {'ok': False}\n"
     )
     scores = [
-        (0.60, 1.0, 100.0, {"missed": 2}),
-        (0.90, 0.8, 95.0, {"missed": 0}),
+        CandidateEvaluation(BinomialTally(18, 30), {"seed_0": True}, 1.0, 100.0, {"missed": 2}),
+        CandidateEvaluation(BinomialTally(27, 30), {"seed_0": True}, 0.8, 95.0, {"missed": 0}),
     ]
     idx = {"i": 0}
 
-    def eval_fn(_reg: CompositeSkillRegistry) -> tuple[float, float, float, dict[str, Any]]:
+    def eval_fn(_reg: CompositeSkillRegistry) -> CandidateEvaluation:
         out = scores[idx["i"]]
         idx["i"] += 1
         return out
 
-    loop = CodeRsiEvolutionLoop("verified_place_retry", v0, eval_fn, lambda _src, _diag: v1)
+    limits = SandboxLimits(wall_timeout_s=10.0, cpu_time_s=5, memory_bytes=256 * 1024 * 1024, memory_poll_interval_s=0.01)
+    loop = CodeRsiEvolutionLoop(
+        "verified_place_retry", v0, eval_fn, lambda _src, _diag: v1, sandbox_limits=limits, confidence=0.95
+    )
     retained, reason, best = loop.step()
     assert retained and reason == "retained_improved" and best.success_rate == 0.90
+    assert loop.history[-1]["decision"]["candidate_wilson_low"] >= 0.60
 
 
 def test_live_dual_daemon_bimanual_mcp_parallel_and_conflict_refusal(tmp_path: Path) -> None:

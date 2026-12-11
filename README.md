@@ -44,11 +44,16 @@ agent/
   episodic_memory.py     Object permanence across closed containers (`STORED_INSIDE`) & demo rule inference
   scene_predicates.py    3D CONTAINMENT (`INSIDE`/`ON`/`BESIDE`/`ON_TABLE`/`HELD`) & stateless snapshots
   async_orchestrator.py  Event-driven async planner + delayed-plan reconciliation + fault flush
+  plan_versioning.py     World-state plan stamps (pose + held/containment) and stale-plan detection
   benchmark_runner.py    Autonomous frozen-VLM Sync vs. Async benchmark harness (CSV + JSON)
+  benchmark_stats.py     Per-task / aggregate success with Wilson intervals + contact-safety columns
+  binomial_stats.py      Wilson score intervals and binomial tallies
   providers.py      Model-agnostic VLM clients (`agy`, OpenAI-compat, Anthropic, Gemini / Vertex)
   agy_provider.py   Persistent warm Antigravity (`agy`) CLI provider (zero cold-boot overhead)
-  rsi/              Strategy + AST-sandboxed executable Python composite skill evolution (`code_rsi.py`,
-                    `ycb_microbench.py`)
+  rsi/              Strategy + executable Python composite skill evolution (`code_rsi.py`,
+                    `ycb_microbench.py`); AST validation + process sandbox with JSON-RPC adapter proxy
+                    (`sandbox.py`, `sandbox_child.py`, `sandbox_gateway.py`); statistical retention
+                    rule (`acceptance.py`)
   video_recorder.py Async 1.0x real-time H.264 MP4 recorder + live preview publisher
 scripts/
   install_mcp.py    One-command MCP config generator/installer for Claude Code, Antigravity, Cursor
@@ -115,14 +120,20 @@ python3 scripts/install_mcp.py --client antigravity --write
 PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m agent.benchmark_runner \
   --suite libero_10 \
   --tasks 0,1,4,5 \
-  --init-state 1 \
+  --init-states 1,2,3 \
+  --confidence 0.95 \
+  --plan-pose-tolerance-m 0.01 \
   --modes sync,async \
   --backend agy \
   --model gemini-4-neon-low \
   --out-dir benchmarks
 ```
 
-Results are written incrementally as normalized RFC 4180 CSV and JSON under `benchmarks/`.
+Results are written incrementally as normalized RFC 4180 CSV and JSON under `benchmarks/`: one row per
+(task, init state, mode) episode plus a `_summary.csv` with per-task and aggregate success rates and
+Wilson intervals at `--confidence`, and contact-free rates for episodes with an attached contact auditor.
+`--plan-pose-tolerance-m` is the perception tracking tolerance beyond which a referenced object's motion
+invalidates a queued async plan.
 
 ---
 
