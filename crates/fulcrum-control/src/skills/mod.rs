@@ -338,6 +338,31 @@ impl<'a> SkillContext<'a> {
         );
     }
 
+    /// Sync the held object's world position AND orientation from live robot FK before running
+    /// perception so rotated payloads keep their own voxels and shadows attributed to `held.key`.
+    pub fn sync_held_slot_pose(&mut self, backend: &dyn RobotBackend) {
+        let Some(h) = self.held else { return };
+        let fk = backend.forward_kinematics(&backend.state().q);
+        let off = Vector3::new(
+            h.offset_ee_local[0] as f64,
+            h.offset_ee_local[1] as f64,
+            h.offset_ee_local[2] as f64,
+        );
+        let center = fk.ee_pos + fk.ee_rot * off;
+        let q_ee = nalgebra::UnitQuaternion::from_matrix(&fk.ee_rot);
+        let q_rel = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+            h.quat_ee_local[0] as f64,
+            h.quat_ee_local[1] as f64,
+            h.quat_ee_local[2] as f64,
+            h.quat_ee_local[3] as f64,
+        ));
+        let q_w = q_ee * q_rel;
+        if let Some(hslot) = self.mem.objects.get_mut(h.key) {
+            hslot.pos_world = [center.x as f32, center.y as f32, center.z as f32];
+            hslot.quat_world = [q_w.w as f32, q_w.i as f32, q_w.j as f32, q_w.k as f32];
+        }
+    }
+
     /// Clearance margin (m) of the kinematic IK configuration reaching `(pos, rot)` under a contact
     /// scope; `-inf` if the pose is kinematically unreachable.
     pub fn grasp_clearance_margin(
@@ -488,22 +513,7 @@ impl<'a> SkillContext<'a> {
                 let perceive_stride = if moving_target { 16 } else { 64 };
                 global_tick += 1;
                 if global_tick % perceive_stride == 1 {
-                    if let Some(h) = self.held {
-                        let fk_cur = backend.forward_kinematics(&backend.state().q);
-                        let off_local = Vector3::new(
-                            h.offset_ee_local[0] as f64,
-                            h.offset_ee_local[1] as f64,
-                            h.offset_ee_local[2] as f64,
-                        );
-                        let obj_center = fk_cur.ee_pos + fk_cur.ee_rot * off_local;
-                        if let Some(hslot) = self.mem.objects.get_mut(h.key) {
-                            hslot.pos_world = [
-                                obj_center.x as f32,
-                                obj_center.y as f32,
-                                obj_center.z as f32,
-                            ];
-                        }
-                    }
+                    self.sync_held_slot_pose(&*backend);
                     backend.perceive_into_memory(self.mem, self.cloud_scratch);
                     self.claim_payload_voxels(&*backend);
                     shield.refresh(self.mem, scope, self.held);

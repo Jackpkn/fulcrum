@@ -247,6 +247,14 @@ pub fn execute_pick_with_rot(
         live_slot.pos_world[2] as f64 - fk_grasp.ee_pos.z,
     );
     let local_off = fk_grasp.ee_rot.transpose() * world_center_off;
+    let q_ee = nalgebra::UnitQuaternion::from_matrix(&fk_grasp.ee_rot);
+    let q_obj = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+        live_slot.quat_world[0] as f64,
+        live_slot.quat_world[1] as f64,
+        live_slot.quat_world[2] as f64,
+        live_slot.quat_world[3] as f64,
+    ));
+    let q_rel = q_ee.inverse() * q_obj;
     let obj_rad = live_slot.half_extents[0].max(live_slot.half_extents[1]);
     ctx.held = Some(HeldVolume {
         key: target_key,
@@ -254,6 +262,7 @@ pub fn execute_pick_with_rot(
         half_z_m: live_slot.half_extents[2],
         grip_cmd_width_m: close_w,
         offset_ee_local: [local_off.x as f32, local_off.y as f32, local_off.z as f32],
+        quat_ee_local: [q_rel.w as f32, q_rel.i as f32, q_rel.j as f32, q_rel.k as f32],
     });
     ctx.mem
         .objects

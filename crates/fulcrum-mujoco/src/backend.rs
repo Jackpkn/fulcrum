@@ -10,7 +10,7 @@ use crate::scene::{
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
 use fulcrum_memory::{
-    DepthPerceptionConfig, ObservedCluster, WorldMemory, perceive_from_depth_frames,
+    DepthPerceptionConfig, ObservedCluster, VisibilityGrid, WorldMemory, perceive_from_depth_frames,
     rotate_vec_by_quat,
 };
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
@@ -503,6 +503,32 @@ impl MujocoBackend {
         })
     }
 
+    /// Integrate depth frames into sparse occlusion-shadow memory over the monitored workspace box.
+    fn update_visibility(
+        &self,
+        mem: &mut WorldMemory,
+        frames: &[(Vec<f32>, DepthCameraSpec)],
+        robot_caps: &CapsuleSetSoA,
+        now_ns: u64,
+    ) {
+        if mem.visibility.is_none() {
+            let lo = self.spec.workspace_min_m.map(|v| v as f32);
+            let hi = self.spec.workspace_max_m.map(|v| v as f32);
+            // The workspace box and voxel size are validated at startup; failure is an invariant
+            // violation, not a runtime condition to skip.
+            mem.visibility = Some(
+                VisibilityGrid::new(lo, hi, mem.cfg.voxel_size_m, mem.cfg.tracking_max_age_ns)
+                    .expect("validated workspace box and voxel size"),
+            );
+        }
+        let sigma = mem.cfg.tracking_sigma_m;
+        if let Some(vis) = mem.visibility.as_mut() {
+            let cam_frames: Vec<(&[f32], DepthCameraSpec)> =
+                frames.iter().map(|(d, c)| (d.as_slice(), *c)).collect();
+            vis.update_shadows(&mem.esdf, &cam_frames, robot_caps, sigma, now_ns);
+        }
+    }
+
     pub fn model_xml(&self) -> &str {
         &self.xml
     }
@@ -824,6 +850,7 @@ impl RobotBackend for MujocoBackend {
                     perceive_from_depth_frames(&refs, &robot_caps, &cfg, cloud_scratch);
                 mem.esdf.set_table_z(table_z);
                 mem.tick(cloud_scratch, &clusters, st.timestamp_ns, None);
+                self.update_visibility(mem, &owned_frames, &robot_caps, st.timestamp_ns);
             }
             PerceptionMode::SimOracle => {
                 let bodies = self.inspect_scene_bodies();

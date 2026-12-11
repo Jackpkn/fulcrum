@@ -63,12 +63,19 @@ impl SafetyShield {
         let obs = ObstacleSet::from_memory(mem, scope, held);
         let q = backend.state().q;
         let c = verifier.clearance_at(backend, &q, &obs, held, &mem.cfg);
+        let init_floor = |margin: f32| {
+            if margin >= 0.0 {
+                0.0
+            } else {
+                margin - mem.cfg.ccd_sweep_step_m
+            }
+        };
         Self {
             obs,
             cached_env_margin_m: c.env_margin_m,
             cached_self_margin_m: c.self_margin_m,
-            floor_env_m: c.env_margin_m.min(0.0) - mem.cfg.ccd_sweep_step_m,
-            floor_self_m: c.self_margin_m.min(0.0) - mem.cfg.ccd_sweep_step_m,
+            floor_env_m: init_floor(c.env_margin_m),
+            floor_self_m: init_floor(c.self_margin_m),
             margin_q: q,
             interventions: 0,
             last_brake_fault: None,
@@ -208,11 +215,24 @@ impl SafetyShield {
             return Ok(());
         }
 
-        // Fresh evaluation at the current configuration.
+        // Fresh evaluation at the current configuration; ratchet the intrusion floor strictly
+        // upward as clearance improves so once the arm leaves an intrusion it can never re-enter.
         let c = verifier.clearance_at(backend, q, &self.obs, held, spatial);
         self.cached_env_margin_m = c.env_margin_m;
         self.cached_self_margin_m = c.self_margin_m;
         self.margin_q = q.to_vec();
+        let cur_floor_env = if c.env_margin_m >= 0.0 {
+            0.0
+        } else {
+            c.env_margin_m - spatial.ccd_sweep_step_m
+        };
+        let cur_floor_self = if c.self_margin_m >= 0.0 {
+            0.0
+        } else {
+            c.self_margin_m - spatial.ccd_sweep_step_m
+        };
+        self.floor_env_m = self.floor_env_m.max(cur_floor_env);
+        self.floor_self_m = self.floor_self_m.max(cur_floor_self);
         if c.env_margin_m >= travel && c.self_margin_m >= 2.0 * travel {
             return Ok(());
         }
@@ -316,8 +336,9 @@ pub(crate) fn max_brake_rate(
         if h_bias[k].abs() >= lim {
             return None; // cannot even hold gravity at this joint
         }
+        // `-lim <= h_k - c * mqd_k <= lim` for `c >= 0` gives `c <= (lim + sign(mqd_k) * h_k) / |mqd_k|`.
         if mqd[k].abs() > f64::EPSILON {
-            c_max = c_max.min((lim - mqd[k].signum() * h_bias[k]) / mqd[k].abs());
+            c_max = c_max.min((lim + mqd[k].signum() * h_bias[k]) / mqd[k].abs());
         }
     }
     Some(c_max)
@@ -370,4 +391,68 @@ fn joint_limit_violation(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fulcrum_types::LinkCapsule;
+
+    fn dummy_spec(dof: usize, lims: Vec<f64>) -> RobotSpec {
+        RobotSpec {
+            name: "test_arm".into(),
+            dof,
+            control_dt_s: 0.001,
+            q_min: vec![-3.0; dof],
+            q_max: vec![3.0; dof],
+            torque_limits_nm: lims,
+            max_joint_vel_rad_s: vec![2.5; dof],
+            gripper_min_width_m: 0.0,
+            gripper_max_width_m: 0.08,
+            gripper_finger_length_m: 0.05,
+            gripper_tip_overhang_m: 0.01,
+            gripper_finger_half_thick_m: 0.005,
+            gripper_palm_radius_m: 0.03,
+            wrist_length_m: 0.1,
+            palm_half_width_m: 0.04,
+            link_capsules: vec![LinkCapsule::default()],
+            joint_sweep_radius_m: vec![0.8; dof],
+            joint_ee_radius_m: vec![0.8; dof],
+            workspace_min_m: [0.0, -0.5, 0.0],
+            workspace_max_m: [0.8, 0.5, 0.6],
+        }
+    }
+
+    #[test]
+    fn max_brake_rate_respects_torque_limits_with_gravity_both_signs() {
+        let spec = dummy_spec(2, vec![20.0, 15.0]);
+        let m = DMatrix::from_row_slice(2, 2, &[2.0, 0.4, 0.4, 1.5]);
+        // Test every combination of gravity bias sign and motion direction.
+        for h0 in [-12.0, 0.0, 12.0] {
+            for h1 in [-8.0, 0.0, 8.0] {
+                let h = DVector::from_vec(vec![h0, h1]);
+                for v0 in [-1.5, 1.5] {
+                    for v1 in [-1.2, 1.2] {
+                        let qd = DVector::from_vec(vec![v0, v1]);
+                        let c = max_brake_rate(&spec, &m, &h, &qd).expect("finite brake rate");
+                        assert!(c > 0.0);
+                        let tau = &h - &m * &qd * c;
+                        let mut saturated = false;
+                        for k in 0..2 {
+                            assert!(
+                                tau[k].abs() <= spec.torque_limits_nm[k] + 1e-9,
+                                "joint {k} exceeded torque limit: |{}| > {} (h={h:?}, qd={qd:?})",
+                                tau[k],
+                                spec.torque_limits_nm[k]
+                            );
+                            if (spec.torque_limits_nm[k] - tau[k].abs()).abs() < 1e-6 {
+                                saturated = true;
+                            }
+                        }
+                        assert!(saturated, "max_brake_rate must be tight against at least one limit");
+                    }
+                }
+            }
+        }
+    }
 }

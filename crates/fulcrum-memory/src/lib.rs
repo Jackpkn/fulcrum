@@ -5,6 +5,7 @@ pub mod perception;
 pub mod registry;
 pub mod skill_cache;
 pub mod tracker;
+pub mod visibility;
 
 pub use affordance::{
     ClusterAffordanceC, analyze_cluster_affordance, fulcrum_analyze_cluster_affordance,
@@ -20,6 +21,7 @@ pub use perception::{
 };
 pub use registry::{ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat};
 pub use skill_cache::SkillCache;
+pub use visibility::VisibilityGrid;
 pub use tracker::{
     LiveDisturbanceTracker, ObservedCluster, compute_shape_signature, compute_visual_signature,
     compute_visual_signature_with_contrast, signature_l2, sort3_extents_desc,
@@ -43,6 +45,10 @@ pub struct WorldMemory {
     pub deltas: EpisodicDeltaLog,
     pub tracker: LiveDisturbanceTracker,
     pub clusters: Vec<UnlabeledCluster>,
+    /// Known-free / occluded-shadow memory (active when calibrated depth cameras feed perception).
+    pub visibility: Option<VisibilityGrid>,
+    /// Simulation/wall timestamp (ns) of the latest perception tick.
+    pub last_tick_ns: u64,
     cluster_rgbs: Vec<Option<[f32; 3]>>,
     next_cluster_id: u32,
 }
@@ -58,6 +64,8 @@ impl WorldMemory {
             deltas: EpisodicDeltaLog::new(),
             tracker: LiveDisturbanceTracker::new(4),
             clusters: Vec::with_capacity(MAX_CLUSTERS),
+            visibility: None,
+            last_tick_ns: 0,
             cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),
             next_cluster_id: 1,
         }
@@ -72,6 +80,7 @@ impl WorldMemory {
         now_ns: u64,
         shm: Option<&ShmBus>,
     ) -> Vec<(ObjectKey, [f32; 3])> {
+        self.last_tick_ns = now_ns;
         let relocated = self.tracker.update(
             cloud,
             observed,
@@ -84,6 +93,13 @@ impl WorldMemory {
         self.sync_clusters(observed);
         self.esdf
             .update_from_cloud(cloud, self.objects.active_slots(), now_ns);
+        // Preserve tracked objects that are currently occluded in ESDF memory so motion planning
+        // and the 1 kHz safety shield continue protecting them while hidden from view.
+        for slot in self.objects.active_slots() {
+            if slot.visibility == fulcrum_types::VisibilityState::Occluded as u8 {
+                self.esdf.stamp_object_obb(slot, now_ns);
+            }
+        }
         if let Some(bus) = shm {
             self.publish_to_shm(bus);
         }

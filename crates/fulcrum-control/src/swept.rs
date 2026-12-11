@@ -22,13 +22,28 @@ use fulcrum_simd::{
 use fulcrum_types::{ObjectKey, RobotSpec, SafetyFault, SpatialConfig};
 
 /// Held payload bounding geometry appended to end-effector during swept verification.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct HeldVolume {
     pub key: ObjectKey,
     pub radius_m: f32,
     pub half_z_m: f32,
     pub grip_cmd_width_m: f64,
     pub offset_ee_local: [f32; 3],
+    /// Held object orientation in the end-effector frame `[w, x, y, z]`, kept synced as the wrist turns.
+    pub quat_ee_local: [f32; 4],
+}
+
+impl Default for HeldVolume {
+    fn default() -> Self {
+        Self {
+            key: ObjectKey::EMPTY,
+            radius_m: 0.0,
+            half_z_m: 0.0,
+            grip_cmd_width_m: 0.0,
+            offset_ee_local: [0.0; 3],
+            quat_ee_local: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
 }
 
 impl HeldVolume {
@@ -63,6 +78,10 @@ impl<'a> ObstacleScope<'a> {
 pub struct ObstacleSet {
     pub strict: PointCloudSoA,
     pub contact: PointCloudSoA,
+    /// Per-object obstacle clouds whose tracking uncertainty (staleness, velocity drift,
+    /// occlusion, or low confidence) requires extra clearance `(extra_margin_m, cloud)` beyond the
+    /// baseline `safety_clearance_m + quantization_m`. Empty when all obstacles are fresh and visible.
+    pub uncertain: Vec<(f32, PointCloudSoA)>,
     pub table_z: Option<f32>,
     /// Voxel-center-to-surface error that every obstacle distance must absorb.
     pub quantization_m: f32,
@@ -73,6 +92,7 @@ impl ObstacleSet {
         Self {
             strict: PointCloudSoA::with_capacity(n),
             contact: PointCloudSoA::with_capacity(n / 4),
+            uncertain: Vec::new(),
             table_z: None,
             quantization_m: 0.0,
         }
@@ -89,8 +109,72 @@ impl ObstacleSet {
         if let Some(h) = held {
             ignore.push(h.key);
         }
-        mem.esdf
-            .partition_obstacles(&ignore, scope.contact, &mut self.strict, &mut self.contact);
+        let slots = mem.objects.active_slots();
+        let mut extra_keys: Vec<(ObjectKey, f32)> = Vec::new();
+        for slot in slots {
+            if ignore.contains(&slot.key) || scope.contact.contains(&slot.key) {
+                continue;
+            }
+            let extra =
+                fulcrum_memory::SparseEsdf::object_uncertainty_margin_m(slot, mem.last_tick_ns, &mem.cfg);
+            if extra > 1e-4 {
+                extra_keys.push((slot.key, extra));
+            }
+        }
+
+        self.uncertain.clear();
+        for &(_, extra) in &extra_keys {
+            self.uncertain.push((extra, PointCloudSoA::default()));
+        }
+
+        if extra_keys.is_empty() {
+            mem.esdf
+                .partition_obstacles(&ignore, scope.contact, &mut self.strict, &mut self.contact);
+        } else {
+            self.strict.clear();
+            self.contact.clear();
+            for (_, entry) in mem.esdf.occupied_entries() {
+                let owner = entry.owner;
+                if owner.is_empty() {
+                    self.strict.push(entry.center);
+                } else if ignore.contains(&owner) {
+                    continue;
+                } else if scope.contact.contains(&owner) {
+                    self.contact.push(entry.center);
+                } else if let Some(idx) = extra_keys.iter().position(|(k, _)| *k == owner) {
+                    self.uncertain[idx].1.push(entry.center);
+                } else {
+                    self.strict.push(entry.center);
+                }
+            }
+        }
+
+        // Unobserved shadow space behind scene obstacles is an obstacle: add its reachable frontier,
+        // attributing a shadow voxel to its enclosing tracked object (or sole caster when the
+        // target itself shadows its own grasp backside). Unowned/multi-caster shadows are strict.
+        if let Some(vis) = &mem.visibility {
+            let f = vis.frontier();
+            let casters = vis.frontier_casters();
+            for k in 0..f.len() {
+                let p = [f.x[k], f.y[k], f.z[k]];
+                let mut owner = mem.esdf.owner_of(p, slots);
+                if owner.is_empty() {
+                    owner = casters.get(k).copied().unwrap_or(ObjectKey::EMPTY);
+                }
+                if owner.is_empty() {
+                    self.strict.push(p);
+                } else if ignore.contains(&owner) {
+                    continue;
+                } else if scope.contact.contains(&owner) {
+                    self.contact.push(p);
+                } else if let Some(idx) = extra_keys.iter().position(|(k, _)| *k == owner) {
+                    self.uncertain[idx].1.push(p);
+                } else {
+                    self.strict.push(p);
+                }
+            }
+        }
+        self.uncertain.retain(|(_, cloud)| !cloud.is_empty());
         self.table_z = mem.esdf.table_z();
         self.quantization_m = mem.esdf.quantization_error_m();
     }
@@ -279,6 +363,15 @@ impl SweptVerifier {
         if !obs.strict.is_empty() {
             let (d, worst) = cloud_capsules_min_dist(&obs.strict, &self.caps);
             c.record(d, required_obstacle, worst, false);
+        }
+
+        // 3b. Uncertain obstacles (occluded, moving/stale, or low-confidence) keep an enlarged
+        //     clearance bubble proportional to their live uncertainty.
+        for (extra_m, cloud) in &obs.uncertain {
+            if !cloud.is_empty() {
+                let (d, worst) = cloud_capsules_min_dist(cloud, &self.caps);
+                c.record(d, required_obstacle + *extra_m, worst, false);
+            }
         }
 
         // 4. Contact objects: fingers and payload may touch them; the hand housing (palm) may touch

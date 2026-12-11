@@ -272,6 +272,23 @@ impl ManipulationKernel {
                 )
             }
             Err(fault) => {
+                if !cmd.primary.is_empty()
+                    && matches!(
+                        fault.kind,
+                        FaultKind::ForceLimitExceeded
+                            | FaultKind::MotionStalled
+                            | FaultKind::SweptCollision
+                    )
+                {
+                    ctx.mem.skills.record_contact_fault(
+                        cmd.primary.class_hash,
+                        fault.kind,
+                        self.cfg.safety.default_force_limit_n as f32,
+                        self.cfg.spatial.safety_clearance_m,
+                        self.cfg.spatial.voxel_size_m,
+                        self.cfg.robot.gripper_finger_length_m as f32 * 2.0,
+                    );
+                }
                 ctx.mem.deltas.push(
                     backend.state().timestamp_ns,
                     DeltaEventKind::SafetyFaultRaised,

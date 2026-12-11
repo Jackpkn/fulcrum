@@ -72,6 +72,20 @@ impl SparseEsdf {
         ]
     }
 
+    #[inline]
+    pub fn cell_center_of(&self, c: (i32, i32, i32)) -> [f32; 3] {
+        self.cell_center(c)
+    }
+
+    #[inline]
+    pub fn has_cell(&self, c: (i32, i32, i32)) -> bool {
+        self.occupied.contains_key(&c)
+    }
+
+    pub fn occupied_entries(&self) -> impl Iterator<Item = ((i32, i32, i32), &VoxelEntry)> {
+        self.occupied.iter().map(|(&k, v)| (k, v))
+    }
+
     pub fn clear(&mut self) {
         self.occupied.clear();
     }
@@ -212,10 +226,43 @@ impl SparseEsdf {
         n
     }
 
+    /// Tracked object that a measured or inferred point at `p` belongs to (`EMPTY` if none).
+    pub fn owner_of(&self, p: [f32; 3], slots: &[ObjectSlot]) -> ObjectKey {
+        find_owning_slot(p, slots, self.ownership_pad)
+    }
+
     /// Worst-case distance between a voxel center and the true surface point it represents.
     #[inline]
     pub fn quantization_error_m(&self) -> f32 {
         0.5 * 3.0f32.sqrt() * self.voxel_size
+    }
+
+    /// Extra clearance margin (m) derived from an object's live tracking uncertainty:
+    ///   - kinematic drift `|v| * dt_stale` since the last direct observation,
+    ///   - 3-sigma measurement inflation `3 * sigma * (1/conf - 1)` when `confidence < 1`,
+    ///   - one voxel of occlusion uncertainty while `Occluded` or `MovedUnconfirmed`.
+    /// Returns `0.0` for a fresh, stationary, high-confidence visible object.
+    pub fn object_uncertainty_margin_m(
+        slot: &ObjectSlot,
+        now_ns: u64,
+        cfg: &SpatialConfig,
+    ) -> f32 {
+        let dt_s = now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9;
+        let speed = (slot.vel_world[0] * slot.vel_world[0]
+            + slot.vel_world[1] * slot.vel_world[1]
+            + slot.vel_world[2] * slot.vel_world[2])
+            .sqrt();
+        let drift = speed * dt_s;
+        let conf = slot.confidence.clamp(0.1, 1.0);
+        let sigma_extra = 3.0 * cfg.tracking_sigma_m * (1.0 / conf - 1.0);
+        let occ_extra = if slot.visibility == fulcrum_types::VisibilityState::Occluded as u8
+            || slot.visibility == fulcrum_types::VisibilityState::MovedUnconfirmed as u8
+        {
+            cfg.voxel_size_m
+        } else {
+            0.0
+        };
+        drift + sigma_extra + occ_extra
     }
 
     /// Query `(distance_m, unit_gradient_away)` at a single 3D point against non-excluded voxels

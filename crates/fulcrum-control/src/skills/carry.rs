@@ -44,12 +44,15 @@ fn resolve_destination(
     let src_hz = src.half_extents[2];
     if dest_target.is_empty() {
         let support = dest_xyz[2] - src_hz;
+        let table_z = ctx.mem.esdf.table_z().unwrap_or(support);
         return Ok(Destination {
             goal: dest_xyz,
             // Repeatability the system can verify: measurement + controller uncertainty and voxel
             // quantization.
             xy_tol_m: spatial.safety_clearance_m + ctx.mem.esdf.quantization_error_m(),
-            bottom_band: [support - z_res, support + z_res],
+            // A released object settles onto a support surface (table or requested elevation),
+            // never floating in mid-air if `dest_xyz[2]` specifies a release height above the table.
+            bottom_band: [table_z.min(support) - z_res, support.max(table_z) + z_res],
         });
     }
     let dst = *ctx
@@ -182,6 +185,7 @@ pub fn execute_carry(
             half_z_m: src_slot.half_extents[2],
             grip_cmd_width_m: gp.grasp_width,
             offset_ee_local: [off.x as f32, off.y as f32, off.z as f32],
+            quat_ee_local: [1.0, 0.0, 0.0, 0.0],
         };
         let place_rot = SkillContext::top_down_rot();
         let goal = Vector3::new(dest.goal[0] as f64, dest.goal[1] as f64, dest.goal[2] as f64);
@@ -220,6 +224,7 @@ pub fn execute_carry(
             execute_pick(ctx, backend, source_key, grasp_mode)?;
         }
         // Re-read the live destination right before placing (tracks moving trays/plates).
+        ctx.sync_held_slot_pose(backend);
         backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
         let live =
             resolve_destination(ctx, &src_slot, dest_target, dest_xyz, backend.state().timestamp_ns)?;

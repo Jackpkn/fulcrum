@@ -14,21 +14,13 @@ pub fn execute_place(
     let held = ctx
         .held
         .ok_or_else(|| SafetyFault::simple(FaultKind::GripperEmpty))?;
-    // Sync held object pose from robot proprioception before ESDF perception so held voxels stay owned by held.key.
-    let fk_cur = backend.forward_kinematics(&backend.state().q);
     let off_local = Vector3::new(
         held.offset_ee_local[0] as f64,
         held.offset_ee_local[1] as f64,
         held.offset_ee_local[2] as f64,
     );
-    let held_center_world = fk_cur.ee_pos + fk_cur.ee_rot * off_local;
-    if let Some(hslot) = ctx.mem.objects.get_mut(held.key) {
-        hslot.pos_world = [
-            held_center_world.x as f32,
-            held_center_world.y as f32,
-            held_center_world.z as f32,
-        ];
-    }
+    // Sync held object position & orientation from robot proprioception before ESDF perception.
+    ctx.sync_held_slot_pose(backend);
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
     let mut excluded = vec![held.key];
     excluded.extend_from_slice(extra_excluded);
