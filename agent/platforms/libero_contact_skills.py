@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from agent.platforms.rgbd_geometry import wrap_angle_rad
+from agent.platforms.native_core import wrap_angle_rad
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter

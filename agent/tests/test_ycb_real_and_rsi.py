@@ -8,7 +8,7 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
-from agent.platforms.affordance_grasps import is_rolling_spheroid
+from agent.platforms.native_core import is_rolling_spheroid
 from agent.platforms.ycb_assets import ensure_ycb_asset
 from agent.rsi.ycb_microbench import run_ycb_code_rsi_consolidation
 

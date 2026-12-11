@@ -182,36 +182,3 @@ def check_swept_wrist_clearance(
     )
     worst_name = swept_names[worst] if 0 <= worst < len(swept_names) else "none"
     return min_d, worst_name
-
-
-def compute_visual_sig_py(
-    centroid: list[float],
-    half_extents: list[float],
-    mean_rgb: list[float] | None = None,
-    rgb_std: float | None = None,
-) -> np.ndarray:
-    """Exact Python mirror of Rust 3D topple-invariant `compute_visual_signature_with_contrast`."""
-    _ = centroid
-    d0, d1, d2 = sorted((max(float(v), 1e-4) for v in half_extents[:3]), reverse=True)
-    vol = max(8.0 * d0 * d1 * d2, 1e-7)
-    elong = min(d0 / d2, 10.0)
-    if mean_rgb is not None and len(mean_rgb) >= 3:
-        r, g, b = (min(max(float(v), 0.0), 1.0) for v in mean_rgb[:3])
-        tail = 0.16 * min(max(float(rgb_std), 0.0), 1.0) if rgb_std is not None else 0.025 * elong
-        return np.array(
-            [d0, d1, d2, 0.02 * math.log(vol), tail, 0.14 * r, 0.14 * g, 0.14 * b],
-            dtype=np.float32,
-        )
-    return np.array(
-        [
-            d0,
-            d1,
-            d2,
-            0.02 * math.log(vol),
-            0.02 * elong,
-            0.02 * min(d0 / d1, 10.0),
-            0.02 * min(d1 / d2, 10.0),
-            0.30 * (d0 + d1 + d2),
-        ],
-        dtype=np.float32,
-    )

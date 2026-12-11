@@ -19,21 +19,7 @@ import numpy as np
 
 from agent.platforms.arm_collision import _aabb_to_world_capsule, extract_mujoco_arm_capsules
 from agent.platforms.base import NativeRgbdPerception, RgbdFrame, RobotProfile
-from agent.platforms.rgbd_geometry import _axis_angle_mat, so3_rot_error
-
-
-def slerp_rot(r_start: np.ndarray, r_end: np.ndarray, alpha: float) -> np.ndarray:
-    """Exact geodesic `SO(3)` rotation interpolation `R(alpha)` for `alpha in [0, 1]`."""
-    t = float(np.clip(alpha, 0.0, 1.0))
-    if t <= 1e-6:
-        return r_start.copy()
-    if t >= 1.0 - 1e-6:
-        return r_end.copy()
-    omega = so3_rot_error(r_end, r_start)
-    ang = float(np.linalg.norm(omega))
-    if ang < 1e-6:
-        return r_start.copy()
-    return _axis_angle_mat(omega / ang, t * ang) @ r_start
+from agent.platforms.native_core import slerp_rot, so3_rot_error
 
 
 def build_held_payload_local_capsules(

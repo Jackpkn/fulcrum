@@ -11,9 +11,12 @@ from typing import Any
 import numpy as np
 
 from agent.async_orchestrator import EventDrivenAsyncOrchestrator, PlanOp, reconcile_delayed_plan
-from agent.platforms.arm_collision import compute_visual_sig_py
 from agent.platforms.base import PlatformAdapter, RgbdFrame, RobotProfile
-from agent.platforms.rgbd_geometry import build_ee_rot, so3_rot_error
+from agent.platforms.native_core import (
+    build_ee_rot,
+    compute_visual_sig as compute_visual_sig_py,
+    so3_rot_error,
+)
 from agent.scene_predicates import (
     compute_containment_relations,
     enrich_world_state,

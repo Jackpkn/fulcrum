@@ -22,16 +22,18 @@ from agent.binomial_stats import BinomialTally
 from agent.bimanual_mcp import BimanualMcpSession
 from agent.episodic_memory import EpisodicMemoryGraph
 from agent.mcp_server import handle_rpc
-from agent.platforms.arm_collision import compute_visual_sig_py
 from agent.platforms.base import RgbdFrame, RobotProfile
 from agent.platforms.hardware_adapter import (
     HARD_CEILING_JOINT_VEL_RAD_S,
     HardwareRgbdArmAdapter,
     cosine_interpolate_joints,
 )
+from agent.platforms.native_core import (
+    compute_visual_sig as compute_visual_sig_py,
+    find_clear_parking_xyz,
+)
 from agent.platforms.planner_bridge import (
     diagnose_nearest_blocker,
-    find_clear_parking_xyz,
     plan_clear_transit_waypoints,
 )
 from agent.rsi.acceptance import CandidateEvaluation

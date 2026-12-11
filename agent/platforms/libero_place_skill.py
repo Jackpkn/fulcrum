@@ -6,11 +6,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from agent.platforms.affordance_grasps import compute_held_plate_hover_correction_xy, is_rolling_spheroid
+from agent.platforms.affordance_grasps import compute_held_plate_hover_correction_xy
 from agent.platforms.arm_collision import extract_mujoco_arm_capsules
 from agent.platforms.base import RobotProfile
 from agent.platforms.fk_swept_guard import build_held_payload_local_capsules
-from agent.platforms.rgbd_geometry import build_ee_rot
+from agent.platforms.native_core import build_ee_rot, is_rolling_spheroid
 from agent.platforms.wrist_servo import spiral_insertion_offsets
 
 if TYPE_CHECKING:

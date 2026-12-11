@@ -7,9 +7,10 @@ import sys
 from typing import Any
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 from agent.platforms.base import RgbdFrame, RobotProfile
-from agent.platforms.rgbd_geometry import linearize_opengl_depth
+from agent.platforms.native_core import linearize_opengl_depth
 
 CAMERA_ALIASES: dict[str, str] = {
     "overhead_cam": "agentview",
@@ -238,3 +239,74 @@ def discover_scene_object_root_bodies(sim: Any, grip_site_id: int) -> dict[str, 
             continue
         roots[bname] = bname
     return roots
+
+
+def _project_point_to_frame(frame: RgbdFrame, pt: list[float]) -> tuple[int, int] | None:
+    h, w = frame.rgb.shape[:2]
+    cam_pos = np.asarray(frame.cam_pos, dtype=np.float64)
+    cam_mat = np.asarray(frame.cam_rot, dtype=np.float64).reshape(3, 3)
+    p_cam = cam_mat.T @ (np.asarray(pt, dtype=np.float64) - cam_pos)
+    depth = -float(p_cam[2])
+    if depth <= 0.05:
+        return None
+    u = int(round(frame.cx + frame.fx * (float(p_cam[0]) / depth)))
+    v = int(round(frame.cy - frame.fy * (float(p_cam[1]) / depth)))
+    return (u, v) if (4 <= u < w - 4 and 4 <= v < h - 4) else None
+
+
+def draw_som_overlay(
+    frame: RgbdFrame,
+    clusters: list[dict[str, Any]],
+    tags: dict[str, dict[str, Any]],
+    *,
+    draw_ruler: bool = True,
+) -> tuple[Image.Image, list[dict[str, Any]]]:
+    """Render non-occluding offset Set-of-Mark badges and subtle pixel coordinate ruler ticks."""
+    img = Image.fromarray(frame.rgb)
+    draw = ImageDraw.Draw(img)
+    h, w = frame.rgb.shape[:2]
+
+    if draw_ruler:
+        for u in range(64, w, 64):
+            draw.line([u, 0, u, 7], fill=(255, 255, 255), width=2)
+            draw.line([u, 0, u, 7], fill=(20, 24, 30), width=1)
+            draw.rectangle([u - 11, 8, u + 12, 18], fill=(20, 24, 30))
+            draw.text((u - 9, 9), str(u), fill=(240, 244, 248))
+        for v in range(64, h, 64):
+            draw.line([0, v, 7, v], fill=(255, 255, 255), width=2)
+            draw.line([0, v, 7, v], fill=(20, 24, 30), width=1)
+            draw.rectangle([8, v - 5, 31, v + 5], fill=(20, 24, 30))
+            draw.text((10, v - 4), str(v), fill=(240, 244, 248))
+
+    projected: list[dict[str, Any]] = []
+    for cl in clusters:
+        cid = cl["cluster_id"]
+        tag = None
+        for lbl, meta in tags.items():
+            if float(np.linalg.norm(np.asarray(meta["pos_world"]) - np.asarray(cl["centroid"]))) < 0.045:
+                tag = lbl
+                break
+        badge = f"[{cid}:{tag}]" if tag else f"[{cid}]"
+        uv = _project_point_to_frame(frame, cl["centroid"])
+        if uv is not None:
+            u, v = uv
+            accent = (18, 138, 68) if tag else (20, 24, 30)
+            draw.ellipse([u - 3, v - 3, u + 3, v + 3], outline=(255, 255, 255), width=2)
+            draw.ellipse([u - 2, v - 2, u + 2, v + 2], fill=accent)
+            by = max(22, v - 18)
+            draw.line([u, v - 3, u, by + 7], fill=(255, 255, 255), width=2)
+            draw.line([u, v - 3, u, by + 7], fill=accent, width=1)
+            box_w = 6 * len(badge) + 8
+            bx0 = max(34, min(w - box_w - 2, u - box_w // 2))
+            draw.rectangle([bx0, by - 7, bx0 + box_w, by + 7], fill=(255, 255, 255), outline=accent, width=1)
+            draw.text((bx0 + 4, by - 5), badge, fill=accent)
+        projected.append(
+            {
+                "cluster_id": cid,
+                "tagged_label": tag,
+                "pixel_uv": list(uv) if uv is not None else None,
+                "centroid": cl["centroid"],
+                "half_extents": cl["half_extents"],
+            }
+        )
+    return img, projected
