@@ -73,8 +73,8 @@ def run_episode(
     init_state_idx: int,
     mode: str,
     provider: VLMProvider,
-    max_planner_calls: int = 6,
-    max_ops: int = 8,
+    max_planner_calls: int = 8,
+    max_ops: int = 10,
     max_wall_s: float = 300.0,
     record_dir: Path | None = None,
     pose_tolerance_m: float | None = None,
@@ -182,7 +182,7 @@ def run_episode(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fulcrum Autonomous Frozen-VLM Benchmark (Sync vs Async)")
     parser.add_argument("--suite", default="libero_10")
-    parser.add_argument("--tasks", default="0,1,2,4,5", help="Comma-separated LIBERO task IDs")
+    parser.add_argument("--tasks", default="0,1,2,3,4,5,6,7,8,9", help="Comma-separated LIBERO task IDs")
     parser.add_argument(
         "--init-state", type=int, default=None, help="Single unseen LIBERO init_state_idx (shorthand for --init-states)"
     )

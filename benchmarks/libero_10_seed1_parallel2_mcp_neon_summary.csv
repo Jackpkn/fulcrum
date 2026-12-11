@@ -1,4 +1,0 @@
-mode,task_id,episodes,init_states,successes,success_rate,success_wilson_low,success_wilson_high,confidence,contact_audited_episodes,unintended_contacts_total,contact_free_episodes,contact_free_rate,contact_free_wilson_low,contact_free_wilson_high,mean_wall_s,mean_vlm_wall_s,mean_planner_calls,mean_total_tokens
-async,0,1,1,1,1.0,0.2065493143772375,1.0,0.95,0,,,,,,34.54,27.38,1.0,34209.0
-async,1,1,1,1,1.0,0.2065493143772375,1.0,0.95,0,,,,,,35.34,27.47,1.0,32477.0
-async,ALL,2,1,2,1.0,0.3423802275066532,1.0,0.95,0,,,,,,34.94,27.424999999999997,1.0,33343.0

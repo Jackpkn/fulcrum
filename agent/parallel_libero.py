@@ -157,6 +157,7 @@ def _run_worker_job(job: dict[str, Any]) -> dict[str, Any]:
             "init_state_idx": int(job["init_state_idx"]),
             "mode": str(job["mode"]),
             "model": _WORKER_PROVIDER.name,
+            "via_mcp": bool(job.get("via_mcp", False)),
             "worker_pid": os.getpid(),
             "success": False,
             "wall_s": 0.0,

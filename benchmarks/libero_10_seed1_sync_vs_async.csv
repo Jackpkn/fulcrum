@@ -1,9 +1,0 @@
-suite,task_id,task_language,init_state_idx,mode,model,success,wall_s,vlm_wall_s,sim_steps,planner_calls,ops_executed,reconciled_plans,fault_interrupts,input_tokens,output_tokens,total_tokens,video_path
-libero_10,0,put both the alphabet soup and the tomato sauce in the basket,1,sync,gemini:gemini-3-flash-preview,False,75.43,55.78,789,6,6,6,4,24052,1645,25697,
-libero_10,0,put both the alphabet soup and the tomato sauce in the basket,1,async,gemini:gemini-3-flash-preview,False,34.61,34.38,601,4,3,4,0,15705,1057,16762,
-libero_10,1,put both the cream cheese box and the butter in the basket,1,sync,gemini:gemini-3-flash-preview,True,23.94,14.71,358,2,2,2,0,7635,519,8154,
-libero_10,1,put both the cream cheese box and the butter in the basket,1,async,gemini:gemini-3-flash-preview,True,17.88,14.33,358,2,2,2,0,7340,582,7922,
-libero_10,4,put the white mug on the left plate and put the yellow and white mug on the right plate,1,sync,gemini:gemini-3-flash-preview,False,57.83,44.15,532,5,4,5,2,18055,876,18931,
-libero_10,4,put the white mug on the left plate and put the yellow and white mug on the right plate,1,async,gemini:gemini-3-flash-preview,False,55.0,52.2,867,6,6,6,3,21694,1113,22807,
-libero_10,5,pick up the book and place it in the back compartment of the caddy,1,sync,gemini:gemini-3-flash-preview,True,26.59,22.95,174,1,1,1,0,3279,131,3410,
-libero_10,5,pick up the book and place it in the back compartment of the caddy,1,async,gemini:gemini-3-flash-preview,False,48.28,46.59,724,6,4,6,1,20734,839,21573,

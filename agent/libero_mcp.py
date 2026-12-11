@@ -193,8 +193,6 @@ class LiberoMcpSession:
                     "gripper_state": world.get("gripper_state"),
                     "containment": world.get("containment", []),
                 }
-                if world["success"]:
-                    payload["video"] = adapter.save_video()
                 return {"content": [{"type": "text", "text": json.dumps(payload)}]}
             res = adapter.execute_skill(skill, sargs)
             world = adapter.observe_world()
@@ -202,8 +200,6 @@ class LiberoMcpSession:
             res["ee_pos"] = world["telemetry"]["ee_pos"]
             res["gripper_state"] = world.get("gripper_state")
             res["containment"] = world.get("containment", [])
-            if world["success"]:
-                res["video"] = adapter.save_video()
             return {"content": [{"type": "text", "text": json.dumps(res)}]}
 
         raise ValueError(f"Unknown LIBERO MCP tool: {name!r}")
