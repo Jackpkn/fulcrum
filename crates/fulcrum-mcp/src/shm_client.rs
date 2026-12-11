@@ -1,0 +1,343 @@
+//! Zero-copy POSIX shared-memory client for Fulcrum's native Rust MCP server.
+
+use fulcrum_shm::ShmBus;
+use fulcrum_types::{
+    CommandOp, CommandPacket, CommandReceipt, FaultKind, ObjectKey, ObjectSlot, SafetyFault,
+    TRACE_RING_CAPACITY, TraceSummaryJson, VisibilityState, class_hash,
+};
+use serde_json::{Value, json};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Attaches lazily to `ShmBus` and transparently re-attaches when `fulcrum_daemon` restarts.
+pub struct LazyShmSession {
+    path: PathBuf,
+    bus: Option<ShmBus>,
+    inode: Option<u64>,
+    next_cmd_id: u64,
+    last_delta_seq: u64,
+}
+
+impl LazyShmSession {
+    pub fn new<P: AsRef<Path>>(path: P) -> Self {
+        Self {
+            path: path.as_ref().to_path_buf(),
+            bus: None,
+            inode: None,
+            next_cmd_id: 1,
+            last_delta_seq: 0,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn bus(&mut self) -> Result<&ShmBus, String> {
+        let meta = std::fs::metadata(&self.path).map_err(|_| {
+            self.bus = None;
+            self.inode = None;
+            format!(
+                "Fulcrum daemon is not running (missing {}). Start `fulcrum_daemon --shm-path {}` first.",
+                self.path.display(),
+                self.path.display()
+            )
+        })?;
+        let cur_ino = meta.ino();
+        if self.bus.is_none() || self.inode != Some(cur_ino) {
+            self.bus = None;
+            let attached = ShmBus::attach(&self.path)
+                .map_err(|e| format!("Failed to attach to Fulcrum SHM at {}: {e}", self.path.display()))?;
+            self.bus = Some(attached);
+            self.inode = Some(cur_ino);
+        }
+        Ok(self.bus.as_ref().expect("bus attached"))
+    }
+
+    pub fn observe_world(&mut self) -> Result<Value, String> {
+        let last_seq = self.last_delta_seq;
+        let (telem, obj_snap, skill_snap, delta_snap, cluster_snap) = {
+            let bus = self.bus()?;
+            (
+                bus.read_telemetry(),
+                bus.read_objects(),
+                bus.read_skills(),
+                bus.read_deltas(),
+                bus.read_clusters(),
+            )
+        };
+
+        let dof = (telem.dof as usize).min(fulcrum_types::MAX_DOF);
+        let q: Vec<f64> = telem.q[..dof].iter().map(|&v| round_n(v as f64, 5)).collect();
+
+        let n_obj = (obj_snap.count as usize).min(obj_snap.slots.len());
+        let mut objects = Vec::new();
+        for slot in &obj_snap.slots[..n_obj] {
+            if slot.visibility == VisibilityState::Empty as u8 {
+                continue;
+            }
+            objects.push(slot_to_json(slot));
+        }
+
+        let n_cl = (cluster_snap.count as usize).min(cluster_snap.clusters.len());
+        let mut clusters = Vec::with_capacity(n_cl);
+        for cl in &cluster_snap.clusters[..n_cl] {
+            clusters.push(json!({
+                "cluster_id": cl.cluster_id,
+                "point_count": cl.point_count,
+                "centroid": round_vec3(&cl.centroid, 4),
+                "half_extents": round_vec3(&cl.half_extents, 4),
+                "quat_world": [
+                    round_n(cl.quat_world[0] as f64, 5),
+                    round_n(cl.quat_world[1] as f64, 5),
+                    round_n(cl.quat_world[2] as f64, 5),
+                    round_n(cl.quat_world[3] as f64, 5),
+                ],
+                "tagged_key": {
+                    "class_hash": format!("0x{:x}", cl.tagged_key.class_hash),
+                    "instance_id": cl.tagged_key.instance_id,
+                },
+            }));
+        }
+
+        let n_sk = (skill_snap.count as usize).min(skill_snap.entries.len());
+        let mut skills = Vec::with_capacity(n_sk);
+        for sk in &skill_snap.entries[..n_sk] {
+            if sk.class_hash == 0 {
+                continue;
+            }
+            skills.push(json!({
+                "class_hash": format!("0x{:x}", sk.class_hash),
+                "preferred_grasp": sk.preferred_grasp,
+                "successes": sk.successes,
+                "slips": sk.slips,
+                "jams": sk.jams,
+            }));
+        }
+
+        let mut deltas = Vec::new();
+        let cap = delta_snap.events.len() as u64;
+        let max_seq = delta_snap.write_seq;
+        let start_seq = last_seq.saturating_add(1).max(max_seq.saturating_sub(cap));
+        let mut newest = self.last_delta_seq;
+        for seq in start_seq..=max_seq {
+            if seq == 0 {
+                continue;
+            }
+            let ev = delta_snap.events[((seq - 1) % cap) as usize];
+            if ev.seq > last_seq {
+                newest = newest.max(ev.seq);
+                deltas.push(json!({
+                    "seq": ev.seq,
+                    "kind": ev.kind,
+                    "pos": round_vec3(&ev.pos_world, 4),
+                }));
+            }
+        }
+        self.last_delta_seq = newest;
+
+        Ok(json!({
+            "telemetry": {
+                "timestamp_ns": telem.timestamp_ns,
+                "dof": dof,
+                "q": q,
+                "ee_pos": round_vec3(&telem.ee_pos, 4),
+                "jaw_width_m": round_n(telem.jaw_width_m as f64, 4),
+                "ext_force_world": round_vec3(&telem.ext_force_world, 2),
+                "active_fault": fault_to_json(&telem.active_fault),
+            },
+            "objects": objects,
+            "clusters": clusters,
+            "skills": skills,
+            "recent_deltas": deltas,
+        }))
+    }
+
+    pub fn send_command(&mut self, mut cmd: CommandPacket, timeout: Duration) -> Result<Value, String> {
+        let cmd_id = self.next_cmd_id;
+        self.next_cmd_id += 1;
+        cmd.cmd_id = cmd_id;
+
+        {
+            let bus = self.bus()?;
+            if !bus.push_command(cmd) {
+                return Err("SHM command ring full".to_string());
+            }
+        }
+
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let popped = {
+                let bus = self.bus()?;
+                bus.pop_receipt()
+            };
+            if let Some(rec) = popped {
+                if rec.cmd_id == cmd_id {
+                    return Ok(receipt_to_json(&rec));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(format!("Timed out waiting for SHM receipt of cmd_id={cmd_id}"))
+    }
+
+    pub fn get_traces(&mut self, cmd_id: u64, limit: usize) -> Result<Vec<TraceSummaryJson>, String> {
+        let snap = self.bus()?.read_traces();
+        let cap = TRACE_RING_CAPACITY as u64;
+        let mut out = Vec::new();
+        let start = snap.write_seq.saturating_sub(cap);
+        for seq in (start..snap.write_seq).rev() {
+            let tr = &snap.traces[(seq % cap) as usize];
+            if tr.cmd_id == 0 {
+                continue;
+            }
+            if cmd_id > 0 && tr.cmd_id != cmd_id {
+                continue;
+            }
+            out.push(TraceSummaryJson::from(tr));
+            if out.len() >= limit.max(1) {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub fn make_key(label: &str, instance_id: u32) -> ObjectKey {
+    ObjectKey {
+        class_hash: class_hash(label),
+        instance_id,
+        _pad: 0,
+    }
+}
+
+pub fn material_id(name: &str) -> u32 {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "plastic" | "rigid_plastic" => 1,
+        "wood" => 2,
+        "metal" => 3,
+        "ceramic" => 4,
+        "glass" => 5,
+        "soft" => 6,
+        _ => 0,
+    }
+}
+
+pub fn build_tag_cmd(
+    cluster_id: u32,
+    label: &str,
+    instance_id: u32,
+    material: &str,
+    fragility: f64,
+    is_container: bool,
+    has_liquid: bool,
+) -> CommandPacket {
+    let mut raw_label = [0u8; 32];
+    let bytes = label.trim().as_bytes();
+    let n = bytes.len().min(31);
+    raw_label[..n].copy_from_slice(&bytes[..n]);
+    CommandPacket {
+        op: CommandOp::TagObject as u32,
+        grasp_mode: material_id(material),
+        primary: make_key(label, instance_id),
+        secondary: ObjectKey {
+            class_hash: 0,
+            instance_id: cluster_id,
+            _pad: 0,
+        },
+        upright_lock: u8::from(has_liquid),
+        fragility: (fragility * 255.0).round().clamp(0.0, 255.0) as u8,
+        is_container: u8::from(is_container),
+        label: raw_label,
+        ..CommandPacket::default()
+    }
+}
+
+fn slot_to_json(s: &ObjectSlot) -> Value {
+    json!({
+        "label": s.label_str(),
+        "track_id": s.track_id,
+        "class_hash": format!("0x{:x}", s.key.class_hash),
+        "instance_id": s.key.instance_id,
+        "pos_world": round_vec3(&s.pos_world, 4),
+        "half_extents": round_vec3(&s.half_extents, 4),
+        "quat_world": [
+            round_n(s.quat_world[0] as f64, 5),
+            round_n(s.quat_world[1] as f64, 5),
+            round_n(s.quat_world[2] as f64, 5),
+            round_n(s.quat_world[3] as f64, 5),
+        ],
+        "visibility": visibility_name(s.visibility),
+        "is_container": s.is_container != 0,
+        "has_liquid": s.has_liquid != 0,
+        "fragility": round_n(s.fragility as f64, 2),
+        "confidence": round_n(s.confidence as f64, 2),
+    })
+}
+
+fn receipt_to_json(rec: &CommandReceipt) -> Value {
+    json!({
+        "cmd_id": rec.cmd_id,
+        "ok": rec.ok != 0,
+        "auto_cleared_blocker": rec.auto_cleared_blocker != 0,
+        "duration_us": rec.duration_us,
+        "peak_force_n": round_n(rec.peak_force_n as f64, 2),
+        "min_clearance_m": round_n(rec.min_clearance_m as f64, 4),
+        "fault": fault_to_json(&rec.fault),
+    })
+}
+
+pub fn fault_to_json(f: &SafetyFault) -> Value {
+    json!({
+        "kind": fault_name(f.kind),
+        "link_or_code": f.link_or_code,
+        "subject_hash": format!("0x{:x}", f.subject.class_hash),
+        "blocker_hash": format!("0x{:x}", f.blocker.class_hash),
+        "clearance_gap_m": round_n(f.metric_a as f64, 4),
+        "suggested_park_xyz": round_vec3(&f.vec_a, 4),
+    })
+}
+
+fn fault_name(kind: FaultKind) -> &'static str {
+    match kind {
+        FaultKind::None => "None",
+        FaultKind::BlockedBy => "BlockedBy",
+        FaultKind::SweptCollision => "SweptCollision",
+        FaultKind::TrackingLost => "TrackingLost",
+        FaultKind::ForceLimitExceeded => "ForceLimitExceeded",
+        FaultKind::SlipDetected => "SlipDetected",
+        FaultKind::UnstableStack => "UnstableStack",
+        FaultKind::UnreachablePose => "UnreachablePose",
+        FaultKind::InvalidTarget => "InvalidTarget",
+        FaultKind::GripperEmpty => "GripperEmpty",
+        FaultKind::GripperOccupied => "GripperOccupied",
+        FaultKind::EmergencyStop => "EmergencyStop",
+        FaultKind::MotionStalled => "MotionStalled",
+    }
+}
+
+fn visibility_name(v: u8) -> &'static str {
+    match v {
+        0 => "Empty",
+        1 => "Visible",
+        2 => "Occluded",
+        3 => "MovedUnconfirmed",
+        4 => "HeldByGripper",
+        5 => "TrackingLost",
+        _ => "Unknown",
+    }
+}
+
+fn round_n(v: f64, decimals: i32) -> f64 {
+    let scale = 10f64.powi(decimals);
+    (v * scale).round() / scale
+}
+
+fn round_vec3(v: &[f32; 3], decimals: i32) -> [f64; 3] {
+    [
+        round_n(v[0] as f64, decimals),
+        round_n(v[1] as f64, decimals),
+        round_n(v[2] as f64, decimals),
+    ]
+}

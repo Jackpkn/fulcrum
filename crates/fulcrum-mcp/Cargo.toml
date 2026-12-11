@@ -1,0 +1,15 @@
+[package]
+name = "fulcrum-mcp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "fulcrum_mcp"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+fulcrum-shm = { workspace = true }
+fulcrum-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
