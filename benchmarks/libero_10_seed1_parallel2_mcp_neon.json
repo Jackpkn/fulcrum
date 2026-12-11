@@ -1,0 +1,139 @@
+{
+  "summary": {
+    "async": {
+      "aggregate": {
+        "episodes": 2,
+        "init_states": [
+          1
+        ],
+        "successes": 2,
+        "success_rate": 1.0,
+        "success_wilson_low": 0.3423802275066532,
+        "success_wilson_high": 1.0,
+        "confidence": 0.95,
+        "contact_audited_episodes": 0,
+        "unintended_contacts_total": null,
+        "contact_free_episodes": null,
+        "contact_free_rate": null,
+        "contact_free_wilson_low": null,
+        "contact_free_wilson_high": null,
+        "mean_wall_s": 34.94,
+        "mean_vlm_wall_s": 27.424999999999997,
+        "mean_planner_calls": 1.0,
+        "mean_total_tokens": 33343.0
+      },
+      "per_task": {
+        "0": {
+          "episodes": 1,
+          "init_states": [
+            1
+          ],
+          "successes": 1,
+          "success_rate": 1.0,
+          "success_wilson_low": 0.2065493143772375,
+          "success_wilson_high": 1.0,
+          "confidence": 0.95,
+          "contact_audited_episodes": 0,
+          "unintended_contacts_total": null,
+          "contact_free_episodes": null,
+          "contact_free_rate": null,
+          "contact_free_wilson_low": null,
+          "contact_free_wilson_high": null,
+          "mean_wall_s": 34.54,
+          "mean_vlm_wall_s": 27.38,
+          "mean_planner_calls": 1.0,
+          "mean_total_tokens": 34209.0
+        },
+        "1": {
+          "episodes": 1,
+          "init_states": [
+            1
+          ],
+          "successes": 1,
+          "success_rate": 1.0,
+          "success_wilson_low": 0.2065493143772375,
+          "success_wilson_high": 1.0,
+          "confidence": 0.95,
+          "contact_audited_episodes": 0,
+          "unintended_contacts_total": null,
+          "contact_free_episodes": null,
+          "contact_free_rate": null,
+          "contact_free_wilson_low": null,
+          "contact_free_wilson_high": null,
+          "mean_wall_s": 35.34,
+          "mean_vlm_wall_s": 27.47,
+          "mean_planner_calls": 1.0,
+          "mean_total_tokens": 32477.0
+        }
+      }
+    }
+  },
+  "episodes": [
+    {
+      "suite": "libero_10",
+      "task_id": 0,
+      "task_language": "put both the alphabet soup and the tomato sauce in the basket",
+      "init_state_idx": 1,
+      "mode": "async",
+      "model": "agy:gemini-4-neon-low",
+      "via_mcp": true,
+      "worker_pid": 85792,
+      "success": true,
+      "wall_s": 34.54,
+      "vlm_wall_s": 27.38,
+      "sim_steps": 388,
+      "planner_calls": 1,
+      "ops_executed": 2,
+      "reconciled_plans": 1,
+      "fault_interrupts": 0,
+      "stale_plan_invalidations": 0,
+      "contact_audited": false,
+      "unintended_contact_count": null,
+      "unintended_contacts": [],
+      "input_tokens": 33423,
+      "output_tokens": 1364,
+      "total_tokens": 34209,
+      "video_path": "",
+      "reports": [
+        "tagged alphabet_soup <- cluster [2]",
+        "tagged tomato_sauce <- cluster [3]",
+        "tagged basket <- cluster [5]",
+        "OK carry|alphabet_soup|basket -> {\"success\": false, \"steps\": 242}",
+        "OK carry|tomato_sauce|basket -> {\"success\": true, \"steps\": 388}"
+      ]
+    },
+    {
+      "suite": "libero_10",
+      "task_id": 1,
+      "task_language": "put both the cream cheese box and the butter in the basket",
+      "init_state_idx": 1,
+      "mode": "async",
+      "model": "agy:gemini-4-neon-low",
+      "via_mcp": true,
+      "worker_pid": 85793,
+      "success": true,
+      "wall_s": 35.34,
+      "vlm_wall_s": 27.47,
+      "sim_steps": 413,
+      "planner_calls": 1,
+      "ops_executed": 2,
+      "reconciled_plans": 1,
+      "fault_interrupts": 0,
+      "stale_plan_invalidations": 0,
+      "contact_audited": false,
+      "unintended_contact_count": null,
+      "unintended_contacts": [],
+      "input_tokens": 31748,
+      "output_tokens": 1255,
+      "total_tokens": 32477,
+      "video_path": "",
+      "reports": [
+        "tagged basket <- cluster [5]",
+        "tagged butter <- cluster [6]",
+        "tagged cream_cheese <- cluster [8]",
+        "OK carry|butter|basket -> {\"success\": false, \"steps\": 212}",
+        "OK carry|cream_cheese|basket -> {\"success\": true, \"steps\": 413}"
+      ]
+    }
+  ]
+}

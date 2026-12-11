@@ -56,11 +56,6 @@ impl VisibilityGrid {
     }
 
     #[inline]
-    fn half_diag(&self) -> f32 {
-        0.5 * 3.0f32.sqrt() * self.voxel
-    }
-
-    #[inline]
     fn in_workspace(&self, p: [f32; 3]) -> bool {
         p[0] >= self.ws_min[0]
             && p[0] <= self.ws_max[0]
@@ -208,22 +203,6 @@ impl VisibilityGrid {
 
     pub fn is_occluded(&self, p: [f32; 3], esdf: &SparseEsdf) -> bool {
         self.occluded.contains_key(&esdf.quantize(p))
-    }
-
-    /// Record a point as observed free until `now_ns + horizon_ns` (e.g. from a transient view).
-    pub fn mark_observed_free(&mut self, p: [f32; 3], esdf: &SparseEsdf, now_ns: u64) {
-        let cell = esdf.quantize(p);
-        let until = now_ns.saturating_add(self.horizon_ns);
-        self.known_free_until
-            .entry(cell)
-            .and_modify(|t| *t = (*t).max(until))
-            .or_insert(until);
-    }
-
-    #[inline]
-    pub fn voxel_size_m(&self) -> f32 {
-        let _ = self.half_diag();
-        self.voxel
     }
 }
 

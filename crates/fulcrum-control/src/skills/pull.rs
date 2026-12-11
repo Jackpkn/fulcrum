@@ -125,7 +125,7 @@ pub fn execute_pull_articulated(
             .planner
             .solve_target_config(backend, &q_cur, next_pos, rot, 0.006, 0.08)?;
         let seg = vec![q_cur, q_next];
-        if let Err(fault) = ctx.execute_verified_path(
+        if let Err(fault) = ctx.execute_verified_path_at_speed(
             backend,
             &seg,
             close_w,
@@ -133,6 +133,7 @@ pub fn execute_pull_articulated(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
+            Some(0.14),
         ) {
             ctx.settle_gripper(backend, open_w, 35, 90, false);
             return Err(fault);

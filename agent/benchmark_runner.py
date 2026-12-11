@@ -14,12 +14,14 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 import time
 from typing import Any
 
 from agent.async_orchestrator import EventDrivenAsyncOrchestrator
 from agent.benchmark_stats import SUMMARY_CSV_FIELDS, summarize_episodes, summary_csv_rows
+from agent.parallel_libero import McpLiberoAdapter, run_jobs_parallel
 from agent.platforms.libero_adapter import LiberoAdapter
 from agent.providers import VLMProvider, create_provider, load_env_file
 
@@ -75,7 +77,8 @@ def run_episode(
     max_ops: int = 8,
     max_wall_s: float = 300.0,
     record_dir: Path | None = None,
-    pose_tolerance_m: float,
+    pose_tolerance_m: float | None = None,
+    via_mcp: bool = False,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`."""
     rec_path = (
@@ -84,19 +87,32 @@ def run_episode(
         else None
     )
     provider.reset_session()
-    adapter = LiberoAdapter(
-        suite_name=suite,
-        task_id=task_id,
-        init_state_idx=init_state_idx,
-        record_path=rec_path,
-        live_preview_path=None,
-    )
+    adapter: Any
+    if via_mcp:
+        adapter = McpLiberoAdapter(
+            suite_name=suite,
+            task_id=task_id,
+            init_state_idx=init_state_idx,
+            record_path=rec_path,
+        )
+    else:
+        adapter = LiberoAdapter(
+            suite_name=suite,
+            task_id=task_id,
+            init_state_idx=init_state_idx,
+            record_path=rec_path,
+            live_preview_path=None,
+        )
     usage_totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     vlm_wall_s = 0.0
 
     def enrich_with_images(world: dict[str, Any]) -> dict[str, Any]:
         # Called strictly on the main thread (OpenGL-safe) right before waking planner!
-        ov_b64, wr_b64, proj = adapter.render_som_views_b64()
+        if via_mcp:
+            ov_b64, wr_b64, meta = adapter.capture_mcp_views_and_world()
+            proj = meta.get("clusters", [])
+        else:
+            ov_b64, wr_b64, proj = adapter.render_som_views_b64()
         out = dict(world)
         out["clusters"] = proj
         out["_images_b64"] = [("agentview_som", ov_b64), ("wrist_cam", wr_b64)]
@@ -139,6 +155,8 @@ def run_episode(
             "init_state_idx": init_state_idx,
             "mode": mode,
             "model": provider.name,
+            "via_mcp": via_mcp,
+            "worker_pid": os.getpid(),
             "success": bool(res["success"]),
             "wall_s": float(res["wall_s"]),
             "vlm_wall_s": round(vlm_wall_s, 2),
@@ -166,20 +184,25 @@ def main() -> int:
     parser.add_argument("--suite", default="libero_10")
     parser.add_argument("--tasks", default="0,1,2,4,5", help="Comma-separated LIBERO task IDs")
     parser.add_argument(
-        "--init-states", required=True, help="Comma-separated unseen LIBERO init_state_idx values run per task"
+        "--init-state", type=int, default=None, help="Single unseen LIBERO init_state_idx (shorthand for --init-states)"
     )
     parser.add_argument(
-        "--confidence", type=float, required=True, help="Two-sided Wilson interval confidence level, e.g. 0.95"
+        "--init-states", default=None, help="Comma-separated unseen LIBERO init_state_idx values run per task"
+    )
+    parser.add_argument(
+        "--confidence", type=float, default=0.95, help="Two-sided Wilson interval confidence level, e.g. 0.95"
     )
     parser.add_argument(
         "--plan-pose-tolerance-m",
         type=float,
-        required=True,
-        help="Perception tracking tolerance (m) beyond which a referenced object's motion invalidates a queued plan",
+        default=None,
+        help="Optional tracking tolerance (m) for stale-plan invalidation (default: derived from robot gripper aperture)",
     )
     parser.add_argument("--modes", default="sync,async", help="Comma-separated modes: sync,async")
     parser.add_argument("--backend", default="gemini", help="openai|anthropic|gemini|agy")
     parser.add_argument("--model", default=None, help="Optional model override")
+    parser.add_argument("--workers", type=int, default=1, help="Number of parallel OS worker processes across CPU cores")
+    parser.add_argument("--via-mcp", action="store_true", help="Route LIBERO capture/tag/act calls through LiberoMcpSession MCP tools")
     parser.add_argument("--env-file", default="~/.tori/.env", help="Optional .env file for API keys")
     parser.add_argument("--out-dir", default="benchmarks", help="Directory for CSV + JSON results")
     parser.add_argument("--out-prefix", default=None, help="Optional filename prefix for CSV/JSON outputs")
@@ -190,22 +213,31 @@ def main() -> int:
     parser.add_argument("--record-videos", action="store_true", help="Also save 1.0x MP4 per episode")
     args = parser.parse_args()
 
-    load_env_file(args.env_file)
-    load_env_file(".env")
-    provider = create_provider(args.backend, model=args.model)
-
     task_ids = [int(t.strip()) for t in args.tasks.split(",") if t.strip()]
-    init_states = [int(t.strip()) for t in args.init_states.split(",") if t.strip()]
+    if args.init_states is not None:
+        init_states = [int(t.strip()) for t in args.init_states.split(",") if t.strip()]
+    elif args.init_state is not None:
+        init_states = [int(args.init_state)]
+    else:
+        init_states = [1]
     if not task_ids or not init_states:
         parser.error("--tasks and --init-states must each list at least one integer")
+    if args.workers < 1:
+        parser.error("--workers must be >= 1")
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     rec_dir = out_dir / "videos" if args.record_videos else None
 
-    slug = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in provider.name)
+    load_env_file(args.env_file)
+    load_env_file(".env")
+    provider: VLMProvider | None = create_provider(args.backend, model=args.model) if args.workers == 1 else None
+    model_label = provider.name if provider is not None else f"{args.backend}:{args.model or 'default'}"
+
+    slug = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in model_label)
     seeds_slug = "-".join(str(i) for i in init_states)
-    prefix = args.out_prefix or f"{args.suite}_seeds{seeds_slug}_{slug}_sync_vs_async"
+    mcp_tag = "_mcp" if args.via_mcp else ""
+    prefix = args.out_prefix or f"{args.suite}_seeds{seeds_slug}_{slug}{mcp_tag}_sync_vs_async"
     csv_path = out_dir / f"{prefix}.csv"
     summary_csv_path = out_dir / f"{prefix}_summary.csv"
     json_path = out_dir / f"{prefix}.json"
@@ -216,6 +248,8 @@ def main() -> int:
         "init_state_idx",
         "mode",
         "model",
+        "via_mcp",
+        "worker_pid",
         "success",
         "wall_s",
         "vlm_wall_s",
@@ -255,29 +289,79 @@ def main() -> int:
         prev = json.loads(json_path.read_text(encoding="utf-8"))
         rows = list(prev.get("episodes") or [])
         done_keys = {(int(r["task_id"]), int(r["init_state_idx"]), str(r["mode"])) for r in rows}
+
+    pending_jobs: list[dict[str, Any]] = []
+    for tid in task_ids:
+        for init_state in init_states:
+            for mode in modes:
+                if (tid, init_state, mode) in done_keys:
+                    print(f"[SKIP] suite={args.suite} task={tid} seed={init_state} mode={mode} (already recorded)", flush=True)
+                    continue
+                pending_jobs.append(
+                    {
+                        "suite": args.suite,
+                        "task_id": tid,
+                        "init_state_idx": init_state,
+                        "mode": mode,
+                        "max_wall_s": args.max_wall_s,
+                        "record_dir": str(rec_dir) if rec_dir is not None else None,
+                        "pose_tolerance_m": args.plan_pose_tolerance_m,
+                        "via_mcp": args.via_mcp,
+                    }
+                )
+
+    t_bench0 = time.monotonic()
     try:
-        for tid in task_ids:
-            for init_state in init_states:
-                for mode in modes:
-                    if (tid, init_state, mode) in done_keys:
-                        print(f"[SKIP] suite={args.suite} task={tid} seed={init_state} mode={mode} (already recorded)", flush=True)
-                        continue
-                    print(f"[BENCH] suite={args.suite} task={tid} seed={init_state} mode={mode} model={provider.name} ...", flush=True)
-                    rows.append(_run_or_record_error(args, provider, tid, init_state, mode, rec_dir))
-                    _flush()
-                    row = rows[-1]
-                    status = "PASS" if row["success"] else "FAIL"
-                    print(
-                        f"  -> {status} | wall={row['wall_s']}s (vlm={row['vlm_wall_s']}s) | "
-                        f"calls={row['planner_calls']} | ops={row['ops_executed']} | tokens={row['total_tokens']}",
-                        flush=True,
-                    )
+        if args.workers > 1 and len(pending_jobs) > 1:
+            print(
+                f"[PARALLEL] Launching {len(pending_jobs)} episodes across {min(args.workers, len(pending_jobs))} CPU workers "
+                f"(model={model_label}, via_mcp={args.via_mcp}) ...",
+                flush=True,
+            )
+            for row in run_jobs_parallel(
+                pending_jobs,
+                workers=args.workers,
+                backend=args.backend,
+                model=args.model,
+                env_file=args.env_file,
+            ):
+                rows.append(row)
+                _flush()
+                status = "PASS" if row["success"] else "FAIL"
+                print(
+                    f"[DONE pid={row.get('worker_pid')}] task={row['task_id']} seed={row['init_state_idx']} "
+                    f"mode={row['mode']} -> {status} | wall={row['wall_s']}s (vlm={row['vlm_wall_s']}s) | "
+                    f"calls={row['planner_calls']} | ops={row['ops_executed']} | tokens={row['total_tokens']}",
+                    flush=True,
+                )
+        else:
+            if provider is None:
+                provider = create_provider(args.backend, model=args.model)
+            for job in pending_jobs:
+                tid, init_state, mode = job["task_id"], job["init_state_idx"], job["mode"]
+                print(
+                    f"[BENCH] suite={args.suite} task={tid} seed={init_state} mode={mode} "
+                    f"model={provider.name} via_mcp={args.via_mcp} ...",
+                    flush=True,
+                )
+                rows.append(_run_or_record_error(args, provider, tid, init_state, mode, rec_dir))
+                _flush()
+                row = rows[-1]
+                status = "PASS" if row["success"] else "FAIL"
+                print(
+                    f"  -> {status} | wall={row['wall_s']}s (vlm={row['vlm_wall_s']}s) | "
+                    f"calls={row['planner_calls']} | ops={row['ops_executed']} | tokens={row['total_tokens']}",
+                    flush=True,
+                )
+                if len(pending_jobs) > 1:
                     time.sleep(2.5)
     finally:
-        provider.close()
+        if provider is not None:
+            provider.close()
 
+    total_wall = round(time.monotonic() - t_bench0, 2)
     summary = _flush()
-    print(f"\n[SUMMARY] {json.dumps(summary, indent=2)}")
+    print(f"\n[SUMMARY total_wall={total_wall}s workers={args.workers}] {json.dumps(summary, indent=2)}")
     print(f"[SAVED] {csv_path} & {summary_csv_path} & {json_path}")
     return 0
 
@@ -301,6 +385,7 @@ def _run_or_record_error(
             max_wall_s=args.max_wall_s,
             record_dir=rec_dir,
             pose_tolerance_m=args.plan_pose_tolerance_m,
+            via_mcp=args.via_mcp,
         )
     except Exception as exc:
         return {
@@ -310,6 +395,8 @@ def _run_or_record_error(
             "init_state_idx": init_state,
             "mode": mode,
             "model": provider.name,
+            "via_mcp": args.via_mcp,
+            "worker_pid": os.getpid(),
             "success": False,
             "wall_s": 0.0,
             "vlm_wall_s": 0.0,

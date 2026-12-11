@@ -158,10 +158,12 @@ class EventDrivenAsyncOrchestrator:
         max_ops: int = 20,
         max_wall_s: float = 120.0,
         snapshot_enricher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
-        pose_tolerance_m: float,
+        pose_tolerance_m: float | None = None,
     ) -> None:
         if mode not in ("async", "sync"):
             raise ValueError(f"mode must be 'async' or 'sync', got {mode!r}")
+        if pose_tolerance_m is None:
+            pose_tolerance_m = 0.5 * float(adapter.profile.gripper_max_width_m)
         self._pose_tolerance_m = validate_pose_tolerance(pose_tolerance_m)
         self._adapter = adapter
         self._planner_fn = planner_fn

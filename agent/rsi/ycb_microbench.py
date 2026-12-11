@@ -10,7 +10,9 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from agent.binomial_stats import BinomialTally
 from agent.platforms.ycb_real_adapter import YcbRealAdapter, YcbTaskName
+from agent.rsi.acceptance import CandidateEvaluation
 from agent.rsi.code_rsi import CodeRsiEvolutionLoop, CompositeSkillRegistry
 
 # Initial unconsolidated candidate (v0): grabs clusters by raw index without affordance matching
@@ -140,32 +142,77 @@ def evaluate_ycb_composite_skill(
         ad.close()
 
 
+def evaluate_ycb_candidate(
+    registry: CompositeSkillRegistry,
+    skill_name: str,
+    *,
+    task_name: YcbTaskName,
+    heldout_seeds: list[int],
+    regression_seeds: list[int],
+) -> CandidateEvaluation:
+    """Evaluate one warm rollout pass and split it into held-out and regression-suite evidence."""
+    held = [int(s) for s in heldout_seeds]
+    regr = [int(s) for s in regression_seeds]
+    if not held or not regr:
+        raise ValueError("heldout_seeds and regression_seeds must both be non-empty")
+    overlap = sorted(set(held) & set(regr))
+    if overlap:
+        raise ValueError(f"held-out and regression seeds must be disjoint, overlap={overlap}")
+    _, cost, wall_ms, diag = evaluate_ycb_composite_skill(registry, skill_name, task_name=task_name, seeds=held + regr)
+    by_seed = {int(tr["seed"]): bool(tr["ok"]) for tr in diag["trials"]}
+    return CandidateEvaluation(
+        heldout=BinomialTally(sum(by_seed[s] for s in held), len(held)),
+        regression_outcomes={f"seed_{s}": by_seed[s] for s in regr},
+        mean_cost_score=cost,
+        mean_wall_ms=wall_ms,
+        diagnostics={
+            "trials": [tr for tr in diag["trials"] if int(tr["seed"]) in set(held)],
+            "regression_trials": [tr for tr in diag["trials"] if int(tr["seed"]) in set(regr)],
+        },
+    )
+
+
 def run_ycb_code_rsi_consolidation(
     *,
-    task_name: YcbTaskName = "stack_plates_and_pack_fruit",
-    seeds: list[int] | None = None,
+    task_name: YcbTaskName,
+    heldout_seeds: list[int],
+    regression_seeds: list[int],
+    confidence: float = 0.95,
 ) -> dict[str, Any]:
     """Execute one full Robota-RSI `v0 -> v1` code-evolution & retention cycle on real YCB scans."""
-    use_seeds = list(seeds) if seeds is not None else [0, 1]
 
-    def _eval(reg: CompositeSkillRegistry) -> tuple[float, float, float, dict[str, Any]]:
-        return evaluate_ycb_composite_skill(reg, "pack_plates_and_fruit", task_name=task_name, seeds=use_seeds)
+    def _eval(reg: CompositeSkillRegistry) -> CandidateEvaluation:
+        return evaluate_ycb_candidate(
+            reg,
+            "pack_plates_and_fruit",
+            task_name=task_name,
+            heldout_seeds=heldout_seeds,
+            regression_seeds=regression_seeds,
+        )
 
     def _revise(_cur_src: str, _diag: dict[str, Any]) -> str:
         return V1_CONSOLIDATED_YCB_PACK_SKILL
 
-    loop = CodeRsiEvolutionLoop("pack_plates_and_fruit", V0_NAIVE_YCB_PACK_SKILL, _eval, _revise)
+    loop = CodeRsiEvolutionLoop(
+        "pack_plates_and_fruit",
+        V0_NAIVE_YCB_PACK_SKILL,
+        _eval,
+        _revise,
+        confidence=confidence,
+    )
     v0_sr = loop.best.success_rate
     v0_diag = loop.best.diagnostics
     retained, reason, best = loop.step()
     v1_hist = loop.history[-1]
     return {
         "task_name": task_name,
-        "seeds": use_seeds,
+        "heldout_seeds": list(heldout_seeds),
+        "regression_seeds": list(regression_seeds),
         "v0_success_rate": v0_sr,
         "v1_success_rate": float(v1_hist.get("success_rate", best.success_rate)),
         "retained": retained,
         "reason": reason,
+        "decision": v1_hist.get("decision"),
         "mean_steps": round(best.mean_cost_score, 1),
         "mean_wall_ms": round(best.mean_wall_ms, 1),
         "v0_diagnostics": v0_diag,

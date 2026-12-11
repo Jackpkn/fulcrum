@@ -51,7 +51,12 @@ def test_real_ycb_scanned_assets_preserve_concave_plate_nesting_and_banana_curve
 
 
 def test_real_ycb_pure_rgbd_plate_stack_banana_orange_and_code_rsi_consolidation() -> None:
-    report = run_ycb_code_rsi_consolidation(task_name="stack_plates_and_pack_fruit", seeds=[0, 1])
+    report = run_ycb_code_rsi_consolidation(
+        task_name="stack_plates_and_pack_fruit",
+        heldout_seeds=[0, 1],
+        regression_seeds=[2],
+        confidence=0.95,
+    )
     assert report["retained"] is True and report["reason"] == "retained_improved", report
     assert report["v0_success_rate"] < report["v1_success_rate"], report
     assert report["v1_success_rate"] == 1.0, f"expected 100% consolidated YCB pack success across seeds [0, 1], got: {report}"

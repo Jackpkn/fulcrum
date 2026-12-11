@@ -79,7 +79,9 @@ def validate_strategy_safety(strategy_prompt: str) -> tuple[bool, str]:
     return True, "ok"
 
 
-def should_retain_candidate(best: HarnessCandidate, cand: HarnessCandidate, *, confidence: float) -> RetentionDecision:
+def should_retain_candidate(
+    best: HarnessCandidate, cand: HarnessCandidate, *, confidence: float = 0.95
+) -> RetentionDecision:
     """Robota-RSI retention rule: held-out Wilson LCB >= incumbent SR, no regressions, cost tiebreak."""
     return decide_retention(best.evaluation, cand.evaluation, confidence=confidence)
 
@@ -94,7 +96,7 @@ class RsiEvolutionLoop:
         reviser: Callable[[str, dict[str, Any]], str],
         history_path: str | Path | None = None,
         *,
-        confidence: float,
+        confidence: float = 0.95,
     ) -> None:
         self._evaluator = evaluator
         self._reviser = reviser

@@ -1,0 +1,3 @@
+suite,task_id,task_language,init_state_idx,mode,model,via_mcp,worker_pid,success,wall_s,vlm_wall_s,sim_steps,planner_calls,ops_executed,reconciled_plans,fault_interrupts,stale_plan_invalidations,contact_audited,unintended_contact_count,input_tokens,output_tokens,total_tokens,video_path
+libero_10,0,put both the alphabet soup and the tomato sauce in the basket,1,async,agy:gemini-4-neon-low,True,85792,True,34.54,27.38,388,1,2,1,0,0,False,,33423,1364,34209,
+libero_10,1,put both the cream cheese box and the butter in the basket,1,async,agy:gemini-4-neon-low,True,85793,True,35.34,27.47,413,1,2,1,0,0,False,,31748,1255,32477,
