@@ -42,9 +42,11 @@ class McpLiberoAdapter(PlatformAdapter):
             self._load_args["record_path"] = str(record_path)
         self._last_world: dict[str, Any] = {}
         self._task_language = ""
+        self._saved_video: dict[str, Any] | None = None
         self.reset()
 
     def reset(self) -> dict[str, Any]:
+        self._saved_video = None
         res = self._session.handle_tool("libero_load", dict(self._load_args))
         self._last_world = json.loads(res["content"][0]["text"])
         self._task_language = str(self._last_world.get("task", ""))
@@ -90,15 +92,22 @@ class McpLiberoAdapter(PlatformAdapter):
         out = json.loads(res["content"][0]["text"])
         if "official_check_success" in out:
             self._last_world["success"] = bool(out["official_check_success"])
+        if isinstance(out.get("video"), dict) and out["video"].get("exists"):
+            self._saved_video = dict(out["video"])
         return out
 
     def check_success(self) -> bool:
         return bool(self._session._require().check_success())
 
     def save_video(self) -> dict[str, Any]:
+        if self._saved_video is not None and self._saved_video.get("exists"):
+            return dict(self._saved_video)
         res = self._session.handle_tool("libero_act", {"skill": "save_video", "args": {}})
         payload = json.loads(res["content"][0]["text"])
-        return dict(payload.get("video") or {"exists": False})
+        vid = dict(payload.get("video") or {"exists": False})
+        if vid.get("exists"):
+            self._saved_video = vid
+        return vid
 
     def close(self) -> None:
         self._session.close()
