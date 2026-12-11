@@ -19,11 +19,19 @@ pub struct ClusterAffordanceC {
     pub is_hollow_open: u32,
     pub has_side_handle: u32,
     pub is_deformable_ridge: u32,
+    pub has_curved_spine: u32,
+    pub is_thin_plate: u32,
     pub fill_ratio: f32,
     pub handle_xyz: [f32; 3],
     pub handle_yaw_rad: f32,
     pub ridge_xyz: [f32; 3],
     pub ridge_yaw_rad: f32,
+    pub spine_xyz: [f32; 3],
+    pub spine_yaw_rad: f32,
+    pub spine_width_m: f32,
+    pub plate_lip_xyz: [f32; 3],
+    pub plate_lip_yaw_rad: f32,
+    pub plate_tilt_rad: f32,
 }
 
 /// Analyze 3D point topology of one foreground cluster relative to `table_z`.
@@ -140,9 +148,160 @@ pub fn analyze_cluster_affordance(pts: &[[f32; 3]], table_z: f32) -> ClusterAffo
         }
     }
 
-    // 3. Deformable crumpled cloth / towel / bag ridge pinch:
+    // 3. Axisymmetric wide thin-lip dish / plate check (`is_thin_plate`):
+    // Wide shallow concave tableware (`minor_span >= 0.125`, `0.012 <= height <= 0.042`) whose
+    // central well (`r < 0.45 * r_outer`) sits significantly lower than a continuous 360-deg
+    // raised outer bevel lip (`r >= 0.78 * r_outer` across >= 6 of 8 angular octants).
+    if minor_span >= 0.125 && major_span <= 1.38 * minor_span && (0.012..=0.042).contains(&height) {
+        let cx = 0.5 * (x_min + x_max);
+        let cy = 0.5 * (y_min + y_max);
+        let r_outer = 0.5 * 0.5 * (span_x + span_y);
+        let mut inner_z_sum = 0.0f32;
+        let mut inner_cnt = 0usize;
+        let mut rim_z_sum = 0.0f32;
+        let mut rim_cnt = 0usize;
+        let mut rim_octants = [0u32; 8];
+        for p in pts {
+            let dx = p[0] - cx;
+            let dy = p[1] - cy;
+            let r = dx.hypot(dy);
+            if r < 0.45 * r_outer {
+                inner_z_sum += p[2];
+                inner_cnt += 1;
+            } else if r >= 0.78 * r_outer {
+                rim_z_sum += p[2];
+                rim_cnt += 1;
+                let ang = dy.atan2(dx) + std::f32::consts::PI; // [0, 2*pi]
+                let oct = (((ang / std::f32::consts::TAU) * 8.0).floor() as usize).min(7);
+                rim_octants[oct] += 1;
+            }
+        }
+        let filled_octants = rim_octants.iter().filter(|&&c| c >= 2).count();
+        if rim_cnt >= 16 && filled_octants >= 6 {
+            let z_rim = rim_z_sum / (rim_cnt as f32);
+            // If the dish center floor is >= 7 mm thick it appears in `inner_cnt`; if it is a
+            // real 3-5 mm thin ceramic plate floor it sits below `table_z + 6 mm`, leaving an
+            // empty central core (`inner_cnt < 12%`) surrounded by the 360-deg raised bevel ring.
+            let z_inner = if inner_cnt >= 8 {
+                inner_z_sum / (inner_cnt as f32)
+            } else if (inner_cnt as f32) < 0.12 * (pts.len() as f32) {
+                base_z + 0.004
+            } else {
+                z_rim
+            };
+            let dz_bevel = z_rim - z_inner;
+            if dz_bevel >= 0.008 {
+                out.is_thin_plate = 1;
+                out.is_hollow_open = 1;
+                let r_grasp = 0.90 * r_outer;
+                let dr_bevel = (0.45 * r_outer).max(0.025);
+                // Bevel angle from horizontal is `atan2(dz, dr) ≈ 24 deg`, so tilting the downward
+                // gripper by `tilt_rad = atan2(dz, dr)` aligns the jaw closing vector perpendicular
+                // to the sloped ceramic rim while keeping the open lower finger above the table!
+                let slope_tilt = dz_bevel.atan2(dr_bevel).clamp(0.36, 0.52);
+                // Default rim lip anchor on `-X` side facing robot base (caller can rotate azimuth around centroid).
+                out.plate_lip_xyz = [cx - r_grasp, cy, z_rim];
+                out.plate_lip_yaw_rad = 0.0;
+                out.plate_tilt_rad = slope_tilt;
+            }
+        }
+    }
+
+    // 4. Curved non-convex medial-spine grasp (`has_curved_spine`):
+    // For elongated C-curved objects (`011_banana`, crescent tools, curved handles) whose OBB
+    // centroid lies in empty air on the concave side, slice perpendicular to the 2D PCA major axis
+    // at `u = 0` and `u = ±0.22 * L` to recover the true physical waist midpoint, width, and tangent.
+    if out.is_thin_plate == 0 && out.is_hollow_open == 0 && major_span >= 0.095 && height <= 0.075 {
+        let n = pts.len() as f32;
+        let mx = pts.iter().map(|p| p[0]).sum::<f32>() / n;
+        let my = pts.iter().map(|p| p[1]).sum::<f32>() / n;
+        let (mut cxx, mut cxy, mut cyy) = (0.0f32, 0.0f32, 0.0f32);
+        for p in pts {
+            let dx = p[0] - mx;
+            let dy = p[1] - my;
+            cxx += dx * dx;
+            cxy += dx * dy;
+            cyy += dy * dy;
+        }
+        let pca_yaw = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+        let (sy, cy_cos) = pca_yaw.sin_cos();
+        let (mut u_min, mut u_max) = (f32::MAX, f32::MIN);
+        let (mut v_min, mut v_max) = (f32::MAX, f32::MIN);
+        for p in pts {
+            let dx = p[0] - mx;
+            let dy = p[1] - my;
+            let u = dx * cy_cos + dy * sy;
+            let v = -dx * sy + dy * cy_cos;
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+        let u_len = (u_max - u_min).max(1e-4);
+        let v_len = (v_max - v_min).max(1e-4);
+        let u_mid = 0.5 * (u_min + u_max);
+        let v_obb_mid = 0.5 * (v_min + v_max);
+        if u_len >= 1.35 * v_len {
+            let band_half = (0.10 * u_len).max(0.012);
+            let du = 0.24 * u_len;
+            let mut mid_vs = Vec::new();
+            let mut mid_z_max = base_z;
+            let mut neg_vs = Vec::new();
+            let mut pos_vs = Vec::new();
+            for p in pts {
+                let dx = p[0] - mx;
+                let dy = p[1] - my;
+                let u = dx * cy_cos + dy * sy;
+                let v = -dx * sy + dy * cy_cos;
+                if (u - u_mid).abs() <= band_half {
+                    mid_vs.push(v);
+                    mid_z_max = mid_z_max.max(p[2]);
+                } else if (u - (u_mid - du)).abs() <= band_half {
+                    neg_vs.push(v);
+                } else if (u - (u_mid + du)).abs() <= band_half {
+                    pos_vs.push(v);
+                }
+            }
+            if mid_vs.len() >= 6 {
+                mid_vs.sort_by(|a, b| a.total_cmp(b));
+                let v_w_min = mid_vs[mid_vs.len() / 12];
+                let v_w_max = mid_vs[mid_vs.len() * 11 / 12];
+                let waist_w = (v_w_max - v_w_min).max(0.008);
+                let v_waist = 0.5 * (v_w_min + v_w_max);
+                let arch_offset = (v_waist - v_obb_mid).abs();
+                // True C-arc signature: waist is significantly narrower than full chord bounding width
+                // AND displaced sideways from OBB center by >= 8 mm.
+                if waist_w <= 0.78 * v_len && arch_offset >= 0.008 && waist_w <= 0.072 {
+                    let wx = mx + u_mid * cy_cos - v_waist * sy;
+                    let wy = my + u_mid * sy + v_waist * cy_cos;
+                    let wz = 0.5 * (base_z + mid_z_max);
+                    let mut tangent_yaw = pca_yaw;
+                    if neg_vs.len() >= 3 && pos_vs.len() >= 3 {
+                        let vn = neg_vs.iter().sum::<f32>() / (neg_vs.len() as f32);
+                        let vp = pos_vs.iter().sum::<f32>() / (pos_vs.len() as f32);
+                        let tx = (2.0 * du) * cy_cos - (vp - vn) * sy;
+                        let ty = (2.0 * du) * sy + (vp - vn) * cy_cos;
+                        tangent_yaw = ty.atan2(tx);
+                    }
+                    out.has_curved_spine = 1;
+                    out.spine_xyz = [wx, wy, wz.max(table_z + 0.012)];
+                    // Pinch perpendicular across the curved waist thickness!
+                    out.spine_yaw_rad = tangent_yaw + std::f32::consts::FRAC_PI_2;
+                    out.spine_width_m = waist_w;
+                }
+            }
+        }
+    }
+
+    // 5. Deformable crumpled cloth / towel / bag ridge pinch:
     // Low profile (`height <= 0.045`) with wide footprint (`major_span >= 0.085`) and non-flat relief.
-    if height <= 0.045 && height >= 0.010 && major_span >= 0.085 && out.is_hollow_open == 0 {
+    if height <= 0.045
+        && height >= 0.010
+        && major_span >= 0.085
+        && out.is_hollow_open == 0
+        && out.is_thin_plate == 0
+        && out.has_curved_spine == 0
+    {
         let mut col_z: HashMap<(i32, i32), (f32, [f32; 3])> = HashMap::new();
         let c_step = 0.012f32;
         for &p in pts {
@@ -270,5 +429,45 @@ mod tests {
         let aff_cloth = analyze_cluster_affordance(&cloth, table_z);
         assert_eq!(aff_cloth.is_deformable_ridge, 1, "wrinkled cloth ridge must be detected: {aff_cloth:?}");
         assert!(aff_cloth.ridge_xyz[1].abs() < 0.015);
+
+        // 4. Curved C-arc banana (`18 cm` chord, `4 cm` waist thickness, `3.2 cm` concave arch offset).
+        let mut banana = Vec::new();
+        for iu in -22..=22 {
+            let u = iu as f32 * 0.004; // [-8.8cm, +8.8cm]
+            let arch_x = -0.022 + 0.048 * (u / 0.088).powi(2); // waist at x=-2.2cm, tips at x=+2.6cm (OBB mid ~ +0.2cm)
+            let half_w = 0.019 * (1.0 - 0.45 * (u / 0.095).powi(2));
+            for iv in -4..=4 {
+                let dx = (iv as f32 / 4.0) * half_w;
+                let z = table_z + 0.018 + 0.016 * (1.0 - (iv as f32 / 4.0).powi(2)).sqrt();
+                banana.push([arch_x + dx, u, z]);
+            }
+        }
+        let aff_banana = analyze_cluster_affordance(&banana, table_z);
+        assert_eq!(aff_banana.has_curved_spine, 1, "C-curved banana spine must be detected: {aff_banana:?}");
+        assert!(
+            (aff_banana.spine_xyz[0] + 0.022).abs() < 0.008,
+            "spine_xyz must land on true waist (-0.022), NOT empty-air OBB center: {aff_banana:?}"
+        );
+        assert!(aff_banana.spine_width_m > 0.028 && aff_banana.spine_width_m < 0.048);
+
+        // 5. Wide thin flared-lip dinner plate (`26 cm` diameter, `4 mm` well, `26 mm` outer lip).
+        let mut plate = Vec::new();
+        for ir in 0..=26 {
+            let r = ir as f32 * 0.005; // [0, 13cm]
+            let z = if r < 0.085 {
+                table_z + 0.004
+            } else {
+                table_z + 0.004 + 0.022 * ((r - 0.085) / 0.045).clamp(0.0, 1.0)
+            };
+            let n_ang = (12 + ir * 2).max(16);
+            for ka in 0..n_ang {
+                let a = (ka as f32) * std::f32::consts::TAU / (n_ang as f32);
+                plate.push([r * a.cos(), r * a.sin(), z]);
+            }
+        }
+        let aff_plate = analyze_cluster_affordance(&plate, table_z);
+        assert_eq!(aff_plate.is_thin_plate, 1, "flared-lip plate must be detected: {aff_plate:?}");
+        assert_eq!(aff_plate.is_deformable_ridge, 0, "plate must not be misclassified as wrinkled cloth");
+        assert!(aff_plate.plate_tilt_rad >= 0.36 && aff_plate.plate_tilt_rad <= 0.52);
     }
 }

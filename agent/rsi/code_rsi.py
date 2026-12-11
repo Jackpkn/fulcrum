@@ -38,6 +38,7 @@ ALLOWED_BUILTINS = {
     "min": min,
     "range": range,
     "round": round,
+    "sorted": sorted,
     "str": str,
     "sum": sum,
     "tuple": tuple,
@@ -182,5 +183,7 @@ class CodeRsiEvolutionLoop:
             self.history.append({"version": next_ver, "retained": True, "reason": "retained_improved", "success_rate": sr, "mean_cost_score": cost})
             return True, "retained_improved", self.best
 
-        self.history.append({"version": next_ver, "retained": False, "reason": "rejected_no_gain", "success_rate": sr, "mean_cost_score": cost})
+        self.history.append(
+            {"version": next_ver, "retained": False, "reason": "rejected_no_gain", "success_rate": sr, "mean_cost_score": cost, "diagnostics": diag}
+        )
         return False, "rejected_no_gain", self.best

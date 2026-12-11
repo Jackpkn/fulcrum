@@ -68,11 +68,19 @@ class _ClusterAffordanceC(ctypes.Structure):
         ("is_hollow_open", ctypes.c_uint32),
         ("has_side_handle", ctypes.c_uint32),
         ("is_deformable_ridge", ctypes.c_uint32),
+        ("has_curved_spine", ctypes.c_uint32),
+        ("is_thin_plate", ctypes.c_uint32),
         ("fill_ratio", ctypes.c_float),
         ("handle_xyz", ctypes.c_float * 3),
         ("handle_yaw_rad", ctypes.c_float),
         ("ridge_xyz", ctypes.c_float * 3),
         ("ridge_yaw_rad", ctypes.c_float),
+        ("spine_xyz", ctypes.c_float * 3),
+        ("spine_yaw_rad", ctypes.c_float),
+        ("spine_width_m", ctypes.c_float),
+        ("plate_lip_xyz", ctypes.c_float * 3),
+        ("plate_lip_yaw_rad", ctypes.c_float),
+        ("plate_tilt_rad", ctypes.c_float),
     ]
 
 
@@ -238,6 +246,19 @@ class NativeRgbdPerception:
                 entry["deformable_ridge"] = {
                     "xyz": [round(float(v), 4) for v in aff.ridge_xyz],
                     "yaw_rad": round(float(aff.ridge_yaw_rad), 4),
+                }
+            if aff.has_curved_spine:
+                entry["curved_spine"] = {
+                    "xyz": [round(float(v), 4) for v in aff.spine_xyz],
+                    "yaw_rad": round(float(aff.spine_yaw_rad), 4),
+                    "width_m": round(float(aff.spine_width_m), 4),
+                }
+            if aff.is_thin_plate:
+                entry["is_thin_plate"] = True
+                entry["plate_lip"] = {
+                    "xyz": [round(float(v), 4) for v in aff.plate_lip_xyz],
+                    "yaw_rad": round(float(aff.plate_lip_yaw_rad), 4),
+                    "tilt_rad": round(float(aff.plate_tilt_rad), 4),
                 }
             clusters.append(entry)
         return clusters
