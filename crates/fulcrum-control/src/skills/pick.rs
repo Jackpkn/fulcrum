@@ -68,74 +68,18 @@ pub fn execute_pick_with_rot(
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
 
-    let grasp_width = (2.0 * slot.half_extents[0].min(slot.half_extents[1])) as f64;
-    let use_rim_grasp = (requested_mode == GraspMode::RimGrasp || slot.is_container != 0)
-        && grasp_width > ctx.cfg.robot.gripper_max_width_m;
-    if !use_rim_grasp && grasp_width > ctx.cfg.robot.gripper_max_width_m {
-        return Err(SafetyFault::unreachable(10, slot.pos_world));
-    }
-
-    // Consult object-centric SkillCache[class_hash] for local offset & learned grip force.
-    let default_force =
-        (ctx.cfg.safety.default_force_limit_n as f32) * (1.0 - 0.5 * slot.fragility);
-    let skill = *ctx.mem.skills.get_or_init(
-        target_key.class_hash,
-        default_force,
-        ctx.cfg.spatial.safety_clearance_m,
-    );
-    let max_insert = if slot.is_container != 0 {
-        0.52 * ctx.cfg.robot.gripper_finger_length_m
-    } else {
-        0.65 * ctx.cfg.robot.gripper_finger_length_m
-    };
-    let table_floor_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
-    let top_z = slot.pos_world[2] as f64 + slot.half_extents[2] as f64;
-    let min_safe_ee_z = (table_floor_z
-        + ctx.cfg.robot.gripper_tip_overhang_m
-        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64)
-        .min(
-            (top_z - 0.35 * slot.half_extents[2] as f64)
-                .max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005),
-        );
-    let approach_clear =
-        (skill.approach_clearance_m as f64).max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
-
-    // For wide open containers (bowls, mugs > jaw width), grasp the robot-facing rim wall so
-    // one finger enters the interior while the other grips the exterior.
-    let (rim_offset_xy, base_rot) = if use_rim_grasp {
-        let mut dir = Vector3::new(
-            -(slot.pos_world[0] as f64),
-            -(slot.pos_world[1] as f64),
-            0.0,
-        );
-        if dir.norm() < 1e-4 {
-            dir = Vector3::new(-1.0, 0.0, 0.0);
-        } else {
-            dir /= dir.norm();
-        }
-        let radius = (slot.half_extents[0].max(slot.half_extents[1]) as f64 - 0.012).max(0.015);
-        // Align gripper Y jaw opening along radial `dir` so fingers straddle the rim wall.
-        let rim_yaw = dir.y.atan2(dir.x) - std::f64::consts::FRAC_PI_2;
-        let rim_rot =
-            crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), rim_yaw);
-        (dir * radius, rim_rot)
-    } else {
-        (Vector3::zeros(), rot)
-    };
-
-    let grasp_z = if use_rim_grasp {
-        (top_z - 0.022).max(min_safe_ee_z)
-    } else {
-        (slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
-            .max(top_z - max_insert)
-            .max(min_safe_ee_z)
-    };
-    let grasp_pos = Vector3::new(
-        (slot.pos_world[0] + skill.local_grasp_offset[0]) as f64 + rim_offset_xy.x,
-        (slot.pos_world[1] + skill.local_grasp_offset[1]) as f64 + rim_offset_xy.y,
-        grasp_z,
-    );
-    let pre_pos = Vector3::new(grasp_pos.x, grasp_pos.y, top_z + approach_clear);
+    let GraspPose {
+        grasp_width,
+        use_rim_grasp,
+        skill,
+        max_insert,
+        min_safe_ee_z,
+        approach_clear,
+        rim_offset_xy,
+        base_rot,
+        grasp_pos,
+        pre_pos,
+    } = plan_grasp_pose(ctx, &slot, target_key, requested_mode, rot)?;
     let excluded = [target_key];
 
     // If default grasp yaw clips a neighbor with open fingers, try a 90° wrist-yaw grasp
@@ -375,4 +319,109 @@ pub fn execute_pick_with_rot(
         FaultKind::None,
     );
     Ok(())
+}
+
+/// Geometry of one planned grasp (shared by `pick` and feasibility dry-runs such as `carry`).
+#[derive(Clone, Copy, Debug)]
+pub struct GraspPose {
+    pub grasp_width: f64,
+    pub use_rim_grasp: bool,
+    pub skill: fulcrum_types::SkillEntry,
+    pub max_insert: f64,
+    pub min_safe_ee_z: f64,
+    pub approach_clear: f64,
+    pub rim_offset_xy: Vector3<f64>,
+    pub base_rot: nalgebra::Matrix3<f64>,
+    pub grasp_pos: Vector3<f64>,
+    pub pre_pos: Vector3<f64>,
+}
+
+/// Compute the grasp and pre-grasp poses for `slot` under `requested_mode` and wrist frame `rot`.
+pub fn plan_grasp_pose(
+    ctx: &mut SkillContext<'_>,
+    slot: &fulcrum_types::ObjectSlot,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+    rot: nalgebra::Matrix3<f64>,
+) -> Result<GraspPose, SafetyFault> {
+    let grasp_width = (2.0 * slot.half_extents[0].min(slot.half_extents[1])) as f64;
+    let use_rim_grasp = (requested_mode == GraspMode::RimGrasp || slot.is_container != 0)
+        && grasp_width > ctx.cfg.robot.gripper_max_width_m;
+    if !use_rim_grasp && grasp_width > ctx.cfg.robot.gripper_max_width_m {
+        return Err(SafetyFault::unreachable(10, slot.pos_world));
+    }
+
+    // Consult object-centric SkillCache[class_hash] for local offset & learned grip force.
+    let default_force =
+        (ctx.cfg.safety.default_force_limit_n as f32) * (1.0 - 0.5 * slot.fragility);
+    let skill = *ctx.mem.skills.get_or_init(
+        target_key.class_hash,
+        default_force,
+        ctx.cfg.spatial.safety_clearance_m,
+    );
+    let max_insert = if slot.is_container != 0 {
+        0.52 * ctx.cfg.robot.gripper_finger_length_m
+    } else {
+        0.65 * ctx.cfg.robot.gripper_finger_length_m
+    };
+    let table_floor_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    let top_z = slot.pos_world[2] as f64 + slot.half_extents[2] as f64;
+    let min_safe_ee_z = (table_floor_z
+        + ctx.cfg.robot.gripper_tip_overhang_m
+        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64)
+        .min(
+            (top_z - 0.35 * slot.half_extents[2] as f64)
+                .max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005),
+        );
+    let approach_clear =
+        (skill.approach_clearance_m as f64).max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
+
+    // For wide open containers (bowls, mugs > jaw width), grasp the robot-facing rim wall so
+    // one finger enters the interior while the other grips the exterior.
+    let (rim_offset_xy, base_rot) = if use_rim_grasp {
+        let mut dir = Vector3::new(
+            -(slot.pos_world[0] as f64),
+            -(slot.pos_world[1] as f64),
+            0.0,
+        );
+        if dir.norm() < 1e-4 {
+            dir = Vector3::new(-1.0, 0.0, 0.0);
+        } else {
+            dir /= dir.norm();
+        }
+        let radius = (slot.half_extents[0].max(slot.half_extents[1]) as f64 - 0.012).max(0.015);
+        // Align gripper Y jaw opening along radial `dir` so fingers straddle the rim wall.
+        let rim_yaw = dir.y.atan2(dir.x) - std::f64::consts::FRAC_PI_2;
+        let rim_rot =
+            crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), rim_yaw);
+        (dir * radius, rim_rot)
+    } else {
+        (Vector3::zeros(), rot)
+    };
+
+    let grasp_z = if use_rim_grasp {
+        (top_z - 0.022).max(min_safe_ee_z)
+    } else {
+        (slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
+            .max(top_z - max_insert)
+            .max(min_safe_ee_z)
+    };
+    let grasp_pos = Vector3::new(
+        (slot.pos_world[0] + skill.local_grasp_offset[0]) as f64 + rim_offset_xy.x,
+        (slot.pos_world[1] + skill.local_grasp_offset[1]) as f64 + rim_offset_xy.y,
+        grasp_z,
+    );
+    let pre_pos = Vector3::new(grasp_pos.x, grasp_pos.y, top_z + approach_clear);
+    Ok(GraspPose {
+        grasp_width,
+        use_rim_grasp,
+        skill,
+        max_insert,
+        min_safe_ee_z,
+        approach_clear,
+        rim_offset_xy,
+        base_rot,
+        grasp_pos,
+        pre_pos,
+    })
 }
