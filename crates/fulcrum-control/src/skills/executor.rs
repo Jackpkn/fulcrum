@@ -205,7 +205,6 @@ impl<'a> SkillContext<'a> {
         }
         let scope = ObstacleScope::contact(contact);
         let dt = self.cfg.robot.control_dt_s;
-        let holding = self.held.is_some();
         let blend_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 2.5).max(0.022);
         let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.0045);
         let tau_pos_s = motion_cfg.fabric_kd_pos / motion_cfg.fabric_kp_pos;
@@ -349,7 +348,7 @@ impl<'a> SkillContext<'a> {
                 match self.observer.evaluate_reflex(
                     f_ext,
                     st.jaw_width_m,
-                    holding,
+                    self.held.map(|h| h.empty_jaw_m),
                     expect_touchdown,
                     force_limit_n,
                     &self.cfg.safety,

@@ -225,6 +225,14 @@ impl<'a> SkillContext<'a> {
         self.publish_telemetry(backend, ControllerMode::SafeHold, Vector3::zeros(), fault);
     }
 
+    /// Open the jaws and forget the payload (failed lift plan, slip, snatch). Its pose stays
+    /// unconfirmed until perception re-acquires it, so a retry re-grasps where it really is.
+    pub fn abandon_payload(&mut self, backend: &mut dyn RobotBackend) {
+        let Some(held) = self.held.take() else { return };
+        self.mem.objects.set_held(held.key, false, backend.state().timestamp_ns);
+        self.settle_gripper(backend, self.cfg.robot.gripper_max_width_m, 35, 100, false);
+    }
+
     /// Attribute unowned measured voxels inside the attached payload volume to the payload.
     pub fn claim_payload_voxels(&mut self, backend: &dyn RobotBackend) {
         let Some(h) = self.held else { return };

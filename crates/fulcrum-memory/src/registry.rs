@@ -126,6 +126,22 @@ impl ObjectRegistry {
         Ok(slot)
     }
 
+    /// Like `require_tracked`, but the pose must be confirmed by perception (not belief): use it
+    /// for postconditions, where trusting a stale pose turns a failure into a silent success.
+    pub fn require_observed(
+        &self,
+        key: ObjectKey,
+        now_ns: u64,
+        max_age_ns: u64,
+    ) -> Result<&ObjectSlot, SafetyFault> {
+        let slot = self.require_tracked(key, now_ns, max_age_ns)?;
+        if slot.visibility != VisibilityState::Visible as u8 {
+            let age_ms = now_ns.saturating_sub(slot.last_seen_ns) as f32 / 1e6;
+            return Err(SafetyFault::tracking_lost(key, age_ms));
+        }
+        Ok(slot)
+    }
+
     #[inline]
     pub fn active_slots(&self) -> &[ObjectSlot] {
         &self.slots[..self.count]
@@ -136,15 +152,18 @@ impl ObjectRegistry {
         &mut self.slots[..self.count]
     }
 
+    /// Grasping is verified by the jaws, so it confirms the object. Releasing is not an
+    /// observation: the object may have been snatched or dropped, so it stays unconfirmed until
+    /// perception sees it again (see `require_observed`).
     pub fn set_held(&mut self, key: ObjectKey, held: bool, now_ns: u64) {
         if let Some(slot) = self.get_mut(key) {
-            slot.visibility = if held {
-                VisibilityState::HeldByGripper as u8
+            if held {
+                slot.visibility = VisibilityState::HeldByGripper as u8;
+                slot.last_seen_ns = now_ns;
+                slot.confidence = 1.0;
             } else {
-                VisibilityState::Visible as u8
-            };
-            slot.last_seen_ns = now_ns;
-            slot.confidence = 1.0;
+                slot.visibility = VisibilityState::MovedUnconfirmed as u8;
+            }
         }
     }
 

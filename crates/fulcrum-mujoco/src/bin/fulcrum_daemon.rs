@@ -288,7 +288,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             idle_ticks = 0;
             let receipt = kernel.execute_command(&mut backend, cmd, Some(&bus));
             let tr = &kernel.last_trace;
-            println!(
+            // Never panic on a closed/broken stdout: a log write must not kill the control loop.
+            let _ = writeln!(
+                std::io::stdout().lock(),
                 "[TRACE] cmd={} op={} ok={} dof={} wall={}ms sim={}ms plan={}us blk={}us tick(avg/p99/max)={}/{}/{}us ccd={} force={:.1}N fault={} link={}",
                 receipt.cmd_id,
                 cmd.op,

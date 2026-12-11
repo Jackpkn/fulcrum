@@ -223,19 +223,21 @@ pub fn execute_pick_with_rot(
     );
 
     let post_jaw = backend.state().jaw_width_m;
-    let min_jaw_ok = if use_rim_grasp {
-        ctx.cfg.safety.slip_jaw_collapse_m * 0.5
+    // Empty jaws reach `close_w`; an object stalls them measurably wider. The measured held width
+    // is latched as the reference, and the slip threshold is the max-margin midpoint between the
+    // two (gripper-agnostic: no assumption that the jaw reading equals the object width).
+    let jaw_noise_m = ctx.cfg.safety.slip_jaw_collapse_m;
+    let (holds_object, empty_jaw_m) = if use_rim_grasp {
+        (post_jaw >= jaw_noise_m * 0.5, jaw_noise_m * 0.5)
     } else {
-        ctx.cfg.safety.slip_jaw_collapse_m
+        (post_jaw > close_w + jaw_noise_m, 0.5 * (close_w + post_jaw))
     };
-    if post_jaw < min_jaw_ok {
-        ctx.mem.skills.record_slip(
-            target_key.class_hash,
-            ctx.cfg.safety.default_force_limit_n as f32,
-            ctx.cfg.spatial.safety_clearance_m,
-        );
-        let fault = SafetyFault::slip_detected(post_jaw as f32, 0.0);
-        ctx.enter_safe_hold(backend, fault);
+    if !holds_object {
+        let mut fault = SafetyFault::simple(FaultKind::GripperEmpty);
+        fault.subject = target_key;
+        fault.metric_a = post_jaw as f32;
+        fault.metric_b = empty_jaw_m as f32;
+        ctx.settle_gripper(backend, open_w, 35, 100, false);
         return Err(fault);
     }
 
@@ -261,6 +263,7 @@ pub fn execute_pick_with_rot(
         radius_m: obj_rad,
         half_z_m: live_slot.half_extents[2],
         grip_cmd_width_m: close_w,
+        empty_jaw_m,
         offset_ee_local: [local_off.x as f32, local_off.y as f32, local_off.z as f32],
         quat_ee_local: [q_rel.w as f32, q_rel.i as f32, q_rel.j as f32, q_rel.k as f32],
     });
@@ -276,11 +279,7 @@ pub fn execute_pick_with_rot(
         match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
             Ok(p) => p,
             Err(fault) => {
-                ctx.settle_gripper(backend, open_w, 35, 100, false);
-                ctx.held = None;
-                ctx.mem
-                    .objects
-                    .set_held(target_key, false, backend.state().timestamp_ns);
+                ctx.abandon_payload(backend);
                 return Err(fault);
             }
         };
@@ -293,11 +292,8 @@ pub fn execute_pick_with_rot(
         false,
         ctx.cfg.safety.default_force_limit_n,
     ) {
+        ctx.abandon_payload(backend);
         if fault.kind == FaultKind::SlipDetected {
-            ctx.held = None;
-            ctx.mem
-                .objects
-                .set_held(target_key, false, backend.state().timestamp_ns);
             ctx.mem.skills.record_slip(
                 target_key.class_hash,
                 ctx.cfg.safety.default_force_limit_n as f32,
