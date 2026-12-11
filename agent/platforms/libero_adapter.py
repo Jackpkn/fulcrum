@@ -21,15 +21,22 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from agent.episodic_memory import EpisodicMemoryGraph
 from agent.platforms.arm_collision import (
     check_swept_wrist_clearance,
     compute_visual_sig_py,
+    extract_mujoco_arm_capsules,
 )
 from agent.platforms.base import (
     NativeRgbdPerception,
     PlatformAdapter,
     RgbdFrame,
     RobotProfile,
+)
+from agent.platforms.planner_bridge import (
+    diagnose_nearest_blocker,
+    find_clear_parking_xyz,
+    plan_clear_transit_waypoints,
 )
 from agent.platforms.rgbd_geometry import (
     build_ee_rot,
@@ -38,6 +45,10 @@ from agent.platforms.rgbd_geometry import (
     so3_rot_error,
     unproject_pixel_3d,
     wrap_angle_rad,
+)
+from agent.platforms.wrist_servo import (
+    compute_wrist_servo_xy_correction,
+    spiral_insertion_offsets,
 )
 from agent.scene_predicates import enrich_world_state
 from agent.video_recorder import StreamingMp4Recorder, compose_side_by_side
@@ -107,6 +118,8 @@ class LiberoAdapter(PlatformAdapter):
         record_path: str | Path | None = None,
         live_preview_path: str | Path | None = None,
         record_stride: int = 1,
+        fuse_wrist_depth: bool = True,
+        wrist_servo: bool = True,
     ) -> None:
         try:
             _bridge_gymnasium_for_libero()
@@ -143,6 +156,9 @@ class LiberoAdapter(PlatformAdapter):
                 obs.set_active(False)
                 obs.set_enabled(False)
         self._rgbd = NativeRgbdPerception()
+        self._episodic = EpisodicMemoryGraph()
+        self._fuse_wrist_depth = bool(fuse_wrist_depth)
+        self._wrist_servo = bool(wrist_servo)
         self._tags: dict[str, dict[str, Any]] = {}
         self._last_clusters: list[dict[str, Any]] = []
         self._last_obs: dict[str, Any] = {}
@@ -275,6 +291,7 @@ class LiberoAdapter(PlatformAdapter):
         self._total_steps = 0
         self._env_done = False
         self._tags.clear()
+        self._episodic.reset()
         self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
         self._held_label = None
 
@@ -405,30 +422,78 @@ class LiberoAdapter(PlatformAdapter):
             cam_rot=crot,
         )
 
+    @property
+    def episodic_memory(self) -> EpisodicMemoryGraph:
+        return self._episodic
+
+    def _capture_masked_wrist_rgbd(self) -> RgbdFrame:
+        """Capture `robot0_eye_in_hand` RGB-D and strip near-field finger/bracket self-occlusion
+        dynamically using the live kinematic lens-to-fingertip distance from `sim.data`.
+        """
+        wr = self.capture_rgbd("robot0_eye_in_hand", self._cam_size, self._cam_size)
+        grip_pos = np.asarray(self._env.env.sim.data.site_xpos[self._grip_site_id], dtype=np.float64)
+        cam_pos = np.asarray(wr.cam_pos, dtype=np.float64)
+        finger_reach_from_lens = float(np.linalg.norm(grip_pos - cam_pos)) + 0.028
+        cleaned = wr.depth_m.copy()
+        cleaned[cleaned < finger_reach_from_lens] = 0.0
+        wr.depth_m = cleaned
+        return wr
+
     def observe_world(self) -> dict[str, Any]:
         frame = self.capture_rgbd("agentview", self._cam_size, self._cam_size)
         self._last_ov_frame = frame
         table_z, clusters = self._rgbd.extract_clusters(
             frame,
-            self._profile,
+            self._profile,  # type: ignore[arg-type]
             stride_px=2,
             voxel_size_m=0.007,
         )
+        # Complementary multi-view fusion: discover objects visible in `wrist_cam` that are
+        # occluded in `agentview` (e.g. behind tall boxes or inside open drawers) without
+        # distorting unobstructed `agentview` OBB centroids with oblique wrist-frustum clipping.
+        if self._fuse_wrist_depth and self._profile is not None and "robot0_eye_in_hand" in self._profile.cameras:
+            wr_frame = self._capture_masked_wrist_rgbd()
+            cur_caps, _, _ = extract_mujoco_arm_capsules(self._env.env.sim, self._grip_site_id)
+            _, wr_clusters = self._rgbd.extract_multiview_clusters(
+                [wr_frame],
+                self._profile,
+                cur_arm_caps=cur_caps,
+                stride_px=4,
+                voxel_size_m=0.007,
+                robot_pad_m=0.022,
+            )
+            next_id = len(clusters) + 1
+            for wc in wr_clusters:
+                if int(wc.get("point_count", 0)) < 24:
+                    continue
+                wxy = wc["centroid"]
+                already_seen = any(
+                    math.hypot(float(oc["centroid"][0]) - float(wxy[0]), float(oc["centroid"][1]) - float(wxy[1]))
+                    < max(0.065, float(oc["half_extents"][0]) + float(oc["half_extents"][1]))
+                    for oc in clusters
+                )
+                if not already_seen:
+                    wc_copy = dict(wc)
+                    wc_copy["cluster_id"] = next_id
+                    wc_copy["source_camera"] = "wrist_cam"
+                    clusters.append(wc_copy)
+                    next_id += 1
         self._table_z = table_z
         self._last_clusters = clusters
 
-        # Pass 1: Local re-lock (< 10cm) + Pass 2: Global RGB+shape visual_sig workspace re-ID.
+        # Pass 1: Local re-lock (< 10cm) + Pass 2: Global 3D topple-invariant RGB+shape re-ID.
         cl_sigs = [
-            compute_visual_sig_py(c["centroid"], c["half_extents"], c.get("mean_rgb"))
+            compute_visual_sig_py(c["centroid"], c["half_extents"], c.get("mean_rgb"), c.get("rgb_std"))
             for c in clusters
         ]
         used_cl = [False] * len(clusters)
+        matched_labels: set[str] = set()
         unmatched_labels: list[str] = []
         for label, meta in self._tags.items():
             ref_pos = np.asarray(meta["pos_world"], dtype=np.float64)
             ref_sig = np.asarray(
                 meta.get("visual_sig")
-                or compute_visual_sig_py(meta["pos_world"], meta["half_extents"], meta.get("mean_rgb")),
+                or compute_visual_sig_py(meta["pos_world"], meta["half_extents"], meta.get("mean_rgb"), meta.get("rgb_std")),
                 dtype=np.float32,
             )
             best_i = -1
@@ -448,12 +513,14 @@ class LiberoAdapter(PlatformAdapter):
                     best_i = i
             if best_i >= 0:
                 used_cl[best_i] = True
+                matched_labels.add(label)
                 best = clusters[best_i]
                 meta["pos_world"] = list(best["centroid"])
                 meta["half_extents"] = list(best["half_extents"])
                 meta["quat_world"] = list(best["quat_world"])
-                if best.get("mean_rgb") is not None:
-                    meta["mean_rgb"] = list(best["mean_rgb"])
+                for opt_k in ("mean_rgb", "rgb_std", "is_hollow_open", "handle_grasp", "deformable_ridge"):
+                    if best.get(opt_k) is not None:
+                        meta[opt_k] = best[opt_k]
             else:
                 unmatched_labels.append(label)
 
@@ -462,7 +529,7 @@ class LiberoAdapter(PlatformAdapter):
             meta = self._tags[label]
             ref_sig = np.asarray(
                 meta.get("visual_sig")
-                or compute_visual_sig_py(meta["pos_world"], meta["half_extents"], meta.get("mean_rgb")),
+                or compute_visual_sig_py(meta["pos_world"], meta["half_extents"], meta.get("mean_rgb"), meta.get("rgb_std")),
                 dtype=np.float32,
             )
             best_i, best_err, second_err = -1, 1e9, 1e9
@@ -480,12 +547,14 @@ class LiberoAdapter(PlatformAdapter):
                 if second_err < 1e8 and second_err < max(best_err * 1.35, best_err + 0.008):
                     continue  # Ambiguous identical clones -> refuse silent swap!
                 used_cl[best_i] = True
+                matched_labels.add(label)
                 best = clusters[best_i]
                 meta["pos_world"] = list(best["centroid"])
                 meta["half_extents"] = list(best["half_extents"])
                 meta["quat_world"] = list(best["quat_world"])
-                if best.get("mean_rgb") is not None:
-                    meta["mean_rgb"] = list(best["mean_rgb"])
+                for opt_k in ("mean_rgb", "rgb_std", "is_hollow_open", "handle_grasp", "deformable_ridge"):
+                    if best.get(opt_k) is not None:
+                        meta[opt_k] = best[opt_k]
 
         jaw_w = self._jaw_width_m()
         objects_out = []
@@ -493,9 +562,14 @@ class LiberoAdapter(PlatformAdapter):
             entry = {"label": k, **v}
             if k == self._held_label and jaw_w > 0.002:
                 entry["visibility"] = "HeldByGripper"
+                matched_labels.add(k)
+            elif k not in matched_labels:
+                entry["visibility"] = "Occluded"
+            else:
+                entry["visibility"] = "Visible"
             objects_out.append(entry)
 
-        return enrich_world_state(
+        enriched = enrich_world_state(
             {
                 "task": self.task_language,
                 "table_z": round(table_z, 4),
@@ -511,6 +585,8 @@ class LiberoAdapter(PlatformAdapter):
                 "success": self.check_success(),
             }
         )
+        enriched["episodic_memory"] = self._episodic.update(enriched, visible_labels=matched_labels)
+        return enriched
 
     def query_pixels_3d(self, points_uv: list[list[float]]) -> list[dict[str, Any]]:
         """Unproject arbitrary `agentview` pixels `(u, v)` into world 3D `[x, y, z]` via metric depth."""
@@ -683,6 +759,7 @@ class LiberoAdapter(PlatformAdapter):
         self,
         ee_end: np.ndarray,
         *,
+        ee_start: np.ndarray | None = None,
         exclude_labels: list[str] | None = None,
         n_samples: int = 5,
     ) -> tuple[float, str]:
@@ -705,35 +782,38 @@ class LiberoAdapter(PlatformAdapter):
             table_z=self._table_z,
             sim=self._env.env.sim,
             grip_site_id=self._grip_site_id,
-            ee_start=self._ee_pos(),
+            ee_start=ee_start if ee_start is not None else self._ee_pos(),
             ee_end=ee_end,
             exclude_aabbs=excl,
             n_samples=n_samples,
         )
 
-    def _plan_clear_hover_z(
+    def _plan_transit_waypoints(
         self,
         xy: tuple[float, float],
         base_hover_z: float,
         *,
         exclude_labels: list[str] | None = None,
         min_clearance_m: float = 0.006,
-    ) -> tuple[float | None, float, str]:
-        """Verify free-space transit clearance via C11/NEON; raise altitude if obstacles intrude."""
-        max_z = float(self.profile.workspace_max_m[2]) + 0.34
-        best_d, best_link = -1.0, "none"
-        for lift in (0.0, 0.06, 0.12, 0.18):
-            cand_z = min(base_hover_z + lift, max_z)
-            d, link = self.check_swept_clearance(
-                np.array([xy[0], xy[1], cand_z], dtype=np.float64),
-                exclude_labels=exclude_labels,
-            )
-            best_d, best_link = d, link
-            if d >= min_clearance_m:
-                return cand_z, d, link
-            if cand_z >= max_z - 1e-4:
-                break
-        return None, best_d, best_link
+    ) -> tuple[list[np.ndarray] | None, float, str]:
+        """Plan collision-free vertical-lift or C11/NEON lateral-detour transit waypoints."""
+        prof = self.profile
+
+        def _seg_fn(s_xyz: np.ndarray, e_xyz: np.ndarray, excl: list[str] | None) -> tuple[float, str]:
+            return self.check_swept_clearance(e_xyz, ee_start=s_xyz, exclude_labels=excl)
+
+        return plan_clear_transit_waypoints(
+            self._ee_pos(),
+            xy,
+            base_hover_z,
+            self._table_z,
+            prof.arm_base_xyz,
+            prof.workspace_min_m,
+            prof.workspace_max_m,
+            _seg_fn,
+            exclude_labels=exclude_labels,
+            min_clearance_m=min_clearance_m,
+        )
 
     def execute_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if self._env_done and name != "tag_object":
@@ -768,18 +848,51 @@ class LiberoAdapter(PlatformAdapter):
             if cl is None:
                 return {"ok": False, "fault": {"kind": "InvalidTarget"}}
             rgb = cl.get("mean_rgb")
-            sig = compute_visual_sig_py(cl["centroid"], cl["half_extents"], rgb)
-            self._tags[label] = {
+            rgb_std = cl.get("rgb_std")
+            sig = compute_visual_sig_py(cl["centroid"], cl["half_extents"], rgb, rgb_std)
+            tag_entry: dict[str, Any] = {
                 "pos_world": list(cl["centroid"]),
                 "half_extents": list(cl["half_extents"]),
                 "quat_world": list(cl["quat_world"]),
                 "mean_rgb": list(rgb) if rgb is not None else None,
+                "rgb_std": rgb_std,
                 "visual_sig": sig.tolist(),
                 "is_container": bool(args.get("is_container", False)),
+                "is_hollow_open": bool(cl.get("is_hollow_open", False)),
             }
-            return {"ok": True, "tagged": label, "pos_world": cl["centroid"], "mean_rgb": rgb}
+            for opt_k in ("handle_grasp", "deformable_ridge"):
+                if cl.get(opt_k) is not None:
+                    tag_entry[opt_k] = cl[opt_k]
+            self._tags[label] = tag_entry
+            self._episodic.update(
+                {
+                    "total_steps": self._total_steps,
+                    "objects": [{"label": label, **tag_entry, "visibility": "Visible"}],
+                    "containment": [],
+                },
+                visible_labels={label},
+            )
+            return {
+                "ok": True,
+                "tagged": label,
+                "pos_world": cl["centroid"],
+                "mean_rgb": rgb,
+                "is_hollow_open": tag_entry["is_hollow_open"],
+            }
 
         if name == "pick":
+            req_lbl = str(args["label"]) if args.get("label") is not None else None
+            if req_lbl is not None and req_lbl in self._tags and self._tags[req_lbl].get("visibility") == "Occluded":
+                perm = self._episodic.resolve_permanence_position(req_lbl, self._tags)
+                if perm is not None:
+                    return {
+                        "ok": False,
+                        "fault": {
+                            "kind": "BlockedByClosedContainer",
+                            "container": perm["container"],
+                            "anchor_xyz": perm["anchor_xyz"],
+                        },
+                    }
             resolved = self._resolve_point(args, "label")
             if resolved is None:
                 return {"ok": False, "fault": {"kind": "TrackingLost"}}
@@ -793,23 +906,44 @@ class LiberoAdapter(PlatformAdapter):
                 he = [0.0, 0.0, hz_est]
             hz = float(he[2])
             min_w = 2.0 * min(float(he[0]), float(he[1]))
-            rim_req = str(args.get("grasp_mode", "")).lower() == "rim"
+            gmode = str(args.get("grasp_mode", "")).lower()
+            rim_req = gmode == "rim"
+            handle_req = gmode == "handle"
+            ridge_used = False
             use_rim = rim_req or (
-                obj is not None
+                not handle_req
+                and obj is not None
                 and args.get("start_xyz") is None
-                and bool(obj.get("is_container", False))
+                and (bool(obj.get("is_container", False)) or bool(obj.get("is_hollow_open", False)))
                 and min_w > self.profile.gripper_max_width_m
             )
-            if obj is not None and args.get("start_xyz") is None and not use_rim:
-                # Opaque solid objects only expose their camera-facing surface; open bowls/containers
-                # expose both front rim and back inner wall, so their depth centroid is already centered.
-                ray = self._view_ray_xy(p)
-                if ray is not None:
-                    comp = float(args.get("depth_comp_m", min(0.015, 0.30 * min(float(he[0]), float(he[1])))))
-                    p[:2] += ray * comp
             self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
             self._held_label = None
             yaw = self._resolve_yaw(args.get("yaw_rad"), obj)
+
+            if handle_req and obj is not None and obj.get("handle_grasp"):
+                hg = obj["handle_grasp"]
+                h_xyz = np.asarray(hg["xyz"], dtype=np.float64)
+                self._held_rim_offset_xy = (h_xyz[:2] - p[:2]).copy()
+                p = h_xyz
+                if yaw is None:
+                    yaw = float(hg["yaw_rad"])
+            elif not use_rim and obj is not None and obj.get("deformable_ridge") and gmode in ("", "ridge"):
+                rg = obj["deformable_ridge"]
+                r_xyz = np.asarray(rg["xyz"], dtype=np.float64)
+                self._held_rim_offset_xy = (r_xyz[:2] - p[:2]).copy()
+                p = r_xyz
+                ridge_used = True
+                if yaw is None:
+                    yaw = float(rg["yaw_rad"])
+            elif obj is not None and args.get("start_xyz") is None and not use_rim:
+                # Opaque solid objects only expose their camera-facing surface; open bowls/containers
+                # expose both front rim and back inner wall, so their depth centroid is already centered.
+                ray = self._view_ray_xy(p)
+                if ray is not None and not bool(obj.get("is_hollow_open", False)):
+                    comp = float(args.get("depth_comp_m", min(0.015, 0.30 * min(float(he[0]), float(he[1])))))
+                    p[:2] += ray * comp
+
             if use_rim:
                 rad = max(0.016, 0.78 * min(float(he[0]), float(he[1])))
                 if rad <= 0.016 and min(he[0], he[1]) <= 0.0:
@@ -831,31 +965,79 @@ class LiberoAdapter(PlatformAdapter):
                     d_raw = abs(wrap_angle_rad(raw_yaw - self._home_yaw))
                     d_alt = abs(wrap_angle_rad(alt_yaw - self._home_yaw))
                     yaw = raw_yaw if d_raw <= d_alt else alt_yaw
+
             tilt_deg = float(args["tilt_deg"]) if args.get("tilt_deg") is not None else None
             tilt_dir = float(args.get("tilt_dir_rad", 0.0))
             hover_z = max(p[2] + hz + 0.16, self._table_z + 0.24)
             grasp_z = (
                 max(self._table_z + 0.018, p[2] + hz - 0.016 + float(args.get("grasp_z_offset", 0.0)))
                 if use_rim
-                else max(self._table_z + 0.014, p[2] + min(0.012, hz * 0.15) + float(args.get("grasp_z_offset", 0.0)))
+                else max(self._table_z + 0.010, p[2] + (0.0 if ridge_used else min(0.012, hz * 0.15)) + float(args.get("grasp_z_offset", 0.0)))
             )
             self._set_gripper(False, 8)
-            excl = [str(args["label"])] if args.get("label") is not None else []
-            clear_hz, min_d, worst_link = self._plan_clear_hover_z((float(p[0]), float(p[1])), hover_z, exclude_labels=excl)
-            if clear_hz is None:
+            excl = [req_lbl] if req_lbl is not None else []
+            waypoints, min_d, worst_link = self._plan_transit_waypoints((float(p[0]), float(p[1])), hover_z, exclude_labels=excl)
+            if waypoints is None:
+                blocker = diagnose_nearest_blocker((float(p[0]), float(p[1])), req_lbl, self._tags, self._last_clusters)
+                if blocker and bool(args.get("allow_auto_clear", False)) and blocker.get("blocker_label") and not args.get("_clearing"):
+                    bl_lbl = str(blocker["blocker_label"])
+                    bl_meta = self._tags[bl_lbl]
+                    park_xyz = find_clear_parking_xyz(
+                        bl_meta["pos_world"],
+                        bl_meta["half_extents"],
+                        [(float(p[0]), float(p[1]))],
+                        self._last_clusters,
+                        self._table_z,
+                        self.profile.workspace_min_m,
+                        self.profile.workspace_max_m,
+                    )
+                    if park_xyz is not None:
+                        clr = self.execute_skill("carry", {"label": bl_lbl, "target_xyz": park_xyz, "_clearing": True})
+                        if clr.get("ok"):
+                            self.observe_world()
+                            return self.execute_skill("pick", {**args, "_clearing": True})
                 return {
                     "ok": False,
-                    "fault": {"kind": "SweptCollision", "link": worst_link, "clearance_m": round(min_d, 4)},
+                    "fault": {
+                        "kind": "BlockedBy" if blocker else "SweptCollision",
+                        "link": worst_link,
+                        "clearance_m": round(min_d, 4),
+                        "blocker": blocker,
+                    },
                 }
-            hover_z = clear_hz
-            reached, stalled = self._move_cartesian(
-                np.array([p[0], p[1], hover_z]),
-                target_yaw_rad=yaw,
-                target_tilt_deg=tilt_deg,
-                target_tilt_dir_rad=tilt_dir,
-            )
-            if not reached:
-                return {"ok": False, "fault": {"kind": "SweptCollision" if stalled else "UnreachablePose"}}
+
+            for wp in waypoints:
+                hover_z = float(wp[2])
+                reached, stalled = self._move_cartesian(
+                    wp,
+                    target_yaw_rad=yaw,
+                    target_tilt_deg=tilt_deg,
+                    target_tilt_dir_rad=tilt_dir,
+                )
+                if not reached:
+                    return {"ok": False, "fault": {"kind": "SweptCollision" if stalled else "UnreachablePose"}}
+
+            servo_info: dict[str, Any] = {"applied": False}
+            if bool(args.get("wrist_servo", self._wrist_servo)) and not use_rim and not handle_req and tilt_deg is None:
+                wr_f = self._capture_masked_wrist_rgbd()
+                cur_caps, _, _ = extract_mujoco_arm_capsules(self._env.env.sim, self._grip_site_id)
+                corr_xy, servo_info = compute_wrist_servo_xy_correction(
+                    self._rgbd,
+                    wr_f,
+                    self.profile,
+                    expected_xyz=p,
+                    cur_arm_caps=cur_caps,
+                    use_rim=use_rim,
+                )
+                if servo_info.get("applied"):
+                    p[:2] += corr_xy
+                    self._move_cartesian(
+                        np.array([p[0], p[1], hover_z]),
+                        target_yaw_rad=yaw,
+                        max_steps=30,
+                        allow_contact_stall=True,
+                    )
+
             reached_d, stalled_d = self._move_cartesian(
                 np.array([p[0], p[1], grasp_z]),
                 target_yaw_rad=yaw,
@@ -874,8 +1056,8 @@ class LiberoAdapter(PlatformAdapter):
                 allow_contact_stall=True,
             )
             jaw_w = self._jaw_width_m()
+            reported_mode = "handle" if handle_req else ("ridge" if ridge_used else ("rim" if use_rim else "center"))
             if jaw_w <= 0.0018:
-                # Fail-fast physical grasp verification: fingers snapped shut on empty air!
                 self._set_gripper(False, 8)
                 self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
                 self._held_label = None
@@ -883,15 +1065,19 @@ class LiberoAdapter(PlatformAdapter):
                 return {
                     "ok": False,
                     "fault": {"kind": "GripperEmpty", "jaw_width_m": round(jaw_w, 4)},
-                    "grasp_mode": "rim" if use_rim else "center",
+                    "grasp_mode": reported_mode,
                     "steps": self._total_steps,
                 }
-            self._held_label = str(args["label"]) if args.get("label") is not None else None
+            self._held_label = req_lbl
+            if req_lbl is not None:
+                orig_p = obj["pos_world"] if obj is not None else [float(p[0]), float(p[1]), float(p[2])]
+                self._episodic.note_pickup(req_lbl, orig_p, self._total_steps)
             self._record_current_frame(force=True)
             return {
                 "ok": True,
-                "grasp_mode": "rim" if use_rim else "center",
+                "grasp_mode": reported_mode,
                 "jaw_width_m": round(jaw_w, 4),
+                "wrist_servo": servo_info,
                 "success": self.check_success(),
                 "steps": self._total_steps,
             }
@@ -946,30 +1132,44 @@ class LiberoAdapter(PlatformAdapter):
             else:
                 hover_z = max(dst[2] + 0.16, self._table_z + 0.28)
                 excl_p = [self._held_label] if self._held_label else []
-                clear_hz, min_d, worst_link = self._plan_clear_hover_z(
+                waypoints, min_d, worst_link = self._plan_transit_waypoints(
                     (float(dst[0]), float(dst[1])), hover_z, exclude_labels=excl_p
                 )
-                if clear_hz is None:
+                if waypoints is None:
                     return {
                         "ok": False,
                         "fault": {"kind": "SweptCollision", "link": worst_link, "clearance_m": round(min_d, 4)},
                     }
-                hover_z = clear_hz
-                reached, stalled = self._move_cartesian(
-                    np.array([dst[0], dst[1], hover_z]),
-                    target_yaw_rad=yaw,
-                    target_tilt_deg=tilt_deg,
-                    target_tilt_dir_rad=tilt_dir,
-                )
-                if not reached:
-                    return {"ok": False, "fault": {"kind": "SweptCollision" if stalled else "UnreachablePose"}}
-                self._move_cartesian(
-                    np.array([dst[0], dst[1], max(self._table_z + 0.025, dst[2])]),
+                for wp in waypoints:
+                    hover_z = float(wp[2])
+                    reached, stalled = self._move_cartesian(
+                        wp,
+                        target_yaw_rad=yaw,
+                        target_tilt_deg=tilt_deg,
+                        target_tilt_dir_rad=tilt_dir,
+                    )
+                    if not reached:
+                        return {"ok": False, "fault": {"kind": "SweptCollision" if stalled else "UnreachablePose"}}
+                target_z = max(self._table_z + 0.025, float(dst[2]))
+                reached_pl, stalled_pl = self._move_cartesian(
+                    np.array([dst[0], dst[1], target_z]),
                     target_yaw_rad=yaw,
                     target_tilt_deg=tilt_deg,
                     target_tilt_dir_rad=tilt_dir,
                     allow_contact_stall=True,
                 )
+                if stalled_pl and not reached_pl and bool(args.get("spiral_search", False)):
+                    cur_z = float(self._ee_pos()[2])
+                    if cur_z > target_z + 0.015:
+                        for off_xy in spiral_insertion_offsets():
+                            r_sp, _ = self._move_cartesian(
+                                np.array([dst[0] + off_xy[0], dst[1] + off_xy[1], target_z]),
+                                target_yaw_rad=yaw,
+                                max_steps=22,
+                                allow_contact_stall=True,
+                            )
+                            if r_sp or float(self._ee_pos()[2]) <= target_z + 0.012:
+                                break
                 ee_rel = self._ee_pos()
                 release_xyz = [
                     float(ee_rel[0] - self._held_rim_offset_xy[0]),
@@ -1018,7 +1218,17 @@ class LiberoAdapter(PlatformAdapter):
                 "yaw_rad": args.get("pick_yaw_rad", args.get("yaw_rad")),
                 "grasp_z_offset": args.get("grasp_z_offset", 0.0),
             }
-            for k in ("grasp_mode", "rim_dir_xy", "tilt_deg", "tilt_dir_rad", "start_xyz", "depth_comp_m", "half_extents"):
+            for k in (
+                "grasp_mode",
+                "rim_dir_xy",
+                "tilt_deg",
+                "tilt_dir_rad",
+                "start_xyz",
+                "depth_comp_m",
+                "half_extents",
+                "allow_auto_clear",
+                "wrist_servo",
+            ):
                 if args.get(k) is not None:
                     pick_args[k] = args[k]
             if src_label is not None:
@@ -1030,6 +1240,7 @@ class LiberoAdapter(PlatformAdapter):
             place_args: dict[str, Any] = {
                 "xyz": dst_xyz,
                 "yaw_rad": args.get("place_yaw_rad", args.get("yaw_rad")),
+                "spiral_search": bool(args.get("spiral_search", name == "insert")),
             }
             for k in ("approach_dir", "retract_m", "tilt_deg", "tilt_dir_rad"):
                 if args.get(k) is not None:
