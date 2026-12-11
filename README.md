@@ -33,27 +33,16 @@ crates/
   fulcrum-memory/   Multi-view RGB-D clustering, 3D affordances, SparseEsdf, SkillCache, 3D re-ID
   fulcrum-control/  1 kHz torque controller, swept CCD, RRT-Connect, blocker clearing, skills
   fulcrum-mujoco/   Direct MuJoCo C-API backend (mj_bridge.c) + `fulcrum_daemon` binary
-agent/
-  shm_client.py     Zero-copy Python ctypes client for POSIX shared memory
-  mcp_server.py     Stdio MCP server exposing single-arm, bimanual, and LIBERO tools
-  bimanual_mcp.py   Dual-arm parallel, cross-workspace handoff, and coupled level carry over SHM
-  libero_mcp.py     LIBERO-Long / LIBERO-100 MCP tool session
-  platforms/        Unified PlatformAdapter (`FulcrumShmAdapter`, `LiberoAdapter`, `YcbRealAdapter`,
-                    `HardwareRgbdArmAdapter`, `ycb_assets`, `affordance_grasps`, `wrist_servo`,
-                    `planner_bridge`, NEON `arm_collision`)
-  episodic_memory.py     Object permanence across closed containers (`STORED_INSIDE`) & demo rule inference
-  scene_predicates.py    3D CONTAINMENT (`INSIDE`/`ON`/`BESIDE`/`ON_TABLE`/`HELD`) & stateless snapshots
-  async_orchestrator.py  Event-driven async planner + delayed-plan reconciliation + fault flush
-  plan_versioning.py     World-state plan stamps (pose + held/containment) and stale-plan detection
-  benchmark_runner.py    Autonomous frozen-VLM Sync vs. Async benchmark harness (CSV + JSON)
-  parallel_libero.py     Multi-CPU `spawn` worker pool + MCP tool-surface bridge (`--workers`, `--via-mcp`)
-  benchmark_stats.py     Per-task / aggregate success with Wilson intervals + contact-safety columns
-  binomial_stats.py      Wilson score intervals and binomial tallies
-  providers.py      Model-agnostic VLM clients (`agy`, OpenAI-compat, Anthropic, Gemini / Vertex)
-  agy_provider.py   Persistent warm Antigravity (`agy`) CLI provider (zero cold-boot overhead)
-  rsi/              Strategy + AST-validated composite skill evolution (`code_rsi.py`,
+  fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) over zero-copy SHM & bimanual
+evals/
+  common/           Shared SHM/C-ABI FFI helpers (`native_core.py`, `shm_client.py`), VLM providers,
+                    async orchestrator, plan versioning, scene predicates, MuJoCo eval utilities
+  libero/           Separate LIBERO benchmark evals (`LiberoAdapter`, `parallel_libero`, `benchmark_runner`)
+  ycb/              Real laser-scanned YCB (`google_16k`) asset pipeline & MuJoCo evals
+  rsi/              Trace-driven strategy & AST-validated composite skill evolution (`code_rsi.py`,
                     `ycb_microbench.py`, statistical Wilson retention `acceptance.py`)
-  video_recorder.py Async 1.0x real-time H.264 MP4 recorder + live preview publisher
+  tests/            End-to-end Rust binary, SHM, `fulcrum_mcp`, perception & eval tests
+  live_viewer.py    Optional standalone 60 FPS interactive MuJoCo viewer over POSIX SHM
 scripts/
   install_mcp.py    One-command MCP config generator/installer for Claude Code, Antigravity, Cursor
 ```
@@ -62,17 +51,17 @@ scripts/
 
 ## Quick Start
 
-### 1. Build and Test the Rust/C11 Kernel
+### 1. Build and Test the Rust/C11 Kernel & Native MCP Server
 
 ```bash
 cargo build --release
 cargo test --release --workspace -- --test-threads=4
 ```
 
-### 2. Run the Python Test Suite
+### 2. Run the Eval & Integration Test Suite
 
 ```bash
-PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m pytest agent/tests -v
+PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m pytest evals/tests -v
 ```
 
 ### 3. Start the 1 kHz Daemon (Pure RGB-D Depth Mode by Default)
@@ -95,7 +84,7 @@ Flags:
 Watch live at 60 FPS on macOS:
 
 ```bash
-PYTHONPATH=. .venv/bin/mjpython -m agent.live_viewer \
+PYTHONPATH=. .venv/bin/mjpython -m evals.live_viewer \
   --shm-path /tmp/fulcrum_bus.shm --xml-path /tmp/fulcrum_scene.xml
 ```
 
@@ -116,7 +105,7 @@ python3 scripts/install_mcp.py --client antigravity --write
 ### 5. Run the Autonomous Frozen-VLM Benchmark (Sync vs. Async)
 
 ```bash
-PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m agent.benchmark_runner \
+PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m evals.libero.benchmark_runner \
   --suite libero_10 \
   --tasks 0,1,4,5 \
   --init-states 1,2,3 \
@@ -139,8 +128,8 @@ across `N` isolated CPU worker processes and `--via-mcp` to route every view/tag
 
 All numbers below come from live runs on Apple Silicon (no mocked physics):
 
-- **Rust 1 kHz physics, affordance & memory suite:** **29 / 29 passing** (open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring, bimanual cross-arm swept guard).
-- **Python cross-process, hardware safety, bimanual, real-YCB & RSI suite:** **22 / 22 passing** (sub-ms POSIX SHM reads, dual-daemon `bimanual_parallel` execution & corridor conflict refusal, hardware joint-speed/heartbeat/drop-proof park guards, closed-container `STORED_INSIDE` permanence + demo sorting rule inference, lateral detour planning, AST-sandboxed executable composite skill RSI, real scanned YCB `google_16k` concentric plate stacking + curved banana waist grasping + rolling orange zero-drop containment, 3D containment predicates, 0–90° `SO(3)` wrist tilt, delayed-plan reconciliation, warm `agy` CLI provider).
+- **Rust 1 kHz physics, affordance, memory & native MCP suite:** **36 / 36 passing** (native `fulcrum_mcp` stdio JSON-RPC over SHM, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring, bimanual cross-arm swept guard).
+- **Python cross-process `fulcrum_mcp`, bimanual, real-YCB & RSI eval suite:** **21 / 21 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, closed-container `STORED_INSIDE` permanence + demo sorting rule inference, lateral detour planning, AST-sandboxed executable composite skill RSI, real scanned YCB `google_16k` concentric plate stacking + curved banana waist grasping + rolling orange zero-drop containment, 3D containment predicates, 0–90° `SO(3)` wrist tilt, delayed-plan reconciliation, warm `agy` CLI provider).
 - **Real 3D Laser-Scanned YCB (`google_16k`) Manipulation + Robota-RSI Consolidation (pure RGB-D, zero ground-truth peeking):** Verified across multi-seed random spawns/rotations on official Yale-CMU-Berkeley textured 3D scans (`029_plate` ×2 concentric ceramic nesting with `6.9–35.0 mm` XY alignment & closed-loop RGB-D hover centering, `011_banana` medial-spine waist grasping where the OBB center sits `32.4 mm` in empty air, and `017_orange` zero-drop dish touchdown at `0.0–0.1 mm/s` residual roll), raising consolidated composite skill success from **`0%` (`v0`) -> `100%` (`v1`)** (`videos/ycb_real_plate_stack_banana_orange_1x.mp4`).
 - **Official `LIBERO-Long` (`libero_10`) with pure multi-view RGB-D perception:** **10 / 10 tasks verified (`env.check_success() == True`)**, including automatic 3D cavity/rim-grasp detection, complementary `agentview` + `wrist_cam` occlusion fusion, closed-loop `wrist_cam` XY servoing, and C11/NEON swept wrist-capsule clearance checks. Combined 10-task reel in `videos/fulcrum_libero_long_10of10_reel.mp4` and 1.0× real-time runs in `videos/libero_10_task_0_fast_1x.mp4` and `videos/libero_10_task_3_rim_async_1x.mp4`.
 - **Autonomous Frozen-VLM on unseen `LIBERO-Long` `seed=1` (zero human help):**

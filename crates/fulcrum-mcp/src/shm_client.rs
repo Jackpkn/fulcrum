@@ -292,10 +292,17 @@ pub fn fault_to_json(f: &SafetyFault) -> Value {
     json!({
         "kind": fault_name(f.kind),
         "link_or_code": f.link_or_code,
-        "subject_hash": format!("0x{:x}", f.subject.class_hash),
-        "blocker_hash": format!("0x{:x}", f.blocker.class_hash),
-        "clearance_gap_m": round_n(f.metric_a as f64, 4),
-        "suggested_park_xyz": round_vec3(&f.vec_a, 4),
+        "subject": {
+            "class_hash": format!("0x{:x}", f.subject.class_hash),
+            "instance_id": f.subject.instance_id,
+        },
+        "blocker": {
+            "class_hash": format!("0x{:x}", f.blocker.class_hash),
+            "instance_id": f.blocker.instance_id,
+        },
+        "metric_a": round_n(f.metric_a as f64, 5),
+        "metric_b": round_n(f.metric_b as f64, 5),
+        "vec_a": round_vec3(&f.vec_a, 4),
     })
 }
 

@@ -556,10 +556,14 @@ fn capture_view_via_renderer(session: &LazyShmSession, args: &Value) -> Result<V
         }
     });
 
-    let out = std::process::Command::new(py_bin)
+    let mut cmd = std::process::Command::new(py_bin);
+    if std::env::var_os("PYTHONPATH").is_none() {
+        cmd.env("PYTHONPATH", ".");
+    }
+    let out = cmd
         .args([
             "-m",
-            "agent.camera_sensor",
+            "evals.common.camera_sensor",
             "--shm-path",
             &session.path().to_string_lossy(),
             "--xml-path",

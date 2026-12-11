@@ -16,12 +16,14 @@ import sys
 
 
 def build_mcp_entry(repo_root: Path, python_bin: str, shm_path: str) -> dict[str, object]:
+    mcp_bin = repo_root / "target" / "release" / "fulcrum_mcp"
     return {
-        "command": python_bin,
-        "args": ["-m", "agent.mcp_server", "--shm-path", shm_path],
+        "command": str(mcp_bin),
+        "args": ["--shm-path", shm_path],
         "cwd": str(repo_root),
         "env": {
-            "PYTHONPATH": f"{repo_root}:{repo_root / 'third_party' / 'LIBERO'}",
+            "FULCRUM_PYTHON": python_bin,
+            "PYTHONPATH": str(repo_root),
         },
     }
 
