@@ -45,24 +45,32 @@ LIBERO_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "libero_tag_object",
-        "description": "Bind a semantic label to one or more depth-discovered LIBERO clusters (`cluster_id` or `tags` batch list).",
+        "description": "Bind a semantic label to one or more depth-discovered LIBERO clusters (`cluster_id`), or pass `box_uv: [u0, v0, u1, v1]` in `agentview` pixels to segment a 2D VLM bounding box directly into a 3D OBB.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "cluster_id": {"type": "integer"},
+                "box_uv": {
+                    "type": "array",
+                    "description": "Optional [u0, v0, u1, v1] 2D pixel box in agentview (0..384) when localizing an unbadged or touching object.",
+                    "items": {"type": "number"},
+                    "minItems": 4,
+                    "maxItems": 4,
+                },
                 "label": {"type": "string"},
                 "is_container": {"type": "boolean", "default": False},
                 "tags": {
                     "type": "array",
-                    "description": "Optional batch list of {cluster_id, label, is_container} to tag multiple objects in one call.",
+                    "description": "Optional batch list of {cluster_id|box_uv, label, is_container} to tag multiple objects in one call.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "cluster_id": {"type": "integer"},
+                            "box_uv": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
                             "label": {"type": "string"},
                             "is_container": {"type": "boolean", "default": False},
                         },
-                        "required": ["cluster_id", "label"],
+                        "required": ["label"],
                     },
                 },
             },

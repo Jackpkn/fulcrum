@@ -657,8 +657,12 @@ class LiberoAdapter(PlatformAdapter):
         if isinstance(yaw_arg, str) and yaw_arg.lower() == "auto" and obj is not None:
             qw, _, _, qz = [float(v) for v in obj.get("quat_world", [1.0, 0.0, 0.0, 0.0])]
             major_yaw = 2.0 * math.atan2(qz, qw)
-            # Align jaw opening along minor axis so parallel fingers straddle the narrow dimension.
-            return wrap_angle_rad(major_yaw + 0.5 * math.pi)
+            he = obj.get("half_extents", [0.02, 0.02, 0.02])
+            if float(he[1]) > float(he[0]) + 1e-4:
+                major_yaw += 0.5 * math.pi
+            raw_yaw = wrap_angle_rad(major_yaw + 0.5 * math.pi)
+            alt_yaw = wrap_angle_rad(raw_yaw + math.pi)
+            return raw_yaw if abs(wrap_angle_rad(raw_yaw - self._home_yaw)) <= abs(wrap_angle_rad(alt_yaw - self._home_yaw)) else alt_yaw
         return float(yaw_arg)
 
     def _resolve_point(self, args: dict[str, Any], label_key: str = "label") -> tuple[np.ndarray, dict[str, Any] | None] | None:
@@ -736,13 +740,36 @@ class LiberoAdapter(PlatformAdapter):
             return {"ok": False, "fault": {"kind": "HorizonExceeded"}, "steps": self._total_steps}
         self._active_skill = name
         if name == "tag_object":
-            cid = int(args["cluster_id"])
-            cl = next((c for c in self._last_clusters if c["cluster_id"] == cid), None)
+            label = str(args.get("label", "")).strip()
+            if not label:
+                return {"ok": False, "fault": {"kind": "InvalidTarget"}}
+            cl: dict[str, Any] | None = None
+            if args.get("box_uv") is not None:
+                box = [int(round(float(v))) for v in args["box_uv"]]
+                frame = self._last_ov_frame or self.capture_rgbd("agentview", self._cam_size, self._cam_size)
+                h, w = frame.depth_m.shape[:2]
+                if len(box) != 4:
+                    return {"ok": False, "fault": {"kind": "InvalidTarget"}}
+                u0, v0 = max(0, min(w - 1, box[0])), max(0, min(h - 1, box[1]))
+                u1, v1 = max(0, min(w, box[2])), max(0, min(h, box[3]))
+                if u1 <= u0 + 2 or v1 <= v0 + 2:
+                    return {"ok": False, "fault": {"kind": "InvalidTarget"}}
+                mask = np.zeros((h, w), dtype=np.uint8)
+                mask[v0:v1, u0:u1] = 1
+                _, sub_clusters = self._rgbd.extract_clusters(
+                    frame, self._profile, mask_u8=mask, stride_px=1, voxel_size_m=0.007
+                )
+                if not sub_clusters:
+                    return {"ok": False, "fault": {"kind": "InvalidTarget"}}
+                cl = max(sub_clusters, key=lambda item: int(item["point_count"]))
+            elif args.get("cluster_id") is not None:
+                cid = int(args["cluster_id"])
+                cl = next((c for c in self._last_clusters if c["cluster_id"] == cid), None)
             if cl is None:
                 return {"ok": False, "fault": {"kind": "InvalidTarget"}}
             rgb = cl.get("mean_rgb")
             sig = compute_visual_sig_py(cl["centroid"], cl["half_extents"], rgb)
-            self._tags[str(args["label"])] = {
+            self._tags[label] = {
                 "pos_world": list(cl["centroid"]),
                 "half_extents": list(cl["half_extents"]),
                 "quat_world": list(cl["quat_world"]),
@@ -750,7 +777,7 @@ class LiberoAdapter(PlatformAdapter):
                 "visual_sig": sig.tolist(),
                 "is_container": bool(args.get("is_container", False)),
             }
-            return {"ok": True, "tagged": args["label"], "pos_world": cl["centroid"], "mean_rgb": rgb}
+            return {"ok": True, "tagged": label, "pos_world": cl["centroid"], "mean_rgb": rgb}
 
         if name == "pick":
             resolved = self._resolve_point(args, "label")
@@ -784,7 +811,7 @@ class LiberoAdapter(PlatformAdapter):
             self._held_label = None
             yaw = self._resolve_yaw(args.get("yaw_rad"), obj)
             if use_rim:
-                rad = max(0.016, 0.88 * min(float(he[0]), float(he[1])))
+                rad = max(0.016, 0.78 * min(float(he[0]), float(he[1])))
                 if rad <= 0.016 and min(he[0], he[1]) <= 0.0:
                     return {"ok": False, "fault": {"kind": "InvalidTarget"}}
                 rim_dir_raw = args.get("rim_dir_xy")
@@ -976,7 +1003,7 @@ class LiberoAdapter(PlatformAdapter):
                 dst_obj = self._tags[str(dst_label)]
                 dp = np.asarray(dst_obj["pos_world"], dtype=np.float64).copy()
                 dhe = dst_obj["half_extents"]
-                if dst_obj.get("is_container") or min(float(dhe[0]), float(dhe[1])) > 0.055:
+                if float(dhe[2]) >= 0.035 and (dst_obj.get("is_container") or min(float(dhe[0]), float(dhe[1])) > 0.055):
                     ray = self._view_ray_xy(dp)
                     if ray is not None:
                         dp[:2] += ray * min(0.015, 0.18 * min(float(dhe[0]), float(dhe[1])))

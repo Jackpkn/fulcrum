@@ -37,6 +37,8 @@ Respond ONLY with strict valid JSON matching this schema:
   "done": false
 }
 
+ Note on `tags`: prefer `{"cluster_id": <id>, "label": "<name>", "is_container": bool}`; if a required object or specific sub-part/compartment (e.g. `"back_compartment"` of a caddy) has no separate badge, pass `{"box_uv": [u0, v0, u1, v1], "label": "<name>", "is_container": bool}` using `agentview` ruler coordinates (0..384) to segment its 3D OBB directly from depth.
+
 Available verified skills in `plan`:
 - `carry`: {"label": "<src>", "target_label": "<dst>"} OR {"label": "<src>", "target_xyz": [x, y, z]}
   - Wide containers (bowls/baskets wider than 8 cm) automatically trigger obstacle-free rim-grasp + lever-arm placement compensation when tagged with `"is_container": true`.

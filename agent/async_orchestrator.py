@@ -161,7 +161,8 @@ class EventDrivenAsyncOrchestrator:
         for item in tags:
             res = self._adapter.execute_skill("tag_object", item)
             if res.get("ok"):
-                self._reports.append(f"tagged {item.get('label')} <- cluster [{item.get('cluster_id')}]")
+                src = f"box {item['box_uv']}" if item.get("box_uv") is not None else f"cluster [{item.get('cluster_id')}]"
+                self._reports.append(f"tagged {item.get('label')} <- {src}")
 
     def _capture_world_main_thread(self) -> dict[str, Any]:
         w = enrich_world_state(self._adapter.observe_world())
