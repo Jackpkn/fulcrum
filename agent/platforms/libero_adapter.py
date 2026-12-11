@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import io
 import math
 from pathlib import Path
+import sys
 from typing import Any
 
 import numpy as np
@@ -39,6 +41,13 @@ from agent.platforms.rgbd_geometry import (
 )
 from agent.scene_predicates import enrich_world_state
 from agent.video_recorder import StreamingMp4Recorder, compose_side_by_side
+
+
+def _bridge_gymnasium_for_libero() -> None:
+    """Expose maintained `gymnasium` as `gym` before importing LIBERO's `venv.py`."""
+    import gymnasium
+
+    sys.modules.setdefault("gym", gymnasium)
 
 
 def _patch_robosuite_mujoco3_compat() -> None:
@@ -100,18 +109,20 @@ class LiberoAdapter(PlatformAdapter):
         record_stride: int = 1,
     ) -> None:
         try:
+            _bridge_gymnasium_for_libero()
             from libero.libero import benchmark, get_libero_path  # type: ignore[import-not-found]
             from libero.libero.envs import OffScreenRenderEnv  # type: ignore[import-not-found]
             import torch
         except ImportError as exc:
             raise RuntimeError(
                 "LIBERO is not installed in this Python environment. Install robosuite, bddl, "
-                "torch, matplotlib, future, gym, and LIBERO cleanly first."
+                "torch, matplotlib, future, gymnasium, and LIBERO cleanly first."
             ) from exc
 
         _patch_robosuite_mujoco3_compat()
         bench_dict = benchmark.get_benchmark_dict()
-        self._suite = bench_dict[suite_name]()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self._suite = bench_dict[suite_name]()
         self._task = self._suite.get_task(task_id)
         init_path = f"{get_libero_path('init_states')}/{self._task.problem_folder}/{self._task.init_states_file}"
         self._init_states = torch.load(init_path, weights_only=False)

@@ -243,3 +243,21 @@ def test_rgb_visual_sig_separates_identical_size_different_color() -> None:
     d_diff = float(np.linalg.norm(red_a - blue_same_size))
     assert d_same < 0.015, f"same red object under lighting drift drifted too far: {d_same}"
     assert d_diff > 0.10, f"identical-size red vs blue must separate clearly: {d_diff}"
+
+
+def test_gymnasium_bridge_maps_gym_import_without_legacy_package() -> None:
+    import sys
+
+    from agent.platforms.libero_adapter import _bridge_gymnasium_for_libero
+
+    prev = sys.modules.pop("gym", None)
+    try:
+        _bridge_gymnasium_for_libero()
+        import gym  # type: ignore[import-not-found]
+
+        assert gym.__name__ == "gymnasium"
+    finally:
+        if prev is not None:
+            sys.modules["gym"] = prev
+        else:
+            sys.modules.pop("gym", None)
