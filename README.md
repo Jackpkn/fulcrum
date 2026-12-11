@@ -35,12 +35,10 @@ crates/
   fulcrum-mujoco/   Direct MuJoCo C-API backend (mj_bridge.c) + `fulcrum_daemon` binary
   fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) over zero-copy SHM & bimanual
 evals/
-  shm_client.py     Zero-copy POSIX SHM Python reader for traces, camera rendering, and tests
+  shm_client.py     Zero-copy POSIX SHM Python reader for camera rendering and integration tests
   camera_sensor.py  Set-of-Mark offscreen RGB renderer invoked by `fulcrum_mcp` `capture_view`
   scene_sync.py     POSIX SHM -> MuJoCo XML state sync for `camera_sensor.py` & `live_viewer.py`
   live_viewer.py    Optional standalone 60 FPS interactive MuJoCo viewer over POSIX SHM
-  binomial_stats.py Wilson score intervals and binomial tallies
-  rsi/              Trace-driven Rust SHM microbench (`microbench.py`) & strategy loop
   tests/            Live cross-process Rust `fulcrum_daemon` & `fulcrum_mcp` integration tests
 scripts/
   install_mcp.py    One-command MCP config generator/installer for Claude Code, Antigravity, Cursor
@@ -108,4 +106,4 @@ python3 scripts/install_mcp.py --client antigravity --write
 All numbers below come from live runs on Apple Silicon (no mocked physics):
 
 - **Rust 1 kHz physics, affordance, memory & native MCP suite:** **36 / 36 passing** (native `fulcrum_mcp` stdio JSON-RPC over SHM, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring, bimanual cross-arm swept guard).
-- **Cross-process SHM, RGB-D daemon, bimanual MCP & RSI integration suite:** **8 / 8 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world `capture_view` + `tag_object` + `push` + `pull_articulated` + `pour` + rotated `pick`, trace-driven `carry` microbench & strategy safety gate).
+- **Cross-process SHM, RGB-D daemon & bimanual MCP integration suite:** **7 / 7 passing** (sub-ms POSIX SHM reads, live `fulcrum_mcp` binary single-arm + dual-daemon `bimanual_parallel` execution & corridor conflict refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world `capture_view` + `tag_object` + `push` + `pull_articulated` + `pour` + rotated `pick`).
