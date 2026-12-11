@@ -261,3 +261,55 @@ def test_gymnasium_bridge_maps_gym_import_without_legacy_package() -> None:
             sys.modules["gym"] = prev
         else:
             sys.modules.pop("gym", None)
+
+
+def test_agy_provider_factory_and_strict_json_extraction(tmp_path: Path) -> None:
+    import base64
+    import json
+    import stat
+    import sys
+
+    import pytest
+
+    from agent.agy_provider import AntigravityCliProvider, extract_json_object
+    from agent.providers import create_provider
+
+    assert extract_json_object('{"done": false, "plan": []}') == {"done": False, "plan": []}
+    assert extract_json_object('```json\n{"tags": [], "done": true}\n```') == {"tags": [], "done": True}
+    with pytest.raises(ValueError):
+        extract_json_object("[1, 2, 3]")
+    with pytest.raises(ValueError):
+        extract_json_object("not json")
+
+    prov = create_provider("agy", model="gemini-4-neon-low")
+    assert prov.name == "agy:gemini-4-neon-low"
+    prov.close()
+
+    # Exercise live subprocess spawn, lock safety, multi-turn stream-json, and reset_session().
+    fake_agy = tmp_path / "fake_agy.py"
+    fake_agy.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "turn = 0\n"
+        "for line in sys.stdin:\n"
+        "    if not line.strip(): continue\n"
+        "    turn += 1\n"
+        "    evt = {'event': 'result', 'result': {'status': 'SUCCESS', "
+        "'response': json.dumps({'turn': turn, 'plan': [], 'done': False}), "
+        "'usage': {'input_tokens': 10, 'output_tokens': 5, 'thinking_tokens': 2, 'total_tokens': 17}}}\n"
+        "    print(json.dumps(evt), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IXUSR)
+    p2 = AntigravityCliProvider(model="test-neon", agy_bin=str(fake_agy))
+    try:
+        png_stub = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+        r1 = p2.decide_tool_call("sys", {"k": 1}, "goal", images_b64=[("cam", png_stub)])
+        r2 = p2.decide_tool_call("sys", {"k": 2}, "goal", images_b64=[("cam", png_stub)])
+        assert r1["turn"] == 1 and r2["turn"] == 2
+        assert p2.last_usage == {"input_tokens": 10, "output_tokens": 7, "total_tokens": 17}
+        p2.reset_session()
+        r3 = p2.decide_tool_call("sys", {"k": 3}, "goal")
+        assert r3["turn"] == 1
+    finally:
+        p2.close()

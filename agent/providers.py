@@ -95,6 +95,12 @@ class VLMProvider(ABC):
         images_b64: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]: ...
 
+    def reset_session(self) -> None:
+        """Optional hook for stateful CLI providers to start a fresh episode session."""
+
+    def close(self) -> None:
+        """Optional hook to release persistent provider resources."""
+
 
 class OpenAICompatProvider(VLMProvider):
     """Works with OpenAI (any GPT model via OPENAI_MODEL), OpenRouter, vLLM, or local servers."""
@@ -304,4 +310,8 @@ def create_provider(backend: str, *, model: str | None = None, base_url: str | N
         return AnthropicProvider(model=model)
     if key in ("gemini", "google"):
         return GeminiStudioProvider(model=model)
-    raise ValueError(f"Unknown VLM provider {backend!r} (choose openai|anthropic|gemini|local)")
+    if key in ("agy", "antigravity"):
+        from agent.agy_provider import AntigravityCliProvider
+
+        return AntigravityCliProvider(model=model)
+    raise ValueError(f"Unknown VLM provider {backend!r} (choose openai|anthropic|gemini|agy|local)")

@@ -1,0 +1,9 @@
+suite,task_id,task_language,init_state_idx,mode,model,success,wall_s,vlm_wall_s,sim_steps,planner_calls,ops_executed,reconciled_plans,fault_interrupts,input_tokens,output_tokens,total_tokens,video_path
+libero_10,0,put both the alphabet soup and the tomato sauce in the basket,1,sync,agy:gemini-4-neon-low,True,63.81,51.35,329,2,2,2,0,69123,3278,71060,
+libero_10,0,put both the alphabet soup and the tomato sauce in the basket,1,async,agy:gemini-4-neon-low,True,125.37,112.99,332,1,2,1,0,7063,1059,7711,
+libero_10,1,put both the cream cheese box and the butter in the basket,1,sync,agy:gemini-4-neon-low,True,148.36,137.62,357,2,2,2,0,18961,3641,21077,
+libero_10,1,,1,async,agy:gemini-4-neon-low,False,0.0,0.0,0,0,0,0,0,0,0,0,
+libero_10,4,,1,sync,agy:gemini-4-neon-low,False,0.0,0.0,0,0,0,0,0,0,0,0,
+libero_10,4,put the white mug on the left plate and put the yellow and white mug on the right plate,1,async,agy:gemini-4-neon-low,False,305.02,162.3,482,3,3,3,1,109031,17053,118075,
+libero_10,5,,1,sync,agy:gemini-4-neon-low,False,0.0,0.0,0,0,0,0,0,0,0,0,
+libero_10,5,,1,async,agy:gemini-4-neon-low,False,0.0,0.0,0,0,0,0,0,0,0,0,

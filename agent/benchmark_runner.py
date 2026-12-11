@@ -48,10 +48,12 @@ Available verified skills in `plan`:
 - `pull_articulated`: {"handle_label": "<handle>", "pull_axis_hint": [dx, dy, dz], "distance_m": 0.14}.
 
 Rules:
-1. On Turn 0, inspect the numbered [1], [2]... badges on `agentview` and include ALL relevant task objects in `tags`, AND emit the FULL ordered multi-step `plan` so the arm can execute continuously without pausing.
-2. Mark baskets, bowls, plates, pots, caddies, and trays with `"is_container": true`.
-3. Never repeat an operation already confirmed in CONTAINMENT or RECENT REPORTS (e.g., if soup is already INSIDE basket, only plan remaining subgoals).
-4. Set `"done": true` ONLY when every part of the task goal is verified complete and GRIPPER is EMPTY.
+1. On Turn 0, inspect the numbered [1], [2]... badges on `agentview` and include ONLY task-relevant objects in `tags`, AND emit the FULL ordered multi-step `plan` so the arm can execute continuously without pausing.
+2. On later turns, return `"tags": []` unless a required object is missing (`TrackingLost`) or a prior tag was confirmed wrong after a fault — NEVER blindly re-tag objects already listed in `TRACKED OBJECTS`.
+3. Mark baskets, bowls, plates, pots, caddies, and trays with `"is_container": true`.
+4. Never repeat an operation already confirmed in CONTAINMENT or RECENT REPORTS (e.g., if soup is already INSIDE basket, only plan remaining subgoals).
+5. Prefer named `target_label` placements over guessed raw `target_xyz`; if you must supply `target_xyz`, keep `z` near `TABLE_Z` + object height (never above `TABLE_Z + 0.35m`).
+6. Set `"done": true` ONLY when every part of the task goal is verified complete and GRIPPER is EMPTY.
 """
 
 
@@ -64,6 +66,7 @@ def run_episode(
     provider: VLMProvider,
     max_planner_calls: int = 6,
     max_ops: int = 8,
+    max_wall_s: float = 300.0,
     record_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`."""
@@ -72,6 +75,7 @@ def run_episode(
         if record_dir is not None
         else None
     )
+    provider.reset_session()
     adapter = LiberoAdapter(
         suite_name=suite,
         task_id=task_id,
@@ -113,6 +117,7 @@ def run_episode(
             mode=mode,
             max_planner_calls=max_planner_calls,
             max_ops=max_ops,
+            max_wall_s=max_wall_s,
             snapshot_enricher=enrich_with_images,
         )
         res = orch.run()
@@ -168,10 +173,13 @@ def main() -> int:
     parser.add_argument("--tasks", default="0,1,2,4,5", help="Comma-separated LIBERO task IDs")
     parser.add_argument("--init-state", type=int, default=1, help="Unseen LIBERO init_state_idx")
     parser.add_argument("--modes", default="sync,async", help="Comma-separated modes: sync,async")
-    parser.add_argument("--backend", default="gemini", help="openai|anthropic|gemini")
+    parser.add_argument("--backend", default="gemini", help="openai|anthropic|gemini|agy")
     parser.add_argument("--model", default=None, help="Optional model override")
     parser.add_argument("--env-file", default="~/.tori/.env", help="Optional .env file for API keys")
     parser.add_argument("--out-dir", default="benchmarks", help="Directory for CSV + JSON results")
+    parser.add_argument("--out-prefix", default=None, help="Optional filename prefix for CSV/JSON outputs")
+    parser.add_argument("--max-wall-s", type=float, default=300.0, help="Per-episode wall-clock budget in seconds")
+    parser.add_argument("--resume", action="store_true", help="Resume from existing JSON file and skip completed (task_id, mode) rows")
     parser.add_argument("--record-videos", action="store_true", help="Also save 1.0x MP4 per episode")
     args = parser.parse_args()
 
@@ -185,8 +193,10 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     rec_dir = out_dir / "videos" if args.record_videos else None
 
-    csv_path = out_dir / f"{args.suite}_seed{args.init_state}_sync_vs_async.csv"
-    json_path = out_dir / f"{args.suite}_seed{args.init_state}_sync_vs_async.json"
+    slug = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in provider.name)
+    prefix = args.out_prefix or f"{args.suite}_seed{args.init_state}_{slug}_sync_vs_async"
+    csv_path = out_dir / f"{prefix}.csv"
+    json_path = out_dir / f"{prefix}.json"
     fields = [
         "suite",
         "task_id",
@@ -218,26 +228,61 @@ def main() -> int:
         return summary
 
     rows: list[dict[str, Any]] = []
-    for tid in task_ids:
-        for mode in modes:
-            print(f"[BENCH] suite={args.suite} task={tid} seed={args.init_state} mode={mode} model={provider.name} ...", flush=True)
-            row = run_episode(
-                suite=args.suite,
-                task_id=tid,
-                init_state_idx=args.init_state,
-                mode=mode,
-                provider=provider,
-                record_dir=rec_dir,
-            )
-            rows.append(row)
-            _flush()
-            status = "PASS" if row["success"] else "FAIL"
-            print(
-                f"  -> {status} | wall={row['wall_s']}s (vlm={row['vlm_wall_s']}s) | "
-                f"calls={row['planner_calls']} | ops={row['ops_executed']} | tokens={row['total_tokens']}",
-                flush=True,
-            )
-            time.sleep(2.5)
+    done_keys: set[tuple[int, str]] = set()
+    if args.resume and json_path.exists():
+        prev = json.loads(json_path.read_text(encoding="utf-8"))
+        rows = list(prev.get("episodes") or [])
+        done_keys = {(int(r["task_id"]), str(r["mode"])) for r in rows}
+    try:
+        for tid in task_ids:
+            for mode in modes:
+                if (tid, mode) in done_keys:
+                    print(f"[SKIP] suite={args.suite} task={tid} seed={args.init_state} mode={mode} (already recorded)", flush=True)
+                    continue
+                print(f"[BENCH] suite={args.suite} task={tid} seed={args.init_state} mode={mode} model={provider.name} ...", flush=True)
+                try:
+                    row = run_episode(
+                        suite=args.suite,
+                        task_id=tid,
+                        init_state_idx=args.init_state,
+                        mode=mode,
+                        provider=provider,
+                        max_wall_s=args.max_wall_s,
+                        record_dir=rec_dir,
+                    )
+                except Exception as exc:
+                    row = {
+                        "suite": args.suite,
+                        "task_id": tid,
+                        "task_language": "",
+                        "init_state_idx": args.init_state,
+                        "mode": mode,
+                        "model": provider.name,
+                        "success": False,
+                        "wall_s": 0.0,
+                        "vlm_wall_s": 0.0,
+                        "sim_steps": 0,
+                        "planner_calls": 0,
+                        "ops_executed": 0,
+                        "reconciled_plans": 0,
+                        "fault_interrupts": 0,
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "total_tokens": 0,
+                        "video_path": "",
+                        "reports": [f"episode_error: {exc}"],
+                    }
+                rows.append(row)
+                _flush()
+                status = "PASS" if row["success"] else "FAIL"
+                print(
+                    f"  -> {status} | wall={row['wall_s']}s (vlm={row['vlm_wall_s']}s) | "
+                    f"calls={row['planner_calls']} | ops={row['ops_executed']} | tokens={row['total_tokens']}",
+                    flush=True,
+                )
+                time.sleep(2.5)
+    finally:
+        provider.close()
 
     summary = _flush()
     print(f"\n[SUMMARY] {json.dumps(summary, indent=2)}")
