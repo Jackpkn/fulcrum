@@ -186,22 +186,30 @@ def compute_visual_sig_py(
     centroid: list[float],
     half_extents: list[float],
     mean_rgb: list[float] | None = None,
+    rgb_std: float | None = None,
 ) -> np.ndarray:
-    """Exact Python mirror of Rust `fulcrum_memory::compute_visual_signature` for RGB + shape re-ID."""
-    hx, hy, hz = float(half_extents[0]), float(half_extents[1]), float(half_extents[2])
-    e_maj, e_min = (max(hx, 1e-4), max(hy, 1e-4)) if hx >= hy else (max(hy, 1e-4), max(hx, 1e-4))
-    ez = max(hz, 1e-4)
-    vol = max(8.0 * e_maj * e_min * ez, 1e-7)
-    aspect_xy = min(e_maj / e_min, 10.0)
+    """Exact Python mirror of Rust 3D topple-invariant `compute_visual_signature_with_contrast`."""
+    _ = centroid
+    d0, d1, d2 = sorted((max(float(v), 1e-4) for v in half_extents[:3]), reverse=True)
+    vol = max(8.0 * d0 * d1 * d2, 1e-7)
+    elong = min(d0 / d2, 10.0)
     if mean_rgb is not None and len(mean_rgb) >= 3:
         r, g, b = (min(max(float(v), 0.0), 1.0) for v in mean_rgb[:3])
+        tail = 0.16 * min(max(float(rgb_std), 0.0), 1.0) if rgb_std is not None else 0.025 * elong
         return np.array(
-            [e_maj, e_min, ez, 0.02 * math.log(vol), 0.03 * aspect_xy, 0.14 * r, 0.14 * g, 0.14 * b],
+            [d0, d1, d2, 0.02 * math.log(vol), tail, 0.14 * r, 0.14 * g, 0.14 * b],
             dtype=np.float32,
         )
-    aspect_zx = min(ez / e_maj, 10.0)
-    top_z = float(centroid[2]) + ez
     return np.array(
-        [e_maj, e_min, ez, 0.02 * math.log(vol), 0.03 * aspect_xy, 0.03 * aspect_zx, 0.10 * top_z, 2.0 * ez],
+        [
+            d0,
+            d1,
+            d2,
+            0.02 * math.log(vol),
+            0.02 * elong,
+            0.02 * min(d0 / d1, 10.0),
+            0.02 * min(d1 / d2, 10.0),
+            0.30 * (d0 + d1 + d2),
+        ],
         dtype=np.float32,
     )

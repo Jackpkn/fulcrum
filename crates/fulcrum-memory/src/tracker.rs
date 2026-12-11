@@ -23,49 +23,76 @@ pub struct ObservedCluster {
     pub mean_rgb: Option<[f32; 3]>,
 }
 
-/// Compute a rotation-invariant 8-float physical (+ optional RGB appearance) signature
+/// Sort 3 half-extents descending (`d0 >= d1 >= d2 >= 1e-4`) so 3D shape signatures are 100%
+/// invariant to arbitrary 90-degree object toppling (e.g. an upright can knocked flat onto its side).
+#[inline]
+pub fn sort3_extents_desc(half_extents: [f32; 3]) -> [f32; 3] {
+    let mut d = [
+        half_extents[0].max(1e-4),
+        half_extents[1].max(1e-4),
+        half_extents[2].max(1e-4),
+    ];
+    if d[0] < d[1] {
+        d.swap(0, 1);
+    }
+    if d[1] < d[2] {
+        d.swap(1, 2);
+    }
+    if d[0] < d[1] {
+        d.swap(0, 1);
+    }
+    d
+}
+
+/// Compute a 3D topple-invariant 8-float physical (+ optional RGB + chromatic contrast) signature
 /// for sub-2us System 2 re-identification.
+#[inline]
+pub fn compute_visual_signature_with_contrast(
+    _centroid: [f32; 3],
+    half_extents: [f32; 3],
+    mean_rgb: Option<[f32; 3]>,
+    rgb_std: Option<f32>,
+) -> [f32; 8] {
+    let [d0, d1, d2] = sort3_extents_desc(half_extents);
+    let vol = (8.0 * d0 * d1 * d2).max(1e-7);
+    let elong = (d0 / d2).min(10.0);
+    if let Some([r, g, b]) = mean_rgb {
+        let tail = match rgb_std {
+            Some(s) => 0.16 * s.clamp(0.0, 1.0),
+            None => 0.025 * elong,
+        };
+        [
+            d0,
+            d1,
+            d2,
+            0.02 * vol.ln(),
+            tail,
+            0.14 * r.clamp(0.0, 1.0),
+            0.14 * g.clamp(0.0, 1.0),
+            0.14 * b.clamp(0.0, 1.0),
+        ]
+    } else {
+        [
+            d0,
+            d1,
+            d2,
+            0.02 * vol.ln(),
+            0.02 * elong,
+            0.02 * (d0 / d1).min(10.0),
+            0.02 * (d1 / d2).min(10.0),
+            0.30 * (d0 + d1 + d2),
+        ]
+    }
+}
+
+/// Compute a 3D topple-invariant 8-float physical (+ optional RGB appearance) signature.
 #[inline]
 pub fn compute_visual_signature(
     centroid: [f32; 3],
     half_extents: [f32; 3],
     mean_rgb: Option<[f32; 3]>,
 ) -> [f32; 8] {
-    let (e_major, e_minor) = if half_extents[0] >= half_extents[1] {
-        (half_extents[0].max(1e-4), half_extents[1].max(1e-4))
-    } else {
-        (half_extents[1].max(1e-4), half_extents[0].max(1e-4))
-    };
-    let ez = half_extents[2].max(1e-4);
-    let vol = (8.0 * e_major * e_minor * ez).max(1e-7);
-    let aspect_xy = (e_major / e_minor).min(10.0);
-    if let Some([r, g, b]) = mean_rgb {
-        // Weight RGB into slots 5..8 so identically-sized objects of distinct color separate
-        // cleanly (> 0.08 L2) while staying robust to +/-10% illumination shifts (~0.014 L2).
-        [
-            e_major,
-            e_minor,
-            ez,
-            0.02 * vol.ln(),
-            0.03 * aspect_xy,
-            0.14 * r.clamp(0.0, 1.0),
-            0.14 * g.clamp(0.0, 1.0),
-            0.14 * b.clamp(0.0, 1.0),
-        ]
-    } else {
-        let aspect_zx = (ez / e_major).min(10.0);
-        let top_z = centroid[2] + ez;
-        [
-            e_major,
-            e_minor,
-            ez,
-            0.02 * vol.ln(),
-            0.03 * aspect_xy,
-            0.03 * aspect_zx,
-            0.10 * top_z,
-            2.0 * ez,
-        ]
-    }
+    compute_visual_signature_with_contrast(centroid, half_extents, mean_rgb, None)
 }
 
 /// Depth-only 8-float shape signature (convenience wrapper when RGB is unavailable).
@@ -177,6 +204,11 @@ impl LiveDisturbanceTracker {
                     let c = clusters[ci];
                     slot.vel_world = smooth_velocity(slot.vel_world, prev, c.centroid, dt_s);
                     slot.pos_world = c.centroid;
+                    if (c.half_extents[2] - slot.half_extents[2]).abs()
+                        > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
+                    {
+                        slot.half_extents = c.half_extents;
+                    }
                     if let Some(q) = c.quat {
                         slot.quat_world = crate::registry::normalize_quat(q);
                         slot.top_normal_world =
@@ -232,6 +264,7 @@ impl LiveDisturbanceTracker {
             let matched = local_match.or_else(|| {
                 find_global_signature_match(
                     slot.pos_world,
+                    slot.half_extents,
                     &slot.visual_sig,
                     clusters,
                     &cluster_sigs,
@@ -245,6 +278,11 @@ impl LiveDisturbanceTracker {
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-3);
                 slot.vel_world = smooth_velocity(slot.vel_world, slot.pos_world, c.centroid, dt_s);
                 slot.pos_world = c.centroid;
+                if (c.half_extents[2] - slot.half_extents[2]).abs()
+                    > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
+                {
+                    slot.half_extents = c.half_extents;
+                }
                 if let Some(q) = c.quat {
                     slot.quat_world = crate::registry::normalize_quat(q);
                     slot.top_normal_world =
@@ -298,19 +336,11 @@ fn find_best_cluster(
         if dist > max_radius_m {
             continue;
         }
-        let (c_big, c_small) = if c.half_extents[0] >= c.half_extents[1] {
-            (c.half_extents[0], c.half_extents[1])
-        } else {
-            (c.half_extents[1], c.half_extents[0])
-        };
-        let (r_big, r_small) = if ref_extents[0] >= ref_extents[1] {
-            (ref_extents[0], ref_extents[1])
-        } else {
-            (ref_extents[1], ref_extents[0])
-        };
-        let size_err = (c_big - r_big).abs()
-            + (c_small - r_small).abs()
-            + (c.half_extents[2] - ref_extents[2]).abs();
+        let c_sorted = sort3_extents_desc(c.half_extents);
+        let r_sorted = sort3_extents_desc(ref_extents);
+        let size_err = (c_sorted[0] - r_sorted[0]).abs()
+            + (c_sorted[1] - r_sorted[1]).abs()
+            + (c_sorted[2] - r_sorted[2]).abs();
         let ref_scale = (ref_extents[0] + ref_extents[1] + ref_extents[2]).max(1e-3);
         let sig_err = signature_l2(ref_sig, &cluster_sigs[i]);
         if size_err > 0.65 * ref_scale || sig_err > 0.055 {
@@ -329,16 +359,22 @@ fn find_best_cluster(
 /// identical objects are never silently swapped (zero unsafe fallback).
 fn find_global_signature_match(
     ref_pos: [f32; 3],
+    ref_extents: [f32; 3],
     ref_sig: &[f32; 8],
     clusters: &[ObservedCluster],
     cluster_sigs: &[[f32; 8]],
     used: &[bool],
 ) -> Option<(usize, f32)> {
+    let r_sorted = sort3_extents_desc(ref_extents);
     let mut best_idx: Option<usize> = None;
     let mut best_sig = f32::MAX;
     let mut second_sig = f32::MAX;
     for (i, c) in clusters.iter().enumerate() {
         if used[i] || c.point_count == 0 {
+            continue;
+        }
+        let c_sorted = sort3_extents_desc(c.half_extents);
+        if (c_sorted[0] - r_sorted[0]).abs() > 0.33 * r_sorted[0] {
             continue;
         }
         let sig_err = signature_l2(ref_sig, &cluster_sigs[i]);
@@ -363,4 +399,28 @@ fn find_global_signature_match(
     let dy = c.centroid[1] - ref_pos[1];
     let dz = c.centroid[2] - ref_pos[2];
     Some((idx, (dx * dx + dy * dy + dz * dz).sqrt()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topple_invariant_visual_signature_matches_upright_and_fallen_cylinder() {
+        let upright = [0.032f32, 0.032, 0.074];
+        let fallen_x = [0.074f32, 0.032, 0.032];
+        let fallen_y = [0.032f32, 0.074, 0.032];
+        let rgb = Some([0.82, 0.18, 0.15]);
+
+        let s_up = compute_visual_signature([0.3, 0.0, 0.08], upright, rgb);
+        let s_fx = compute_visual_signature([0.35, 0.02, 0.035], fallen_x, rgb);
+        let s_fy = compute_visual_signature([0.35, 0.02, 0.035], fallen_y, rgb);
+        assert!(signature_l2(&s_up, &s_fx) < 1e-6);
+        assert!(signature_l2(&s_up, &s_fy) < 1e-6);
+
+        // Chromatic contrast distinguishes patterned vs solid object with identical mean RGB & size.
+        let s_solid = compute_visual_signature_with_contrast([0.3, 0.0, 0.08], upright, rgb, Some(0.02));
+        let s_patterned = compute_visual_signature_with_contrast([0.3, 0.0, 0.08], upright, rgb, Some(0.32));
+        assert!(signature_l2(&s_solid, &s_patterned) > 0.04);
+    }
 }

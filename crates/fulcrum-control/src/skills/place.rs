@@ -93,14 +93,13 @@ pub fn execute_place(
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     ctx.settle_gripper(backend, open_w, 35, 120, false);
 
-    let now_ns = backend.state().timestamp_ns;
     ctx.held = None;
-    ctx.mem.objects.set_held(held.key, false, now_ns);
     if let Some(slot) = ctx.mem.objects.get_mut(held.key) {
         slot.pos_world = target_pos;
     }
 
-    // 4. Retract cleanly to hover height.
+    // 4. Retract cleanly to hover height before releasing `HeldByGripper` mask protection so
+    // the open fingers clear the placed object's depth footprint before System 2 re-observes it.
     if let Ok((ret_path, _)) =
         ctx.plan_verified_to_pose(backend, hover_vec, rot, ObjectKey::EMPTY, &excluded)
     {
@@ -114,6 +113,12 @@ pub fn execute_place(
             ctx.cfg.safety.default_force_limit_n,
             500,
         );
+    }
+
+    let now_ns = backend.state().timestamp_ns;
+    ctx.mem.objects.set_held(held.key, false, now_ns);
+    if let Some(slot) = ctx.mem.objects.get_mut(held.key) {
+        slot.pos_world = target_pos;
     }
 
     ctx.mem.deltas.push(

@@ -1,3 +1,4 @@
+pub mod affordance;
 pub mod delta_log;
 pub mod esdf;
 pub mod perception;
@@ -5,19 +6,23 @@ pub mod registry;
 pub mod skill_cache;
 pub mod tracker;
 
+pub use affordance::{
+    ClusterAffordanceC, analyze_cluster_affordance, fulcrum_analyze_cluster_affordance,
+};
 pub use delta_log::EpisodicDeltaLog;
 pub use esdf::SparseEsdf;
 pub use perception::{
     DepthPerceptionConfig, RgbdClusterC, estimate_table_z, extract_foreground_clusters,
     extract_foreground_clusters_rgb, fit_oriented_cluster,
-    fulcrum_check_capsules_against_depth_cloud, fulcrum_rgbd_extract_clusters, localize_from_masks,
-    perceive_from_depth_frames, sample_cluster_rgb,
+    fulcrum_check_capsules_against_depth_cloud, fulcrum_rgbd_extract_clusters,
+    fulcrum_rgbd_extract_multiview, localize_from_masks, perceive_from_depth_frames,
+    sample_cluster_rgb, sample_cluster_rgb_stats,
 };
 pub use registry::{ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat};
 pub use skill_cache::SkillCache;
 pub use tracker::{
     LiveDisturbanceTracker, ObservedCluster, compute_shape_signature, compute_visual_signature,
-    signature_l2,
+    compute_visual_signature_with_contrast, signature_l2, sort3_extents_desc,
 };
 
 use fulcrum_shm::{ClusterTableSnapshot, ShmBus};
