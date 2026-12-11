@@ -21,7 +21,7 @@ from typing import Any
 
 from evals.common.async_orchestrator import EventDrivenAsyncOrchestrator
 from evals.common.benchmark_stats import SUMMARY_CSV_FIELDS, summarize_episodes, summary_csv_rows
-from evals.libero.parallel_libero import McpLiberoAdapter, run_jobs_parallel
+from evals.libero.parallel_libero import run_jobs_parallel
 from evals.libero.libero_adapter import LiberoAdapter
 from evals.common.providers import VLMProvider, create_provider, load_env_file
 
@@ -79,7 +79,6 @@ def run_episode(
     max_wall_s: float = 300.0,
     record_dir: Path | None = None,
     pose_tolerance_m: float | None = None,
-    via_mcp: bool = False,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`."""
     rec_path = (
@@ -88,32 +87,19 @@ def run_episode(
         else None
     )
     provider.reset_session()
-    adapter: Any
-    if via_mcp:
-        adapter = McpLiberoAdapter(
-            suite_name=suite,
-            task_id=task_id,
-            init_state_idx=init_state_idx,
-            record_path=rec_path,
-        )
-    else:
-        adapter = LiberoAdapter(
-            suite_name=suite,
-            task_id=task_id,
-            init_state_idx=init_state_idx,
-            record_path=rec_path,
-            live_preview_path=None,
-        )
+    adapter = LiberoAdapter(
+        suite_name=suite,
+        task_id=task_id,
+        init_state_idx=init_state_idx,
+        record_path=rec_path,
+        live_preview_path=None,
+    )
     usage_totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     vlm_wall_s = 0.0
 
     def enrich_with_images(world: dict[str, Any]) -> dict[str, Any]:
         # Called strictly on the main thread (OpenGL-safe) right before waking planner!
-        if via_mcp:
-            ov_b64, wr_b64, meta = adapter.capture_mcp_views_and_world()
-            proj = meta.get("clusters", [])
-        else:
-            ov_b64, wr_b64, proj = adapter.render_som_views_b64()
+        ov_b64, wr_b64, proj = adapter.render_som_views_b64()
         out = dict(world)
         out["clusters"] = proj
         out["_images_b64"] = [("agentview_som", ov_b64), ("wrist_cam", wr_b64)]
@@ -156,7 +142,6 @@ def run_episode(
             "init_state_idx": init_state_idx,
             "mode": mode,
             "model": provider.name,
-            "via_mcp": via_mcp,
             "worker_pid": os.getpid(),
             "success": bool(res["success"]),
             "wall_s": float(res["wall_s"]),
@@ -203,7 +188,6 @@ def main() -> int:
     parser.add_argument("--backend", default="gemini", help="openai|anthropic|gemini|agy")
     parser.add_argument("--model", default=None, help="Optional model override")
     parser.add_argument("--workers", type=int, default=1, help="Number of parallel OS worker processes across CPU cores")
-    parser.add_argument("--via-mcp", action="store_true", help="Route LIBERO capture/tag/act calls through LiberoMcpSession MCP tools")
     parser.add_argument("--env-file", default="~/.tori/.env", help="Optional .env file for API keys")
     parser.add_argument("--out-dir", default="benchmarks", help="Directory for CSV + JSON results")
     parser.add_argument("--out-prefix", default=None, help="Optional filename prefix for CSV/JSON outputs")
@@ -237,8 +221,7 @@ def main() -> int:
 
     slug = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in model_label)
     seeds_slug = "-".join(str(i) for i in init_states)
-    mcp_tag = "_mcp" if args.via_mcp else ""
-    prefix = args.out_prefix or f"{args.suite}_seeds{seeds_slug}_{slug}{mcp_tag}_sync_vs_async"
+    prefix = args.out_prefix or f"{args.suite}_seeds{seeds_slug}_{slug}_sync_vs_async"
     csv_path = out_dir / f"{prefix}.csv"
     summary_csv_path = out_dir / f"{prefix}_summary.csv"
     json_path = out_dir / f"{prefix}.json"
@@ -249,7 +232,6 @@ def main() -> int:
         "init_state_idx",
         "mode",
         "model",
-        "via_mcp",
         "worker_pid",
         "success",
         "wall_s",
@@ -307,7 +289,6 @@ def main() -> int:
                         "max_wall_s": args.max_wall_s,
                         "record_dir": str(rec_dir) if rec_dir is not None else None,
                         "pose_tolerance_m": args.plan_pose_tolerance_m,
-                        "via_mcp": args.via_mcp,
                     }
                 )
 
@@ -316,7 +297,7 @@ def main() -> int:
         if args.workers > 1 and len(pending_jobs) > 1:
             print(
                 f"[PARALLEL] Launching {len(pending_jobs)} episodes across {min(args.workers, len(pending_jobs))} CPU workers "
-                f"(model={model_label}, via_mcp={args.via_mcp}) ...",
+                f"(model={model_label}) ...",
                 flush=True,
             )
             for row in run_jobs_parallel(
@@ -342,7 +323,7 @@ def main() -> int:
                 tid, init_state, mode = job["task_id"], job["init_state_idx"], job["mode"]
                 print(
                     f"[BENCH] suite={args.suite} task={tid} seed={init_state} mode={mode} "
-                    f"model={provider.name} via_mcp={args.via_mcp} ...",
+                    f"model={provider.name} ...",
                     flush=True,
                 )
                 rows.append(_run_or_record_error(args, provider, tid, init_state, mode, rec_dir))
@@ -386,7 +367,6 @@ def _run_or_record_error(
             max_wall_s=args.max_wall_s,
             record_dir=rec_dir,
             pose_tolerance_m=args.plan_pose_tolerance_m,
-            via_mcp=args.via_mcp,
         )
     except Exception as exc:
         return {
@@ -396,7 +376,6 @@ def _run_or_record_error(
             "init_state_idx": init_state,
             "mode": mode,
             "model": provider.name,
-            "via_mcp": args.via_mcp,
             "worker_pid": os.getpid(),
             "success": False,
             "wall_s": 0.0,

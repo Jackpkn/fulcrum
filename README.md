@@ -111,7 +111,6 @@ PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m evals.libero.benchmark_runne
   --init-states 1,2,3 \
   --modes async \
   --workers 2 \
-  --via-mcp \
   --backend agy \
   --model gemini-4-neon-low \
   --out-dir benchmarks
@@ -120,7 +119,7 @@ PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m evals.libero.benchmark_runne
 Results are written incrementally as normalized RFC 4180 CSV and JSON under `benchmarks/`: one row per
 (task, init state, mode) episode plus a `_summary.csv` with per-task and aggregate success rates and
 Wilson intervals (`--confidence`, default `0.95`). Pass `--workers N` to run LIBERO episodes in parallel
-across `N` isolated CPU worker processes and `--via-mcp` to route every view/tag/skill through `LiberoMcpSession`.
+across `N` isolated CPU worker processes.
 
 ---
 
