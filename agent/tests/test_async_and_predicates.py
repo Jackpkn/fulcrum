@@ -310,6 +310,7 @@ def test_agy_provider_factory_and_strict_json_extraction(tmp_path: Path) -> None
         assert p2.last_usage == {"input_tokens": 10, "output_tokens": 7, "total_tokens": 17}
         p2.reset_session()
         r3 = p2.decide_tool_call("sys", {"k": 3}, "goal")
-        assert r3["turn"] == 1
+        # Keeps the warm `agy` process alive across episodes (turn 3 instead of cold-rebooting).
+        assert r3["turn"] == 3
     finally:
         p2.close()

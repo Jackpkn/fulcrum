@@ -69,6 +69,7 @@ class AntigravityCliProvider(VLMProvider):
         self._stderr_path: Path | None = None
         self._proc: subprocess.Popen[str] | None = None
         self._turn_idx = 0
+        self._new_episode = False
 
     @property
     def name(self) -> str:
@@ -82,6 +83,7 @@ class AntigravityCliProvider(VLMProvider):
         self._stderr_path = self._frame_dir / "agy_stderr.log"
         self._stderr_fh = self._stderr_path.open("w+", encoding="utf-8")
         self._turn_idx = 0
+        self._new_episode = False
         cmd = [
             self._agy_bin,
             "--model",
@@ -108,9 +110,9 @@ class AntigravityCliProvider(VLMProvider):
         )
 
     def reset_session(self) -> None:
-        """Tear down the current `agy` conversation so the next episode starts with clean context."""
+        """Mark a clean episode boundary while keeping the warm `agy` process alive (no cold reboot)."""
         with self._lock:
-            self._close_unlocked()
+            self._new_episode = True
 
     def _close_unlocked(self) -> None:
         proc = self._proc
@@ -232,6 +234,13 @@ class AntigravityCliProvider(VLMProvider):
                     sections: list[str] = []
                     if self._turn_idx == 1:
                         sections.append(f"SYSTEM INSTRUCTIONS:\n{system_prompt}")
+                    elif self._new_episode:
+                        sections.append(
+                            "=== NEW INDEPENDENT EPISODE ===\n"
+                            "Ignore all object tags, positions, cluster IDs, and reports from any earlier episode. "
+                            "Ground strictly in the new camera frame and WORLD SNAPSHOT below."
+                        )
+                    self._new_episode = False
                     if saved_imgs:
                         img_lines = "\n".join(f"- {lbl}: {path}" for lbl, path in saved_imgs)
                         sections.append(
