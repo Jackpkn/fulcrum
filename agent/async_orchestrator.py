@@ -60,6 +60,9 @@ class PlanOp:
         elif not dst and self.args.get("xyz") is not None:
             xyz = [round(float(v), 2) for v in self.args["xyz"]]
             dst = f"xyz:{xyz}"
+        rel = str(self.args.get("relation") or "").strip().lower()
+        if rel:
+            dst = f"{rel}:{dst}"
         return f"{self.skill.lower()}|{lbl}|{dst}"
 
     @property

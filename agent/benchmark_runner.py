@@ -47,11 +47,12 @@ Respond ONLY with strict valid JSON matching this schema:
  Note on `tags`: prefer `{"cluster_id": <id>, "label": "<name>", "is_container": bool}`; if a required object or specific sub-part/compartment (e.g. `"back_compartment"` of a caddy) has no separate badge, pass `{"box_uv": [u0, v0, u1, v1], "label": "<name>", "is_container": bool}` using `agentview` ruler coordinates (0..384) to segment its 3D OBB directly from depth.
 
 Available verified skills in `plan`:
-- `carry`: {"label": "<src>", "target_label": "<dst>"} OR {"label": "<src>", "target_xyz": [x, y, z]}
+- `carry`: {"label": "<src>", "target_label": "<dst>"} OR {"label": "<src>", "target_label": "<anchor>", "relation": "right_of|left_of|in_front_of|behind"} OR {"label": "<src>", "target_xyz": [x, y, z]}
   - Wide containers (bowls/baskets wider than 8 cm) automatically trigger obstacle-free rim-grasp + lever-arm placement compensation when tagged with `"is_container": true`.
-  - Optional args: `"approach_dir": [dx, dy, dz]` (horizontal entry for microwaves/shelves), `"pick_yaw_rad": "auto"`, `"grasp_z_offset": float`.
-- `insert`: same args as `carry`, drops gently inside a receptacle/container.
-- `push`: {"label": "<obj>", "target_xyz": [x, y, z]} OR {"start_xyz": [x, y, z], "target_xyz": [x, y, z], "behind_m": 0.05}.
+  - When placing relative to another object (e.g. "to the right of the plate"), use `"relation": "right_of"` with `"target_label": "plate"` instead of guessing raw coordinates.
+  - Optional args: `"approach_dir": [dx, dy, dz]` (horizontal entry for microwaves/shelves/drawers), `"pick_yaw_rad": "auto"`, `"grasp_z_offset": float`.
+- `insert`: same args as `carry`, gently places inside a receptacle/drawer/microwave/compartment (pass `"approach_dir"` when entering from the front of a cabinet or microwave).
+- `push`: {"label": "<obj>", "target_xyz": [x, y, z], "approach_dir": [dx, dy, dz]} (pass `"label"` + push destination + `"approach_dir"` pointing inward when closing doors or drawers).
 - `press`: {"label": "<obj>", "axis": [0, 0, -1], "depth_m": 0.025} OR {"start_xyz": [x, y, z], "axis": [0, 0, -1]}.
 - `twist`: {"label": "<knob>", "angle_rad": 1.57} OR {"start_xyz": [x, y, z], "angle_rad": 1.57}.
 - `pull_articulated`: {"handle_label": "<handle>", "pull_axis_hint": [dx, dy, dz], "distance_m": 0.14}.
