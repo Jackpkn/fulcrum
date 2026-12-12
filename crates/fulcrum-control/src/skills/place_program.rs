@@ -10,13 +10,14 @@ use crate::skills::contact_program::{
 use crate::skills::pick_program::{ClusterFootprint, PickScene, is_rolling_spheroid};
 use crate::skills::program::{
     ArmReading, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, TagView,
-    WristPose,
+    WristPose, yaw_near_home,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 const SEAT_CLEARANCE_M: f64 = 0.008; // release gap above the measured floor
+const EDGE_PROBE_MARGIN_M: f64 = 0.03; // start the anchor-edge probe this far outside its box
 const SPIRAL_RADII_M: [f64; 2] = [0.0045, 0.009];
 
 /// The platform's held-object state at place start.
@@ -743,6 +744,14 @@ impl Place {
 // carry / insert
 // ---------------------------------------------------------------------------------------------
 
+/// Half-length of an oriented box's footprint along the horizontal unit direction `dir`.
+fn extent_along(he: V3, quat_wxyz: Option<[f64; 4]>, dir: [f64; 2]) -> f64 {
+    let q = quat_wxyz.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+    let yaw = 2.0 * q[3].atan2(q[0]);
+    let (c, s) = (yaw.cos(), yaw.sin());
+    (dir[0] * c + dir[1] * s).abs() * he[0] + (-dir[0] * s + dir[1] * c).abs() * he[1]
+}
+
 /// A tracked object as carry sees it at start.
 #[derive(Debug, Clone, Deserialize)]
 pub struct CarryTag {
@@ -775,6 +784,7 @@ pub struct CarryInput {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum CarryStage {
     Start,
+    Edge,
     Floor,
     Picked,
     Placed,
@@ -796,6 +806,8 @@ pub struct Carry {
     src_he: V3,
     src_is_plate: bool,
     relation: String,
+    /// Wrist yaw for a placement beside an anchor: the hand's long (grip) axis along the anchor's edge.
+    relation_yaw: Option<f64>,
     gentle: bool,
     dst_xyz: V3,
     floor_z: Option<f64>,
@@ -829,6 +841,7 @@ impl Carry {
             src_he: [0.02; 3],
             src_is_plate: false,
             relation: String::new(),
+            relation_yaw: None,
             gentle: false,
             dst_xyz: [0.0; 3],
             floor_z: None,
@@ -892,27 +905,53 @@ impl Carry {
         best
     }
 
-    fn relative_xyz(&self, d: &CarryTag) -> Option<V3> {
+    /// Horizontal unit direction of the requested relation (camera-relative left/right/front/behind).
+    fn relation_dir(&self) -> Option<[f64; 2]> {
         let [right, front] = self.inp.camera_axes_xy;
-        let vec = match self
+        match self
             .relation
             .trim()
             .to_lowercase()
             .replace(' ', "_")
             .as_str()
         {
-            "right_of" | "right" => right,
-            "left_of" | "left" => [-right[0], -right[1]],
-            "in_front_of" | "front" => front,
-            "behind" | "back" => [-front[0], -front[1]],
-            _ => return None,
-        };
-        let (dp, dhe, he) = (d.pos_world?, d.half_extents?, self.src_he);
-        let default_dist = 0.095f64.max(dhe[0].max(dhe[1]) + he[0].max(he[1]) + 0.045);
+            "right_of" | "right" => Some(right),
+            "left_of" | "left" => Some([-right[0], -right[1]]),
+            "in_front_of" | "front" => Some(front),
+            "behind" | "back" => Some([-front[0], -front[1]]),
+            _ => None,
+        }
+    }
+
+    /// Probe the anchor's real edge on the placement side: march from just outside its (circumscribing)
+    /// box back toward its centre through its upper body, so round or irregular anchors are not treated
+    /// as their box. Probing the upper half keeps the table surface out of the probe tube.
+    fn edge_probe(&self, dp: V3, dhe: V3, quat: Option<[f64; 4]>, dir: [f64; 2]) -> Primitive {
+        let box_ext = extent_along(dhe, quat, dir);
+        Primitive::FaceOffset {
+            anchor: [dp[0], dp[1], dp[2] + 0.5 * dhe[2]],
+            dir: [-dir[0], -dir[1], 0.0],
+            lead_in_m: box_ext + EDGE_PROBE_MARGIN_M,
+            reach_m: 0.0,
+        }
+    }
+
+    /// Drop point and wrist yaw for "beside the anchor" given the anchor's extent along `dir`. The fingers
+    /// close along the wrist yaw and the hand body is long along that axis, so the yaw is set across `dir`:
+    /// the hand lies along the anchor's edge instead of overhanging it (a tall object on the anchor would
+    /// block it) and the jaws open sideways. The held object's long side then faces the anchor (pick grips
+    /// across the short side), so the footprints touch at anchor extent + its half-length + release clearance.
+    fn beside(&self, dp: V3, anchor_ext: f64, dir: [f64; 2]) -> (V3, f64) {
+        let he = self.src_he;
+        let default_dist = anchor_ext + he[0].max(he[1]) + SEAT_CLEARANCE_M;
         let dist = arg_f(&self.inp.args, "offset_m").unwrap_or(default_dist);
         let tz = self.inp.scene.table_z;
         let drop_z = (tz + he[2] + 0.008).max(tz + 0.025);
-        Some([dp[0] + vec[0] * dist, dp[1] + vec[1] * dist, drop_z])
+        let yaw = yaw_near_home(
+            dir[1].atan2(dir[0]) + 0.5 * std::f64::consts::PI,
+            self.inp.scene.home_yaw,
+        );
+        ([dp[0] + dir[0] * dist, dp[1] + dir[1] * dist, drop_z], yaw)
     }
 
     fn start(&mut self) -> Step {
@@ -955,12 +994,11 @@ impl Carry {
                 return Step::fail("InvalidTarget", json!({}));
             };
             if !self.relation.is_empty() {
-                let Some(xyz) = self.relative_xyz(&d) else {
+                let Some(dir) = self.relation_dir() else {
                     return Step::fail("InvalidTarget", json!({ "relation": self.relation }));
                 };
-                self.dst_xyz = xyz;
-                self.gentle = true;
-                return self.pick();
+                self.stage = CarryStage::Edge;
+                return self.q.act([self.edge_probe(dp, dhe, d.quat_world, dir)]);
             }
             let [mut tx, mut ty] = self.deconflicted_xy(dp, dhe, &d);
             if (tx, ty) == (dp[0], dp[1])
@@ -1084,6 +1122,33 @@ impl SkillProgram for Carry {
         let result = o.map(|o| &o.result);
         match stage {
             CarryStage::Start => self.start(),
+            CarryStage::Edge => {
+                let d = self
+                    .dst
+                    .as_ref()
+                    .and_then(|d| self.inp.tags.get(d))
+                    .cloned();
+                let (Some(d), Some(dir)) = (d, self.relation_dir()) else {
+                    return protocol_error("carry edge");
+                };
+                let (Some(dp), Some(dhe)) = (d.pos_world, d.half_extents) else {
+                    return protocol_error("carry edge");
+                };
+                let box_ext = extent_along(dhe, d.quat_world, dir);
+                // Probe offset is along -dir from the anchor, starting `box_ext + margin` out: the edge is at
+                // `-offset` along dir. Trust it only inside the box (anything else is another object or noise).
+                let measured = match result {
+                    Some(PrimitiveResult::Measured { value: Some(off) }) => {
+                        Some(-off).filter(|e| *e > 0.0 && *e <= box_ext)
+                    }
+                    _ => None,
+                };
+                let (xyz, yaw) = self.beside(dp, measured.unwrap_or(box_ext), dir);
+                self.dst_xyz = xyz;
+                self.relation_yaw = Some(yaw);
+                self.gentle = true;
+                self.pick()
+            }
             CarryStage::Floor => {
                 if let Some(PrimitiveResult::Measured { value: Some(floor) }) = result {
                     let d = self.dst.as_ref().and_then(|d| self.inp.tags.get(d));
@@ -1127,7 +1192,12 @@ impl SkillProgram for Carry {
                 };
                 let mut place = json!({
                     "xyz": self.dst_xyz,
-                    "yaw_rad": a.get("place_yaw_rad").cloned().unwrap_or_else(|| a.get("yaw_rad").cloned().unwrap_or(Value::Null)),
+                    "yaw_rad": a
+                        .get("place_yaw_rad")
+                        .or_else(|| a.get("yaw_rad"))
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .unwrap_or_else(|| json!(self.relation_yaw)),
                     "spiral_search": spiral,
                     "gentle_touchdown": self.gentle,
                 });

@@ -166,15 +166,32 @@ def compute_gripper_summary(world: dict[str, Any]) -> dict[str, Any]:
 
 
 SUPPORT_RELATIONS = ("INSIDE", "ON")
-SIDE_RELATIONS = ("right_of", "left_of", "in_front_of", "behind")
 
 
-def _side_of(p: list[float], q: list[float]) -> str:
-    """Dominant horizontal side of `p` relative to `q` (same convention as the CONTAINMENT readout)."""
-    dx, dy = p[0] - q[0], p[1] - q[1]
-    if abs(dy) >= abs(dx):
-        return "right_of" if dy > 0 else "left_of"
-    return "in_front_of" if dx > 0 else "behind"
+SIDE_AXES = {"right_of": (0.0, 1.0), "left_of": (0.0, -1.0), "in_front_of": (1.0, 0.0), "behind": (-1.0, 0.0)}
+
+
+def _extent_along(obj: dict[str, Any], d: tuple[float, float]) -> float:
+    """Half-length of the object's oriented footprint along horizontal unit direction `d`."""
+    w, _, _, z = (float(v) for v in (obj.get("quat_world") or [1.0, 0.0, 0.0, 0.0])[:4])
+    yaw = 2.0 * math.atan2(z, w)
+    c, s = math.cos(yaw), math.sin(yaw)
+    he = [float(v) for v in obj["half_extents"][:2]]
+    return abs(d[0] * c + d[1] * s) * he[0] + abs(-d[0] * s + d[1] * c) * he[1]
+
+
+def _side_relation(subj: dict[str, Any], tgt: dict[str, Any], rel: str) -> tuple[bool, str]:
+    """`subj` is beside `tgt` on side `rel`: past its footprint on that side, aligned with it across, and no
+    farther from it than the subject's own half-length (adjacent, not merely somewhere in that half-plane)."""
+    d = SIDE_AXES[rel]
+    perp = (-d[1], d[0])
+    off = [float(subj["pos_world"][i]) - float(tgt["pos_world"][i]) for i in range(2)]
+    along, across = off[0] * d[0] + off[1] * d[1], off[0] * perp[0] + off[1] * perp[1]
+    ext_s, ext_t = _extent_along(subj, d), _extent_along(tgt, d)
+    gap = along - ext_t - ext_s
+    aligned = abs(across) <= _extent_along(subj, perp) + _extent_along(tgt, perp)
+    ok = along > ext_t and aligned and gap <= ext_s
+    return ok, f"along {along * 100:.1f}cm gap {gap * 100:.1f}cm across {across * 100:.1f}cm"
 
 
 def evaluate_goal_ledger(items: list[dict[str, Any]], world: dict[str, Any]) -> list[dict[str, Any]]:
@@ -191,7 +208,7 @@ def evaluate_goal_ledger(items: list[dict[str, Any]], world: dict[str, Any]) -> 
     for item in items:
         subj, rel, tgt = str(item.get("subject", "")), str(item.get("relation", "")), str(item.get("target", ""))
         text = f"{subj} {rel} {tgt}"
-        if rel not in SUPPORT_RELATIONS + SIDE_RELATIONS:
+        if rel not in SUPPORT_RELATIONS and rel not in SIDE_AXES:
             out.append({"text": text, "status": "unverifiable", "evidence": "not observable by perception"})
             continue
         missing = [lbl for lbl in (subj, tgt) if lbl not in objs]
@@ -206,9 +223,9 @@ def evaluate_goal_ledger(items: list[dict[str, Any]], world: dict[str, Any]) -> 
             status = "met" if seen else "unmet"
             evidence = f"perceived {subj} {seen} {tgt}" if seen else f"{subj} not resting in/on {tgt}"
         else:
-            side = _side_of([float(v) for v in objs[subj]["pos_world"]], [float(v) for v in objs[tgt]["pos_world"]])
-            status = "met" if side == rel else "unmet"
-            evidence = f"perceived {subj} {side} {tgt}"
+            ok, geom = _side_relation(objs[subj], objs[tgt], rel)
+            status = "met" if ok else "unmet"
+            evidence = f"{subj} vs {tgt}: {geom}"
         out.append({"text": text, "status": status, "evidence": evidence})
     return out
 
