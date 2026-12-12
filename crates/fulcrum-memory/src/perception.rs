@@ -522,6 +522,146 @@ fn split_side_by_side_height_regimes(
     major
 }
 
+/// Split a connected component at the height of its largest horizontal footprint step, when one object
+/// rests on another (e.g. a bowl on a ramekin) and the two are touching in depth so BFS merged them.
+///
+/// The footprint radius (90th percentile of the distance to the component centroid, per voxel-height band)
+/// is compared between adjacent bands. A step larger than one voxel cell (the depth/voxel resolution, the
+/// only scale used) with at least `min_sub` points on both sides is a stack boundary. Each part reports its
+/// support height: the table for the lower part, the lower part's top for the upper part, so the upper
+/// part's base is not completed down to the table.
+fn split_stacked_footprint_steps(
+    comp_pts: &[[f32; 3]],
+    table_z: f32,
+    cell: f32,
+    min_cluster_pts: usize,
+    colour_of: &dyn Fn([f32; 3]) -> Option<[f32; 3]>,
+) -> Vec<(Vec<[f32; 3]>, f32)> {
+    let min_sub = (min_cluster_pts * 4).max(32);
+    let whole = || vec![(comp_pts.to_vec(), table_z)];
+    // A geometry step alone also appears inside one object (a plate's foot ring to its rim), so a stack
+    // boundary also needs an appearance discontinuity: the colour just below and just above the cut must
+    // differ by more than each part's own colour spread. Without colour there is no evidence of two bodies.
+    let coloured: Vec<([f32; 3], [f32; 3])> = comp_pts
+        .iter()
+        .filter_map(|&p| colour_of(p).map(|c| (p, c)))
+        .collect();
+    if comp_pts.len() < 2 * min_sub || coloured.len() * 2 < comp_pts.len() {
+        return whole();
+    }
+    let n = comp_pts.len() as f32;
+    let cx = comp_pts.iter().map(|p| p[0]).sum::<f32>() / n;
+    let cy = comp_pts.iter().map(|p| p[1]).sum::<f32>() / n;
+    let z0 = comp_pts.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+    let band = cell.max(0.010);
+    let mut radii: std::collections::BTreeMap<i32, Vec<f32>> = std::collections::BTreeMap::new();
+    for p in comp_pts {
+        let b = ((p[2] - z0) / band).floor() as i32;
+        radii
+            .entry(b)
+            .or_default()
+            .push((p[0] - cx).hypot(p[1] - cy));
+    }
+    // (band, point count, 90th percentile radius) per occupied band, ascending in height.
+    let rows: Vec<(i32, usize, f32)> = radii
+        .into_iter()
+        .map(|(b, mut rs)| {
+            rs.sort_by(f32::total_cmp);
+            let k = ((rs.len() - 1) as f32 * 0.9).round() as usize;
+            (b, rs.len(), rs[k])
+        })
+        .collect();
+    let total = comp_pts.len();
+    let mut below = 0usize;
+    let mut candidates: Vec<(f32, i32)> = Vec::new(); // (step, first band of the upper part)
+    for w in rows.windows(2) {
+        let (b0, n0, r0) = w[0];
+        let (b1, _, r1) = w[1];
+        below += n0;
+        if b1 != b0 + 1 {
+            continue;
+        }
+        let step = (r1 - r0).abs();
+        if step > cell && below >= min_sub && total - below >= min_sub {
+            candidates.push((step, b1));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, cut_band) in candidates {
+        let z_cut = z0 + cut_band as f32 * band;
+        if !colour_discontinuity_at(&coloured, z_cut, band, min_sub) {
+            continue;
+        }
+        let lower: Vec<[f32; 3]> = comp_pts.iter().copied().filter(|p| p[2] < z_cut).collect();
+        let upper: Vec<[f32; 3]> = comp_pts.iter().copied().filter(|p| p[2] >= z_cut).collect();
+        let lower_top = lower.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+        return vec![(lower, table_z), (upper, lower_top)];
+    }
+    whole()
+}
+
+/// Mean colour and spread (norm of per-channel std) of coloured points.
+fn colour_mean_spread(cols: &[[f32; 3]]) -> Option<([f32; 3], f32)> {
+    if cols.is_empty() {
+        return None;
+    }
+    let n = cols.len() as f32;
+    let mut mean = [0.0f32; 3];
+    for c in cols {
+        for k in 0..3 {
+            mean[k] += c[k] / n;
+        }
+    }
+    let mut var = [0.0f32; 3];
+    for c in cols {
+        for k in 0..3 {
+            var[k] += (c[k] - mean[k]).powi(2) / n;
+        }
+    }
+    let spread = var.iter().sum::<f32>().sqrt();
+    Some((mean, spread))
+}
+
+/// True when the colour just below the cut differs from the colour just above it by more than the spread
+/// of each part (the lower and the upper body). The bands are one voxel tall; no other threshold is used.
+fn colour_discontinuity_at(
+    coloured: &[([f32; 3], [f32; 3])],
+    z_cut: f32,
+    band: f32,
+    min_sub: usize,
+) -> bool {
+    let cols_where = |pred: &dyn Fn(f32) -> bool| -> Vec<[f32; 3]> {
+        coloured
+            .iter()
+            .filter(|(p, _)| pred(p[2]))
+            .map(|(_, c)| *c)
+            .collect()
+    };
+    let lower = cols_where(&|z| z < z_cut);
+    let upper = cols_where(&|z| z >= z_cut);
+    let just_below = cols_where(&|z| z >= z_cut - band && z < z_cut);
+    let just_above = cols_where(&|z| z >= z_cut && z < z_cut + band);
+    if lower.len() < min_sub || upper.len() < min_sub {
+        return false;
+    }
+    let (Some((_, s_lo)), Some((_, s_up))) =
+        (colour_mean_spread(&lower), colour_mean_spread(&upper))
+    else {
+        return false;
+    };
+    let (Some((b_mean, _)), Some((a_mean, _))) = (
+        colour_mean_spread(&just_below),
+        colour_mean_spread(&just_above),
+    ) else {
+        return false;
+    };
+    let d = (0..3)
+        .map(|k| (b_mean[k] - a_mean[k]).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    d > s_lo && d > s_up
+}
+
 /// Extract disconnected 3D foreground object clusters above `table_z` via fast voxel BFS.
 pub fn extract_foreground_clusters(
     cloud: &PointCloudSoA,
@@ -600,26 +740,34 @@ pub fn extract_foreground_clusters_rgb(
             cell,
             cfg.min_cluster_pts as usize,
         ) {
-            for sub_pts in split_touching_color_plateaus(
+            for (st_pts, support_z) in split_stacked_footprint_steps(
                 &h_pts,
                 table_z,
                 cell,
                 cfg.min_cluster_pts as usize,
-                rgb_cam,
+                &|p: [f32; 3]| rgb_cam.and_then(|(u, c)| sample_point_rgb(p, u, c)),
             ) {
-                if sub_pts.len() < cfg.min_cluster_pts as usize {
-                    continue;
-                }
-                if let Some(mut cl) = fit_oriented_cluster(&sub_pts, table_z) {
-                    // Reject background walls/fixtures wider than 45 cm across a single axis.
-                    if cl.half_extents[0] < 0.24
-                        && cl.half_extents[1] < 0.24
-                        && cl.half_extents[2] < 0.24
-                    {
-                        if let Some((rgb_u8, cam)) = rgb_cam {
-                            cl.mean_rgb = sample_cluster_rgb(&sub_pts, rgb_u8, cam);
+                for sub_pts in split_touching_color_plateaus(
+                    &st_pts,
+                    table_z,
+                    cell,
+                    cfg.min_cluster_pts as usize,
+                    rgb_cam,
+                ) {
+                    if sub_pts.len() < cfg.min_cluster_pts as usize {
+                        continue;
+                    }
+                    if let Some(mut cl) = fit_oriented_cluster(&sub_pts, support_z) {
+                        // Reject background walls/fixtures wider than 45 cm across a single axis.
+                        if cl.half_extents[0] < 0.24
+                            && cl.half_extents[1] < 0.24
+                            && cl.half_extents[2] < 0.24
+                        {
+                            if let Some((rgb_u8, cam)) = rgb_cam {
+                                cl.mean_rgb = sample_cluster_rgb(&sub_pts, rgb_u8, cam);
+                            }
+                            clusters.push(cl);
                         }
-                        clusters.push(cl);
                     }
                 }
             }
@@ -787,38 +935,47 @@ fn extract_rich_clusters_c(
         for h_pts in
             split_side_by_side_height_regimes(&comp_pts, tz, cell, cfg.min_cluster_pts as usize)
         {
-            for sub_pts in split_touching_color_plateaus(
+            for (st_pts, support_z) in split_stacked_footprint_steps(
                 &h_pts,
                 tz,
                 cell,
                 cfg.min_cluster_pts as usize,
-                rgb_cam,
+                &|p: [f32; 3]| rgb_cam.and_then(|(u, c)| sample_point_rgb(p, u, c)),
             ) {
-                if sub_pts.len() < cfg.min_cluster_pts as usize {
-                    continue;
-                }
-                if let Some(cl) = fit_oriented_cluster(&sub_pts, tz)
-                    && cl.half_extents[0] < 0.24
-                    && cl.half_extents[1] < 0.24
-                    && cl.half_extents[2] < 0.24
-                {
-                    let (mean_rgb, rgb_std, has_rgb) = match rgb_cam
-                        .and_then(|(rgb_u8, cam)| sample_cluster_rgb_stats(&sub_pts, rgb_u8, cam))
+                for sub_pts in split_touching_color_plateaus(
+                    &st_pts,
+                    tz,
+                    cell,
+                    cfg.min_cluster_pts as usize,
+                    rgb_cam,
+                ) {
+                    if sub_pts.len() < cfg.min_cluster_pts as usize {
+                        continue;
+                    }
+                    if let Some(cl) = fit_oriented_cluster(&sub_pts, support_z)
+                        && cl.half_extents[0] < 0.24
+                        && cl.half_extents[1] < 0.24
+                        && cl.half_extents[2] < 0.24
                     {
-                        Some((m, s)) => (m, s, 1u32),
-                        None => ([0.0; 3], 0.0, 0u32),
-                    };
-                    let affordance = analyze_cluster_affordance(&sub_pts, tz);
-                    out.push(RgbdClusterC {
-                        centroid: cl.centroid,
-                        half_extents: cl.half_extents,
-                        quat_world: cl.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]),
-                        mean_rgb,
-                        rgb_std,
-                        point_count: cl.point_count,
-                        has_rgb,
-                        affordance,
-                    });
+                        let (mean_rgb, rgb_std, has_rgb) =
+                            match rgb_cam.and_then(|(rgb_u8, cam)| {
+                                sample_cluster_rgb_stats(&sub_pts, rgb_u8, cam)
+                            }) {
+                                Some((m, s)) => (m, s, 1u32),
+                                None => ([0.0; 3], 0.0, 0u32),
+                            };
+                        let affordance = analyze_cluster_affordance(&sub_pts, tz);
+                        out.push(RgbdClusterC {
+                            centroid: cl.centroid,
+                            half_extents: cl.half_extents,
+                            quat_world: cl.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+                            mean_rgb,
+                            rgb_std,
+                            point_count: cl.point_count,
+                            has_rgb,
+                            affordance,
+                        });
+                    }
                 }
             }
         }
@@ -1290,6 +1447,94 @@ mod tests {
             single_mug.len(),
             1,
             "single two-tone yellow-and-white mug must stay 1 cluster: {single_mug:?}"
+        );
+    }
+
+    /// Dense points on a disc of radius `r` at height `z` (a flat top or a ring of visible surface).
+    fn disc(r: f32, z: f32, n: usize) -> Vec<[f32; 3]> {
+        (0..n)
+            .map(|i| {
+                let a = i as f32 * 2.399;
+                let rr = r * ((i as f32 + 0.5) / n as f32).sqrt();
+                [rr * a.cos(), rr * a.sin(), z]
+            })
+            .collect()
+    }
+
+    /// White below z = 0.92 (ramekin), black above (bowl).
+    fn colour_two_tone(p: [f32; 3]) -> Option<[f32; 3]> {
+        Some(if p[2] < 0.92 {
+            [0.9, 0.9, 0.9]
+        } else {
+            [0.05, 0.05, 0.05]
+        })
+    }
+
+    #[test]
+    fn single_plate_with_foot_ring_and_rim_is_not_split() {
+        // Foot ring (radius 0.030) under a wider rim (radius 0.055), one uniform ceramic colour.
+        let mut pts = Vec::new();
+        for k in 0..4 {
+            pts.extend(disc(0.030, 0.901 + 0.005 * k as f32, 160));
+        }
+        for k in 0..4 {
+            pts.extend(disc(0.055, 0.921 + 0.002 * k as f32, 160));
+        }
+        let plate_colour = |_: [f32; 3]| Some([0.85, 0.85, 0.82]);
+        assert_eq!(
+            split_stacked_footprint_steps(&pts, 0.901, 0.0196, 8, &plate_colour).len(),
+            1
+        );
+        // Same geometry with a colour discontinuity at the step is a two-body stack.
+        assert_eq!(
+            split_stacked_footprint_steps(&pts, 0.901, 0.0196, 8, &colour_two_tone).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn stacked_bowl_on_ramekin_is_split_with_upper_supported_on_ramekin_top() {
+        let mut pts = Vec::new();
+        for k in 0..4 {
+            // Ramekin: radius 0.030 from table up to 0.020 (footprint step to the bowl exceeds one cell).
+            pts.extend(disc(0.030, 0.901 + 0.005 * k as f32, 160));
+        }
+        for k in 0..4 {
+            // Bowl: radius 0.055 from ramekin top upward.
+            pts.extend(disc(0.055, 0.921 + 0.010 * k as f32, 160));
+        }
+        let parts = split_stacked_footprint_steps(&pts, 0.901, 0.0196, 8, &colour_two_tone);
+        assert_eq!(parts.len(), 2);
+        let (lower, lower_support) = &parts[0];
+        let (upper, upper_support) = &parts[1];
+        assert_eq!(*lower_support, 0.901);
+        assert!(lower.iter().all(|p| p[2] < 0.921));
+        assert!(upper.iter().all(|p| p[2] >= 0.921));
+        // Support is the observed top of the lower part (ramekin top at 0.916 in this scene).
+        assert!((upper_support - 0.916).abs() < 1e-3);
+        let up = fit_oriented_cluster(upper, *upper_support).expect("upper fits");
+        // The upper object's base sits on the ramekin top rather than being completed down to the table.
+        assert!(up.centroid[2] - up.half_extents[2] > 0.915);
+    }
+
+    #[test]
+    fn smooth_single_object_and_flat_items_are_not_split() {
+        // One object whose footprint grows gradually with height (a bowl wall) stays whole.
+        let mut pts = Vec::new();
+        for k in 0..12 {
+            let z = 0.901 + 0.004 * k as f32;
+            pts.extend(disc(0.030 + 0.0015 * k as f32, z, 80));
+        }
+        assert_eq!(
+            split_stacked_footprint_steps(&pts, 0.901, 0.0196, 8, &|_| Some([0.6, 0.6, 0.6])).len(),
+            1
+        );
+        // A flat item on the table: no height step at all.
+        let flat = disc(0.04, 0.925, 400);
+        assert_eq!(
+            split_stacked_footprint_steps(&flat, 0.901, 0.0196, 8, &|_| Some([0.6, 0.6, 0.6]))
+                .len(),
+            1
         );
     }
 }
