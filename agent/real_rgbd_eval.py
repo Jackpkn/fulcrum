@@ -51,14 +51,46 @@ PLOT_FRAMES = ("scene_0000/0000", "scene_0003/0002", "scene_0006/0001", "scene_0
 # ----------------------------------------------------------------------------- data
 
 
+def read_ply_vertices(path: Path) -> np.ndarray:
+    """Vertex xyz of a PLY file (ascii or binary little-endian), in the file's units."""
+    raw = path.read_bytes()
+    end = raw.index(b"end_header") + len(b"end_header")
+    end = raw.index(b"\n", end) + 1
+    header = raw[:end].decode("ascii", "replace").splitlines()
+    fmt = next(line.split()[1] for line in header if line.startswith("format"))
+    n = int(next(line.split()[2] for line in header if line.startswith("element vertex")))
+    props = []
+    in_vertex = False
+    for line in header:
+        if line.startswith("element "):
+            in_vertex = line.split()[1] == "vertex"
+        elif in_vertex and line.startswith("property"):
+            props.append(line.split()[1:])
+    names = [p[-1] for p in props]
+    if fmt == "ascii":
+        lines = raw[end:].decode("ascii").splitlines()[:n]
+        rows = np.asarray([r.split() for r in lines], dtype=np.float64)
+        return rows[:, [names.index(k) for k in ("x", "y", "z")]]
+    dtype_map = {"float": "<f4", "float32": "<f4", "double": "<f8", "float64": "<f8", "uchar": "u1", "uint8": "u1",
+                 "char": "i1", "int8": "i1", "uint": "<u4", "uint32": "<u4", "int": "<i4", "int32": "<i4",
+                 "ushort": "<u2", "uint16": "<u2", "short": "<i2", "int16": "<i2"}
+    dt = np.dtype([(p[-1], dtype_map[p[0]]) for p in props])
+    data = np.frombuffer(raw[end : end + dt.itemsize * n], dtype=dt)
+    return np.stack([data["x"], data["y"], data["z"]], axis=1).astype(np.float64)
+
+
 def load_mesh(meshes_dir: Path, cls: str, cache: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Mesh stats in cm. HOPE meshes are .obj in cm; BOP models are .ply in mm."""
     if cls in cache:
         return cache[cls]
-    verts = []
-    for line in (meshes_dir / f"{cls}.obj").read_text(errors="replace").splitlines():
-        if line.startswith("v "):
-            verts.append([float(v) for v in line.split()[1:4]])
-    v_cm = np.asarray(verts, dtype=np.float64)
+    if (meshes_dir / f"{cls}.ply").is_file():
+        v_cm = read_ply_vertices(meshes_dir / f"{cls}.ply") / 10.0
+    else:
+        verts = []
+        for line in (meshes_dir / f"{cls}.obj").read_text(errors="replace").splitlines():
+            if line.startswith("v "):
+                verts.append([float(v) for v in line.split()[1:4]])
+        v_cm = np.asarray(verts, dtype=np.float64)
     lo, hi = v_cm.min(axis=0), v_cm.max(axis=0)
     cache[cls] = {
         "bbox_centre_cm": 0.5 * (lo + hi),
@@ -76,6 +108,30 @@ def _is_cylinder(dims: np.ndarray) -> bool:
         or abs(d[1] - d[2]) / d[1] <= ROUND_TOL
         or abs(d[0] - d[2]) / d[0] <= ROUND_TOL
     )
+
+
+def read_bop_frame(scene_dir: Path, img_id: int, cam: dict[str, Any], gt_list: list[dict[str, Any]]) -> dict[str, Any]:
+    """One BOP test image: RGB, depth (uint16 * depth_scale mm) and GT poses (mm -> stored in cm)."""
+    stem = f"{img_id:06d}"
+    K = np.asarray(cam["cam_K"], dtype=np.float64).reshape(3, 3)
+    depth_raw = np.asarray(Image.open(scene_dir / "depth" / f"{stem}.png"), dtype=np.float64)
+    rgb = np.asarray(Image.open(scene_dir / "rgb" / f"{stem}.png").convert("RGB"), dtype=np.uint8)
+    objects = []
+    for g in gt_list:
+        pose = np.eye(4)
+        pose[:3, :3] = np.asarray(g["cam_R_m2c"], dtype=np.float64).reshape(3, 3)
+        pose[:3, 3] = np.asarray(g["cam_t_m2c"], dtype=np.float64) / 10.0  # mm -> cm, as the HOPE poses
+        objects.append({"class": f"obj_{int(g['obj_id']):06d}", "pose": pose.tolist()})
+    return {
+        "name": f"{scene_dir.name}/{stem}",
+        "objects": objects,
+        "fx": K[0, 0],
+        "fy": K[1, 1],
+        "cx": K[0, 2],
+        "cy": K[1, 2],
+        "depth_m": (depth_raw * float(cam.get("depth_scale", 1.0)) * DEPTH_MM_TO_M).astype(np.float32),
+        "rgb": rgb,
+    }
 
 
 def read_frame(scene_json: Path) -> dict[str, Any]:
@@ -281,13 +337,19 @@ def evaluate(
     rim_ab: list[dict[str, Any]] = []
     plane_stats: list[dict[str, Any]] = []
     plots: dict[str, Any] = {}
-    n_clusters = []
+    n_clusters: list[int] = []
+    times_ms: list[float] = []
+    max_pts: list[int] = []
+    stack_frames: list[str] = []
     for fr in frames:
         p0, n, inlier = fit_table_plane(backproject(fr["depth_m"], fr["fx"], fr["fy"], fr["cx"], fr["cy"]), rng)
         rot = table_frame(p0, n)
         plane_stats.append({"frame": fr["name"], "inlier_frac": round(inlier, 3), "normal_tilt_deg": round(float(np.degrees(np.arccos(abs(n[2])))), 1)})
         dm = apply_depth_condition(fr["depth_m"], sigma_mm, drop, rng)
+        t0 = time.perf_counter()
         table_z, clusters = run_extractor(rgbd, dm, fr, p0, rot)
+        times_ms.append(1000.0 * (time.perf_counter() - t0))
+        max_pts.append(max((c["point_count"] for c in clusters), default=0))
         n_clusters.append(len(clusters))
         gts = []
         for o in fr["objects"]:
@@ -295,14 +357,21 @@ def evaluate(
             vis = visible_fraction(o, mesh, fr)
             centre_c, origin_c = obj_centre_cam(o, mesh)
             centre_w = rot @ (centre_c - p0)
+            vw = rot @ ((np.asarray(o["pose"])[:3, :3] @ mesh["verts_cm"].T + np.asarray(o["pose"])[:3, 3:4]).T / 100.0 - p0).T
             gts.append({"cls": o["class"], "round": mesh["round"], "vis": vis, "centre_w": centre_w,
-                        "origin_offset_cm": float(np.linalg.norm(origin_c - centre_c) * 100), "dims": mesh["dims_m"]})
+                        "origin_offset_cm": float(np.linalg.norm(origin_c - centre_c) * 100), "dims": mesh["dims_m"],
+                        "zmin": float(vw[2].min()), "zmax": float(vw[2].max()),
+                        "rad": float(np.hypot(vw[0] - centre_w[0], vw[1] - centre_w[1]).max())})
         visible = [g for g in gts if g["vis"] >= VIS_MIN]
+        stacked = stacked_flags(visible)
+        if any(stacked):
+            stack_frames.append(fr["name"])
         matches = match_frame(visible, clusters)
         matched_g = {gi: (ci, d) for gi, ci, d in matches}
         p_clusters = run_extractor(parent, dm, fr, p0, rot)[1] if (parent is not None and matches) else None
         for gi, g in enumerate(visible):
-            rec = {"frame": fr["name"], "cls": g["cls"], "round": g["round"], "matched": gi in matched_g, "vis": g["vis"]}
+            rec = {"frame": fr["name"], "cls": g["cls"], "round": g["round"], "matched": gi in matched_g, "vis": g["vis"],
+                   "stacked": stacked[gi]}
             if gi in matched_g:
                 ci, _ = matched_g[gi]
                 c = clusters[ci]
@@ -325,6 +394,14 @@ def evaluate(
         "condition": {"depth_noise_sigma_mm": sigma_mm, "depth_dropout": drop},
         "frames": len(frames),
         "clusters_per_frame_median": float(np.median(n_clusters)),
+        "extract_ms_per_frame_median": round(float(np.median(times_ms)), 1),
+        "extract_ms_per_frame_max": round(float(np.max(times_ms)), 1),
+        "largest_cluster_points_median": int(np.median(max_pts)),
+        "stacked": {"frames_with_stack": len(stack_frames),
+                    "stacked_visible_objects": sum(1 for r in records if r["stacked"]),
+                    "detected_stacked": sum(1 for r in records if r["stacked"] and r["matched"]),
+                    "detected_unstacked": sum(1 for r in records if not r["stacked"] and r["matched"]),
+                    "unstacked_visible": sum(1 for r in records if not r["stacked"])},
         **summarise(records),
         "_records": records,
         "_plane": plane_stats,
@@ -334,6 +411,19 @@ def evaluate(
         out["rim_fit_ab"] = rim_fit_summary(rim_ab)
         out["_rim_rows"] = rim_ab
     return out
+
+
+def stacked_flags(objs: list[dict[str, Any]]) -> list[bool]:
+    """GT stack: an object resting on another (overlapping footprint, its bottom at or above the other's top)."""
+    flags = [False] * len(objs)
+    for i, a in enumerate(objs):
+        for j, b in enumerate(objs):
+            if i == j or a["zmin"] <= b["zmin"]:
+                continue  # a is the upper one
+            d_xy = float(np.hypot(a["centre_w"][0] - b["centre_w"][0], a["centre_w"][1] - b["centre_w"][1]))
+            if d_xy < 0.8 * max(a["rad"], b["rad"]) and a["zmin"] > b["zmax"] - 0.02 and a["zmin"] > b["zmin"] + 0.05:
+                flags[i] = flags[j] = True
+    return flags
 
 
 def nearest(clusters: list[dict[str, Any]], centroid: list[float]) -> dict[str, Any] | None:
@@ -398,20 +488,45 @@ def draw_plot(plot: dict[str, Any], out_path: Path) -> None:
 # ------------------------------------------------------------------------- main
 
 
+def read_bop_scenes(root: Path, every: int, limit: int) -> list[dict[str, Any]]:
+    """BOP test scenes (root/<scene_id>/{rgb,depth,scene_camera.json,scene_gt.json}), every k-th image."""
+    frames: list[dict[str, Any]] = []
+    for scene_dir in sorted(p for p in root.iterdir() if p.is_dir() and p.name.isdigit()):
+        cams = json.loads((scene_dir / "scene_camera.json").read_text())
+        gts = json.loads((scene_dir / "scene_gt.json").read_text())
+        for img_id in sorted(int(k) for k in gts)[::every]:
+            frames.append(read_bop_frame(scene_dir, img_id, cams[str(img_id)], gts[str(img_id)]))
+            if limit and len(frames) >= limit:
+                return frames
+    return frames
+
+
 def main() -> None:
+    global STRIDE_PX, PLOT_FRAMES
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", type=Path, required=True, help="HOPE-Image split directory (scene_*/*.json)")
-    ap.add_argument("--meshes", type=Path, required=True)
+    ap.add_argument("--format", choices=("hope", "bop"), default="hope")
+    ap.add_argument("--data", type=Path, required=True, help="HOPE: image split dir; BOP: test scene root (e.g. test/)")
+    ap.add_argument("--meshes", type=Path, required=True, help="HOPE: meshes/ (.obj cm); BOP: models/ (.ply mm)")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--prefix", default="hope", help="PNG name prefix")
     ap.add_argument("--parent-lib", type=Path, default=None, help="libfulcrum_mujoco built before the rim fit (A/B)")
     ap.add_argument("--limit", type=int, default=0, help="use only the first N frames (0 = all)")
+    ap.add_argument("--every", type=int, default=1, help="BOP: keep every k-th image of each scene")
+    ap.add_argument("--stride", type=int, default=STRIDE_PX, help="stride_px passed to the native extractor")
+    ap.add_argument("--no-sweep", action="store_true", help="skip the depth noise / dropout sweep")
     args = ap.parse_args()
+    STRIDE_PX = args.stride
 
-    scene_jsons = sorted(args.data.glob("scene_*/*.json"))
-    if args.limit:
-        scene_jsons = scene_jsons[: args.limit]
     t0 = time.time()
-    frames = [read_frame(p) for p in scene_jsons]
+    if args.format == "hope":
+        scene_jsons = sorted(args.data.glob("scene_*/*.json"))
+        frames = [read_frame(p) for p in (scene_jsons[: args.limit] if args.limit else scene_jsons)]
+    else:
+        frames = read_bop_scenes(args.data, args.every, args.limit)
+        first_per_scene: dict[str, str] = {}
+        for f in frames:
+            first_per_scene.setdefault(f["name"].split("/")[0], f["name"])
+        PLOT_FRAMES = tuple(list(first_per_scene.values())[:4])
     rgbd = NativeRgbdPerception()
     parent = NativeRgbdPerception(args.parent_lib) if args.parent_lib else None
     cache: dict[str, dict[str, Any]] = {}
@@ -423,17 +538,17 @@ def main() -> None:
     base.pop("_rim_rows", None)
 
     sweep = []
-    for sigma in (3.0, 6.0, 10.0):
+    for sigma in ((3.0, 6.0, 10.0) if not args.no_sweep else ()):
         r = evaluate(frames, rgbd, args.meshes, cache, sigma_mm=sigma, seed=1)
         sweep.append(_strip(r, "noise"))
-    for drop in (0.2, 0.4, 0.6):
+    for drop in ((0.2, 0.4, 0.6) if not args.no_sweep else ()):
         r = evaluate(frames, rgbd, args.meshes, cache, drop=drop, seed=2)
         sweep.append(_strip(r, "dropout"))
 
     args.out.mkdir(parents=True, exist_ok=True)
     for name in PLOT_FRAMES:
         if name in plots:
-            draw_plot(plots[name], args.out / f"hope_{name.replace('/', '_')}.png")
+            draw_plot(plots[name], args.out / f"{args.prefix}_{name.replace('/', '_')}.png")
 
     offsets = [float(np.linalg.norm(np.asarray(o["pose"])[:3, :3] @ cache[o["class"]]["bbox_centre_cm"]))
                for f in frames for o in f["objects"]]
@@ -450,9 +565,9 @@ def main() -> None:
         "conditions": sweep,
         "seconds": round(time.time() - t0, 1),
     }
-    (args.out / "summary.json").write_text(json.dumps(summary, indent=2))
+    (args.out / f"{args.prefix}_summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps({k: summary[k] for k in ("scope", "baseline", "conditions")}, indent=1)[:6000])
-    print(f"wrote {args.out / 'summary.json'} in {summary['seconds']} s")
+    print(f"wrote {args.out} in {summary['seconds']} s")
 
 
 def _strip(r: dict[str, Any], kind: str) -> dict[str, Any]:
