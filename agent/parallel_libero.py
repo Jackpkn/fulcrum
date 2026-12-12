@@ -147,6 +147,7 @@ def _run_worker_job(job: dict[str, Any]) -> dict[str, Any]:
             pose_tolerance_m=job.get("pose_tolerance_m"),
             via_mcp=bool(job.get("via_mcp", False)),
             max_usd=float(job.get("max_usd", 4.0)),
+            perturb=job.get("perturb"),
         )
         row["worker_pid"] = os.getpid()
         return row

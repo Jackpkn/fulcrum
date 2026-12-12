@@ -24,6 +24,7 @@ from typing import Any
 from agent.async_orchestrator import EventDrivenAsyncOrchestrator
 from agent.benchmark_stats import SUMMARY_CSV_FIELDS, summarize_episodes, summary_csv_rows
 from agent.parallel_libero import McpLiberoAdapter, run_jobs_parallel
+from agent.platforms.env_perturbation import parse_perturbation
 from agent.platforms.libero_adapter import LiberoAdapter
 from agent.providers import VLMProvider, create_provider, load_env_file
 
@@ -149,8 +150,12 @@ def run_episode(
     via_mcp: bool = False,
     max_usd: float = 4.0,
     live_preview_path: Path | None = None,
+    perturb: str | None = None,
 ) -> dict[str, Any]:
-    """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`."""
+    """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`.
+
+    `perturb` (`kind:level`) changes only the simulated environment after reset; the harness never reads it.
+    """
     rec_path = (
         record_dir / f"{suite}_task_{task_id}_seed{init_state_idx}_{mode}.mp4"
         if record_dir is not None
@@ -184,6 +189,7 @@ def run_episode(
             init_state_idx=init_state_idx,
             record_path=rec_path,
             live_preview_path=live_preview_path,
+            perturb=perturb,
         )
     usage_totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     vlm_wall_s = 0.0
@@ -267,6 +273,7 @@ def run_episode(
             "budget_exhausted": budget_exhausted,
             "video_path": str(vid_info.get("path", "")) if vid_info.get("exists") else "",
             "reports": res.get("reports", []),
+            **({"perturb": perturb} if perturb else {}),
         }
     finally:
         adapter.close()
@@ -304,6 +311,11 @@ def main() -> int:
     parser.add_argument(
         "--resume", action="store_true", help="Resume from existing JSON file and skip completed (task_id, init_state, mode) rows"
     )
+    parser.add_argument(
+        "--perturb",
+        default=None,
+        help="Environment robustness perturbation kind:level, kind in camera|lighting|layout|robot_init, level in small|medium|large (LIBERO only)",
+    )
     parser.add_argument("--record-videos", action="store_true", help="Also save 1.0x MP4 per episode")
     parser.add_argument(
         "--watch",
@@ -311,6 +323,9 @@ def main() -> int:
         help="Open a live window showing what the robot sees (agentview + wrist) while episodes run; implies one worker",
     )
     args = parser.parse_args()
+    perturb_spec = parse_perturbation(args.perturb)
+    if perturb_spec is not None and (args.via_mcp or args.suite.startswith("ycb") or args.suite == "robocasa"):
+        parser.error("--perturb is supported for LIBERO suites without --via-mcp")
 
     task_ids = [task_key(t) for t in args.tasks.split(",") if t.strip()]
     if args.init_states is not None:
@@ -340,7 +355,8 @@ def main() -> int:
     slug = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in model_label)
     seeds_slug = "-".join(str(i) for i in init_states)
     mcp_tag = "_mcp" if args.via_mcp else ""
-    prefix = args.out_prefix or f"{args.suite}_seeds{seeds_slug}_{slug}{mcp_tag}_sync_vs_async"
+    perturb_tag = f"_perturb-{perturb_spec.kind}-{perturb_spec.level}" if perturb_spec is not None else ""
+    prefix = args.out_prefix or f"{args.suite}_seeds{seeds_slug}_{slug}{mcp_tag}{perturb_tag}_sync_vs_async"
     csv_path = out_dir / f"{prefix}.csv"
     summary_csv_path = out_dir / f"{prefix}_summary.csv"
     json_path = out_dir / f"{prefix}.json"
@@ -369,6 +385,8 @@ def main() -> int:
         "total_tokens",
         "video_path",
     ]
+    if perturb_spec is not None:
+        fields.append("perturb")
 
     def _flush() -> dict[str, Any]:
         summary = summarize_episodes(rows, confidence=args.confidence) if rows else {}
@@ -411,6 +429,7 @@ def main() -> int:
                         "record_dir": str(rec_dir) if rec_dir is not None else None,
                         "pose_tolerance_m": args.plan_pose_tolerance_m,
                         "via_mcp": args.via_mcp,
+                        "perturb": args.perturb,
                     }
                 )
 
@@ -492,6 +511,7 @@ def _run_or_record_error(
             via_mcp=args.via_mcp,
             max_usd=args.max_usd,
             live_preview_path=WATCH_FRAME_PATH if args.watch else None,
+            perturb=args.perturb,
         )
     except Exception as exc:
         return {
