@@ -15,6 +15,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from agent.platforms.two_arm_grasp import HOLD_KP, side_grasp_and_hold
 from agent.platforms.ycb_real_adapter import YcbRealAdapter
 
 
@@ -69,17 +72,68 @@ def run_trial(seed: int, record_video_path: str | Path | None = None) -> dict[st
         ad.close()
 
 
+def run_trial_two_arm(seed: int, record_video_path: str | Path | None = None) -> dict[str, Any]:
+    """Arm 0 side-grasps and holds the bottle body; arm 1 unscrews the cap and places it on the table."""
+    ad = YcbRealAdapter(
+        task_name="open_bottle", seed=seed, fuse_wrist_depth=False, record_video_path=record_video_path, two_arm=True
+    )
+    try:
+        bottle = _bottle_cluster(ad.observe_world())
+        ad.execute_skill("tag_object", {"cluster_id": bottle["cluster_id"], "label": "bottle"})
+        start_xyz, start_rot = ad._body_state("bottle")[0], ad._body_state("bottle")[1]
+        held = side_grasp_and_hold(ad, "bottle", arm=0)
+        if not held.get("ok"):
+            return _two_arm_result(seed, ad, held, start_xyz, start_rot, None)
+        ad.select_arm(1)
+        # The unscrewing hand is stiff while it twists: the thread's reaction otherwise drags it sideways.
+        ad.set_driven_stiffness(HOLD_KP)
+        out = ad.execute_skill("unscrew", {"label": "bottle", "body_held": True})
+        return _two_arm_result(seed, ad, held, start_xyz, start_rot, out)
+    finally:
+        ad.close()
+
+
+def _two_arm_result(
+    seed: int,
+    ad: YcbRealAdapter,
+    held: dict[str, Any],
+    start_xyz: np.ndarray,
+    start_rot: np.ndarray,
+    out: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Grade with ground truth (never used by skills): cap off and placed, and the bottle body's drift and tilt."""
+    grade = ad.grade_physics()
+    end_xyz, end_rot = ad._body_state("bottle")[0], ad._body_state("bottle")[1]
+    drift_m = float(np.linalg.norm(np.asarray(end_xyz)[:2] - np.asarray(start_xyz)[:2]))
+    tilt_deg = float(np.degrees(np.arccos(np.clip(float(end_rot[2, 2]), -1.0, 1.0))))
+    fault = (out or {}).get("fault") or ((out or {}).get("report") or {}).get("fault") or held.get("fault")
+    return {
+        "seed": seed,
+        "success": bool(grade["success"]) if out is not None else False,
+        "fault": fault,
+        "cycles": (out or {}).get("cycles"),
+        "turns": (out or {}).get("turns"),
+        "steps": ad.total_steps,
+        "bottle_drift_m": round(drift_m, 4),
+        "bottle_tilt_deg": round(tilt_deg, 2),
+        "grade": grade,
+        "_start_tilt_deg": round(float(np.degrees(np.arccos(np.clip(float(start_rot[2, 2]), -1.0, 1.0)))), 2),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Unscrew probe on the primitive bottle (no LLM)")
     parser.add_argument("--seeds", default="0-4")
     parser.add_argument("--video", default=None, help="record an MP4 of the first seed")
     parser.add_argument("--json-out", default=None)
+    parser.add_argument("--two-arm", action="store_true", help="arm 0 holds the bottle, arm 1 unscrews")
     args = parser.parse_args()
     results: list[dict[str, Any]] = []
     for i, seed in enumerate(_parse_seeds(args.seeds)):
-        res = run_trial(seed, record_video_path=args.video if (i == 0 and args.video) else None)
+        video = args.video if (i == 0 and args.video) else None
+        res = run_trial_two_arm(seed, record_video_path=video) if args.two_arm else run_trial(seed, record_video_path=video)
         results.append(res)
-        print(json.dumps({k: res[k] for k in ("seed", "success", "fault", "cycles", "turns", "preload_n", "steps")}), flush=True)
+        print(json.dumps({k: res.get(k) for k in ("seed", "success", "fault", "cycles", "turns", "preload_n", "steps", "bottle_drift_m", "bottle_tilt_deg")}, default=str), flush=True)
     n = len(results)
     wins = sum(r["success"] for r in results)
     print(f"success {wins}/{n}")

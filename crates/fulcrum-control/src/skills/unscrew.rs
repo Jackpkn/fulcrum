@@ -48,6 +48,8 @@ const MAX_SPINS: u32 = 6;
 const APPROACH_M: f64 = 0.10;
 /// Clearance above the grasp point while the open hand unwinds (the hand must not drag on the cap).
 const UNWIND_CLEAR_M: f64 = 0.03;
+/// The thread counts as run out only once the cap has risen at least this fraction of pitch x total turns.
+const OPEN_RISE_FRAC: f64 = 0.8;
 /// Judged over a whole ratchet cycle: the thread must rise at least this fraction of pitch x turns.
 const CYCLE_RISE_FRAC: f64 = 0.25;
 /// Force loop on the press: each segment moves the press depth by this share of the force error over stiffness.
@@ -165,6 +167,16 @@ pub struct Unscrew {
     unwind_step: f64,
     unwind_yaw0: f64,
     press_measured_n: f64,
+    /// The bottle is held by another arm, so the base cannot spin under the thread and friction with the table
+    /// is not what resists the thread torque.
+    body_held: bool,
+    /// A cycle ended with the moment dropped and the grip holding: the thread may have run out. Confirmed
+    /// (or refuted) by the cap's perceived rise once the jaws release and the cap is seen from above.
+    open_candidate: bool,
+    open_confirmed: bool,
+    /// Perceived cap top and accumulated turns at the first re-perception after a release. The start-of-program
+    /// perception reads the cap from a different viewpoint and is not comparable, so the rise is taken from here.
+    rise_base: Option<(f64, f64)>,
 }
 
 impl Unscrew {
@@ -209,6 +221,13 @@ impl Unscrew {
             unwind_step: 0.0,
             unwind_yaw0: 0.0,
             press_measured_n: 0.0,
+            body_held: a
+                .get("body_held")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            open_candidate: false,
+            open_confirmed: false,
+            rise_base: None,
             inp,
         }
     }
@@ -328,7 +347,7 @@ impl Unscrew {
         self.cap = Some(cap);
         self.top0 = top;
         self.top = top;
-        self.grasp_z = top - 0.5 * radius_m;
+        self.grasp_z = top - radius_m;
         self.arm_yaw_prev = out.arm.ee_yaw;
         self.yaw = out.arm.ee_yaw;
         self.yaw_start = self.yaw;
@@ -428,7 +447,27 @@ impl Unscrew {
             c.center = center;
             c.top_z = top;
             self.cap = Some(c);
-            self.grasp_z = top - 0.5 * c.radius_m;
+            self.top = top;
+            self.grasp_z = top - c.radius_m;
+        }
+        let (base_top, base_turns) = *self.rise_base.get_or_insert((self.top, self.turns));
+        if self.open_candidate {
+            self.open_candidate = false;
+            // Open only if the cap has risen by the thread's pitch per turn since the baseline, perceived from
+            // above with the jaws released (not the hand's height, which the press and the wrist also move).
+            let turns_since = self.turns - base_turns;
+            let rise = self.top - base_top;
+            self.open_confirmed = turns_since > 0.0
+                && self
+                    .pitch_m
+                    .is_some_and(|p| rise >= OPEN_RISE_FRAC * p * turns_since);
+        }
+        if self.open_confirmed {
+            let xyz = self.grasp_xyz(c);
+            return self.go(
+                vec![mv(xyz, Some(self.yaw), None, true, limits(Some(60), None))],
+                Stage::Regripping,
+            );
         }
         let clear = self.ee_xyz(
             [c.center[0], c.center[1], self.grasp_z + UNWIND_CLEAR_M],
@@ -510,6 +549,9 @@ impl Unscrew {
             );
         }
         self.track(out.arm);
+        if self.open_confirmed {
+            return self.lift_off();
+        }
         let kp = self.kp_n_per_m.unwrap_or(1.0);
         // Hold the hand where the grip took the cap: a lateral target from a perception estimate would drag the
         // bottle across the table as the arm settles.
@@ -622,10 +664,17 @@ impl Unscrew {
         let peak_before = self.peak_nm;
         self.peak_nm = self.peak_nm.max(moment);
 
-        // Open: the hand has risen with the cap since the start, and the resisting moment has fallen away.
-        if self.ee_z_now - self.ee_z_start > 0.0 && peak_before > 0.0 && moment < 0.5 * peak_before
-        {
-            return self.lift_off();
+        // Open: the thread has run out. The cap must have risen the full thread length, which is pitch x turns
+        // from the start, and the jaws must still hold it. A moment drop alone is a slip or a spinning bottle.
+        // `turns` is the accumulated thread turn (the unwinds do not count), in revolutions.
+        let rise_total = self.ee_z_now - self.ee_z_start;
+        let grip_holds = out.arm.jaw_width_m >= c.radius_m;
+        let thread_run_out = self
+            .pitch_m
+            .is_some_and(|p| rise_total >= OPEN_RISE_FRAC * p * self.turns);
+        if thread_run_out && grip_holds && peak_before > 0.0 && moment < 0.5 * peak_before {
+            self.open_candidate = true;
+            return self.end_of_cycle();
         }
 
         // Bottle yield: the moment reads the base's capacity at the measured press force, so the bottle spins.
@@ -633,7 +682,7 @@ impl Unscrew {
             return self.protocol();
         };
         let base = base_capacity_nm(self.mu, self.mass_kg, press, cap.body_radius_m);
-        if self.seg_turned.abs() > 1e-3 && moment >= BASE_YIELD_FRAC * base {
+        if !self.body_held && self.seg_turned.abs() > 1e-3 && moment >= BASE_YIELD_FRAC * base {
             self.spins += 1;
             if self.spins > MAX_SPINS {
                 return self.fail_stage(
@@ -657,7 +706,8 @@ impl Unscrew {
     fn end_of_cycle(&mut self) -> Step {
         let turned = self.yaw - self.cycle_yaw0;
         let rise = self.ee_z_now - self.cycle_z0;
-        if turned.abs() >= TWIST_SEGMENT_RAD && rise > 0.0 {
+        // The pitch is measured once, on the first cycle (before any slip is possible to confuse it), and then kept.
+        if self.pitch_m.is_none() && turned.abs() >= TWIST_SEGMENT_RAD && rise > 0.0 {
             self.pitch_m = Some(rise * TAU / turned.abs());
         }
         let stuck = turned.abs() >= TWIST_SEGMENT_RAD

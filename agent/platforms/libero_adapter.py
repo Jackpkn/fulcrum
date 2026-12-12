@@ -263,6 +263,10 @@ class LiberoAdapter(PlatformAdapter):
         self._contact_auditor = slot["contact_auditor"]
         self._gripper_cmd = float(slot["gripper_cmd"])
 
+    def set_driven_stiffness(self, kp: float | None) -> None:
+        """Stiffen (or restore, with `None`) the task-space gain of the arm the skills drive, critically damped."""
+        self._apply_arm_kp(self._robot_index, kp)
+
     def _apply_arm_kp(self, idx: int, kp: float | None) -> None:
         """Set arm `idx`'s task-space stiffness (critically damped); `None` restores its controller's base gains."""
         ctrl = self._env.env.robots[idx].controller
