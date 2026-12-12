@@ -25,7 +25,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from agent.episodic_memory import EpisodicMemoryGraph
-from agent.platforms.arm_collision import compute_visual_sig_py
+from agent.platforms.tag_tracker import visual_signature
 from agent.platforms.base import (
     NativeRgbdPerception,
     PlatformAdapter,
@@ -304,7 +304,7 @@ class HardwareRgbdArmAdapter(PlatformAdapter):
             cl = next((c for c in self._last_clusters if c["cluster_id"] == cid), None)
             if cl is None:
                 return {"ok": False, "fault": {"kind": "InvalidTarget"}}
-            sig = compute_visual_sig_py(cl["centroid"], cl["half_extents"], cl.get("mean_rgb"), cl.get("rgb_std"))
+            sig = visual_signature(cl["centroid"], cl["half_extents"], cl.get("mean_rgb"), cl.get("rgb_std"))
             self._tags[str(args["label"])] = {
                 "pos_world": list(cl["centroid"]),
                 "half_extents": list(cl["half_extents"]),

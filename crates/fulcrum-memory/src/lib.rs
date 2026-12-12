@@ -24,8 +24,9 @@ pub use registry::{
 };
 pub use skill_cache::SkillCache;
 pub use tracker::{
-    LiveDisturbanceTracker, ObservedCluster, compute_shape_signature, compute_visual_signature,
-    compute_visual_signature_with_contrast, signature_l2, sort3_extents_desc,
+    ClusterObservation, LiveDisturbanceTracker, ObservedCluster, RelockState, TagObservation,
+    compute_shape_signature, compute_visual_signature, compute_visual_signature_with_contrast,
+    relock_tags, signature_l2, sort3_extents_desc,
 };
 pub use visibility::VisibilityGrid;
 

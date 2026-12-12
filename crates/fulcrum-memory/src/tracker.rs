@@ -433,3 +433,333 @@ mod tests {
         assert!(signature_l2(&s_solid, &s_patterned) > 0.04);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Cluster re-lock for adapters that track labelled objects as per-frame RGB-D clusters (LIBERO).
+// ---------------------------------------------------------------------------------------------
+
+/// Tag flags for [`TagObservation::flags`].
+pub const TAG_REGION_ANCHOR: u32 = 1;
+pub const TAG_CONTAINER: u32 = 2;
+pub const TAG_HELD: u32 = 4;
+
+/// Pass-1 local re-lock radius (m); tighter for `box_uv` sub-region anchors.
+const RELOCK_RADIUS_M: f32 = 0.10;
+const RELOCK_REGION_RADIUS_M: f32 = 0.06;
+/// Largest-extent ratio a re-lock may accept (sorted dims are topple-invariant).
+const SIZE_RATIO_RANGE: (f32, f32) = (0.55, 1.8);
+/// Footprint ratio a region anchor may accept.
+const REGION_FOOTPRINT_RANGE: (f32, f32) = (0.45, 1.8);
+const LOCAL_MAX_SIG_ERR: f32 = 0.065;
+const LOCAL_SIG_WEIGHT: f32 = 0.8;
+const GLOBAL_MAX_SIG_ERR: f32 = 0.036;
+/// A global re-ID is ambiguous when the runner-up is within this factor / margin of the best.
+const GLOBAL_AMBIGUITY_RATIO: f32 = 1.35;
+const GLOBAL_AMBIGUITY_MARGIN: f32 = 0.008;
+/// Margin (m) added to a cluster box when testing whether it encloses a tracked object.
+const ENCLOSE_MARGIN_M: f32 = 0.01;
+
+/// A labelled object's last known state.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TagObservation {
+    pub pos: [f32; 3],
+    pub half_extents: [f32; 3],
+    /// `[w, x, y, z]`.
+    pub quat: [f32; 4],
+    pub signature: [f32; 8],
+    pub flags: u32,
+}
+
+/// One fresh RGB-D cluster. `rgb_std` is NaN when unknown; `has_rgb == 0` when colour is unknown.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ClusterObservation {
+    pub centroid: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub quat: [f32; 4],
+    pub mean_rgb: [f32; 3],
+    pub rgb_std: f32,
+    pub has_rgb: u32,
+}
+
+impl ClusterObservation {
+    pub fn signature(&self) -> [f32; 8] {
+        let rgb = (self.has_rgb != 0).then_some(self.mean_rgb);
+        let std = (!self.rgb_std.is_nan()).then_some(self.rgb_std);
+        compute_visual_signature_with_contrast(self.centroid, self.half_extents, rgb, std)
+    }
+
+    /// Whether world point `p` lies inside this cluster's yaw-oriented box (plus margin).
+    fn encloses(&self, p: [f32; 3]) -> bool {
+        let q = self.quat;
+        let yaw = 2.0 * q[3].atan2(q[0]);
+        let (sy, cy) = yaw.sin_cos();
+        let d = [
+            p[0] - self.centroid[0],
+            p[1] - self.centroid[1],
+            p[2] - self.centroid[2],
+        ];
+        let local = [d[0] * cy + d[1] * sy, -d[0] * sy + d[1] * cy, d[2]];
+        (0..3).all(|a| local[a].abs() <= self.half_extents[a] + ENCLOSE_MARGIN_M)
+    }
+}
+
+/// Re-lock outcome per tag.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelockState {
+    Unmatched = 0,
+    Matched = 1,
+    /// The tag sits inside a cluster that encloses 2+ tags (e.g. bowl inside drawer): keep last pose.
+    Merged = 2,
+}
+
+fn max3(v: [f32; 3]) -> f32 {
+    v[0].max(v[1]).max(v[2])
+}
+
+fn ratio_in(r: f32, range: (f32, f32)) -> bool {
+    (range.0..=range.1).contains(&r)
+}
+
+/// Match labelled tags to fresh clusters: composite-cluster detection, then a local spatial +
+/// signature re-lock, then a workspace-wide signature re-ID for movable non-container items.
+/// Returns, per tag, the matched cluster index (or -1) and its [`RelockState`].
+pub fn relock_tags(
+    tags: &[TagObservation],
+    clusters: &[ClusterObservation],
+) -> Vec<(i32, RelockState)> {
+    let sigs: Vec<[f32; 8]> = clusters.iter().map(ClusterObservation::signature).collect();
+    let mut used = vec![false; clusters.len()];
+    let mut out = vec![(-1i32, RelockState::Unmatched); tags.len()];
+
+    for (ci, c) in clusters.iter().enumerate() {
+        let inside: Vec<usize> = (0..tags.len())
+            .filter(|&t| tags[t].flags & TAG_HELD == 0 && c.encloses(tags[t].pos))
+            .collect();
+        if inside.len() >= 2 {
+            used[ci] = true;
+            for t in inside {
+                out[t].1 = RelockState::Merged;
+            }
+        }
+    }
+
+    let mut unmatched = Vec::new();
+    for (ti, tag) in tags.iter().enumerate() {
+        if out[ti].1 == RelockState::Merged {
+            continue;
+        }
+        let region = tag.flags & TAG_REGION_ANCHOR != 0;
+        let radius = if region {
+            RELOCK_REGION_RADIUS_M
+        } else {
+            RELOCK_RADIUS_M
+        };
+        let ref_xy = tag.half_extents[0].max(tag.half_extents[1]).max(0.01);
+        let ref_max = max3(tag.half_extents).max(1e-4);
+        let mut best: Option<(usize, f32)> = None;
+        for (ci, c) in clusters.iter().enumerate() {
+            if used[ci] {
+                continue;
+            }
+            let d = (0..3)
+                .map(|a| (c.centroid[a] - tag.pos[a]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            if d >= radius {
+                continue;
+            }
+            let c_xy = c.half_extents[0].max(c.half_extents[1]).max(0.01);
+            if region && !ratio_in(c_xy / ref_xy, REGION_FOOTPRINT_RANGE) {
+                continue;
+            }
+            if !ratio_in(max3(c.half_extents) / ref_max, SIZE_RATIO_RANGE) {
+                continue;
+            }
+            let err = signature_l2(&tag.signature, &sigs[ci]);
+            if err > LOCAL_MAX_SIG_ERR {
+                continue;
+            }
+            let score = d + LOCAL_SIG_WEIGHT * err;
+            if best.is_none_or(|(_, s)| score < s) {
+                best = Some((ci, score));
+            }
+        }
+        match best {
+            Some((ci, _)) => {
+                used[ci] = true;
+                out[ti] = (ci as i32, RelockState::Matched);
+            }
+            None => unmatched.push(ti),
+        }
+    }
+
+    for ti in unmatched {
+        let tag = &tags[ti];
+        if tag.flags & (TAG_REGION_ANCHOR | TAG_CONTAINER) != 0 {
+            continue; // stationary containers and sub-regions never teleport while occluded
+        }
+        let (mut best_i, mut best, mut second) = (None, f32::MAX, f32::MAX);
+        for (ci, sig) in sigs.iter().enumerate() {
+            if used[ci] {
+                continue;
+            }
+            let err = signature_l2(&tag.signature, sig);
+            if err < best {
+                (second, best, best_i) = (best, err, Some(ci));
+            } else if err < second {
+                second = err;
+            }
+        }
+        let Some(ci) = best_i else { continue };
+        let ambiguous = second < f32::MAX
+            && second < (best * GLOBAL_AMBIGUITY_RATIO).max(best + GLOBAL_AMBIGUITY_MARGIN);
+        if best <= GLOBAL_MAX_SIG_ERR && !ambiguous {
+            used[ci] = true;
+            out[ti] = (ci as i32, RelockState::Matched);
+        }
+    }
+    out
+}
+
+/// C ABI for [`relock_tags`]: writes `out_cluster[n_tags]` and `out_state[n_tags]`. Returns 0, or -1.
+///
+/// # Safety
+/// Pointers must hold the documented lengths (`clusters` may be null when `n_clusters == 0`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_relock_tags(
+    tags: *const TagObservation,
+    n_tags: u32,
+    clusters: *const ClusterObservation,
+    n_clusters: u32,
+    out_cluster: *mut i32,
+    out_state: *mut u8,
+) -> i32 {
+    if (n_tags > 0 && (tags.is_null() || out_cluster.is_null() || out_state.is_null()))
+        || (n_clusters > 0 && clusters.is_null())
+    {
+        return -1;
+    }
+    let tags = if n_tags == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(tags, n_tags as usize) }
+    };
+    let clusters = if n_clusters == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(clusters, n_clusters as usize) }
+    };
+    for (i, (ci, st)) in relock_tags(tags, clusters).into_iter().enumerate() {
+        unsafe {
+            *out_cluster.add(i) = ci;
+            *out_state.add(i) = st as u8;
+        }
+    }
+    0
+}
+
+/// C ABI for [`compute_visual_signature_with_contrast`]. `mean_rgb` may be null; `rgb_std` NaN = unknown.
+///
+/// # Safety
+/// `centroid`, `half_extents` hold 3 values, `mean_rgb` 3 (or null), `out` 8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_visual_signature(
+    centroid: *const f32,
+    half_extents: *const f32,
+    mean_rgb: *const f32,
+    rgb_std: f32,
+    out: *mut f32,
+) -> i32 {
+    if centroid.is_null() || half_extents.is_null() || out.is_null() {
+        return -1;
+    }
+    let read3 = |p: *const f32| {
+        let s = unsafe { std::slice::from_raw_parts(p, 3) };
+        [s[0], s[1], s[2]]
+    };
+    let rgb = (!mean_rgb.is_null()).then(|| read3(mean_rgb));
+    let std = (!rgb_std.is_nan()).then_some(rgb_std);
+    let sig =
+        compute_visual_signature_with_contrast(read3(centroid), read3(half_extents), rgb, std);
+    unsafe { std::slice::from_raw_parts_mut(out, 8) }.copy_from_slice(&sig);
+    0
+}
+
+#[cfg(test)]
+mod relock_tests {
+    use super::*;
+
+    fn cluster(c: [f32; 3], he: [f32; 3]) -> ClusterObservation {
+        ClusterObservation {
+            centroid: c,
+            half_extents: he,
+            quat: [1.0, 0.0, 0.0, 0.0],
+            mean_rgb: [0.0; 3],
+            rgb_std: f32::NAN,
+            has_rgb: 0,
+        }
+    }
+
+    fn tag_from(c: &ClusterObservation, flags: u32) -> TagObservation {
+        TagObservation {
+            pos: c.centroid,
+            half_extents: c.half_extents,
+            quat: c.quat,
+            signature: c.signature(),
+            flags,
+        }
+    }
+
+    #[test]
+    fn local_relock_follows_a_small_move_and_rejects_size_change() {
+        let before = cluster([0.4, 0.0, 0.05], [0.03, 0.03, 0.05]);
+        let tag = tag_from(&before, 0);
+        let moved = cluster([0.43, 0.01, 0.05], [0.03, 0.03, 0.05]);
+        let grown = cluster([0.41, 0.0, 0.05], [0.09, 0.09, 0.05]);
+        assert_eq!(
+            relock_tags(&[tag], &[grown, moved]),
+            vec![(1, RelockState::Matched)]
+        );
+        assert_eq!(
+            relock_tags(&[tag], &[grown]),
+            vec![(-1, RelockState::Unmatched)]
+        );
+    }
+
+    #[test]
+    fn composite_cluster_marks_members_merged() {
+        let bowl = tag_from(&cluster([0.40, 0.00, 0.05], [0.05, 0.05, 0.03]), 0);
+        let drawer = tag_from(
+            &cluster([0.41, 0.01, 0.06], [0.12, 0.15, 0.06]),
+            TAG_CONTAINER,
+        );
+        let blob = cluster([0.405, 0.005, 0.06], [0.13, 0.16, 0.07]);
+        assert_eq!(
+            relock_tags(&[bowl, drawer], &[blob]),
+            vec![(-1, RelockState::Merged); 2]
+        );
+    }
+
+    #[test]
+    fn global_reid_skips_containers_and_ambiguous_twins() {
+        let can = tag_from(&cluster([0.0, 0.3, 0.05], [0.03, 0.03, 0.05]), 0);
+        let far = cluster([0.5, -0.3, 0.05], [0.03, 0.03, 0.05]);
+        assert_eq!(relock_tags(&[can], &[far]), vec![(0, RelockState::Matched)]);
+        let container = TagObservation {
+            flags: TAG_CONTAINER,
+            ..can
+        };
+        assert_eq!(
+            relock_tags(&[container], &[far]),
+            vec![(-1, RelockState::Unmatched)]
+        );
+        let twin = cluster([0.5, 0.3, 0.05], [0.03, 0.03, 0.05]);
+        assert_eq!(
+            relock_tags(&[can], &[far, twin]),
+            vec![(-1, RelockState::Unmatched)]
+        );
+    }
+}

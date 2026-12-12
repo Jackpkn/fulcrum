@@ -1,6 +1,6 @@
 """Unit and live cross-process tests for Fulcrum's advanced capabilities:
   - Persistent 3D Object Permanence & Episodic Memory (`EpisodicMemoryGraph`)
-  - 3D Topple-Invariant & Chromatic-Contrast Re-ID (`compute_visual_sig_py`)
+  - 3D Topple-Invariant & Chromatic-Contrast Re-ID (`visual_signature`)
   - Lateral Detour Planning & Blocker Auto-Parking (`planner_bridge`)
   - Physical Robot Safety Invariants (`HardwareRgbdArmAdapter`)
   - AST-Sandboxed Executable Composite-Skill RSI (`CodeRsiEvolutionLoop`)
@@ -22,7 +22,7 @@ from agent.binomial_stats import BinomialTally
 from agent.bimanual_mcp import BimanualMcpSession
 from agent.episodic_memory import EpisodicMemoryGraph
 from agent.mcp_server import handle_rpc
-from agent.platforms.arm_collision import compute_visual_sig_py
+from agent.platforms.tag_tracker import visual_signature
 from agent.platforms.base import RgbdFrame, RobotProfile
 from agent.platforms.hardware_adapter import (
     HARD_CEILING_JOINT_VEL_RAD_S,
@@ -87,8 +87,8 @@ def test_episodic_object_permanence_closed_container_and_demo_rules() -> None:
 
 
 def test_topple_invariant_visual_signature_and_lateral_detour_planner() -> None:
-    s_upright = compute_visual_sig_py([0.3, 0.1, 0.08], [0.032, 0.032, 0.075], [0.8, 0.2, 0.1], 0.05)
-    s_toppled = compute_visual_sig_py([0.4, -0.1, 0.035], [0.075, 0.032, 0.032], [0.8, 0.2, 0.1], 0.05)
+    s_upright = visual_signature([0.3, 0.1, 0.08], [0.032, 0.032, 0.075], [0.8, 0.2, 0.1], 0.05)
+    s_toppled = visual_signature([0.4, -0.1, 0.035], [0.075, 0.032, 0.032], [0.8, 0.2, 0.1], 0.05)
     assert float(np.linalg.norm(s_upright - s_toppled)) < 1e-6
 
     # Straight chord along y=0 is blocked by a tall pillar at (0.45, 0.0) at ALL heights; lateral arc clears it!
