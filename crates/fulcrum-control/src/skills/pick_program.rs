@@ -209,7 +209,7 @@ pub struct PickProgram {
 }
 
 /// Yaw that grips an elongated object across its minor axis.
-fn auto_yaw(obj: &ObjectView, home_yaw: f64) -> f64 {
+pub(crate) fn auto_yaw(obj: &ObjectView, home_yaw: f64) -> f64 {
     let [qw, _, _, qz] = obj.quat_world;
     let mut major = 2.0 * qz.atan2(qw);
     if obj.half_extents[1] > obj.half_extents[0] + 1e-4 {

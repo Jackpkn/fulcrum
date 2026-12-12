@@ -16,7 +16,7 @@ import mujoco
 import numpy as np
 
 from agent.platforms.base import NATIVE_LIB, native_lib_path
-from agent.platforms.rgbd_geometry import build_ee_rot
+from agent.platforms.rgbd_geometry import build_ee_rot, frame_points_world, leading_face_offset
 from agent.platforms.wrist_servo import compute_wrist_servo_xy_correction
 
 if TYPE_CHECKING:
@@ -130,6 +130,22 @@ def _external_joint_torques(adapter: LiberoAdapter) -> dict[str, Any]:
     return {"kind": "joint_torques", "tau_ext": tau[dofs].tolist(), "jacobian": jac.reshape(-1).tolist()}
 
 
+def _capture(adapter: LiberoAdapter) -> Any:
+    return adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
+
+
+def _overhead_points(adapter: LiberoAdapter, prim: dict[str, Any]) -> dict[str, Any]:
+    pts = frame_points_world(_capture(adapter))
+    u = np.asarray(prim["dir"], dtype=np.float64)
+    rel = pts - np.asarray(prim["origin"], dtype=np.float64)
+    t = rel @ u
+    lateral = np.abs(rel @ np.array([-u[1], u[0], 0.0], dtype=np.float64))
+    hit = (t > 0.0) & (t <= float(prim["max_t_m"])) & (lateral <= float(prim["half_width_m"]))
+    hit &= rel[:, 2] >= float(prim["min_dz_m"])
+    count = int(hit.sum())
+    return {"kind": "overhead", "count": count, "t_p2": float(np.percentile(t[hit], 2.0)) if count else None}
+
+
 def _check_path(adapter: LiberoAdapter, prim: dict[str, Any]) -> dict[str, Any]:
     wrists = prim.get("wrists")
     res = adapter._get_fk_guard().check_so3_trajectory(
@@ -183,6 +199,26 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
         adapter._last_ov_frame = adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
     elif op == "check_path":
         return _check_path(adapter, prim)
+    elif op == "idle":
+        adapter._set_audit_context(active_target=None, phase="idle")
+    elif op == "observe_world":
+        adapter.observe_world()
+    elif op == "record_frame":
+        adapter._record_current_frame(force=True)
+    elif op == "face_offset":
+        value = leading_face_offset(
+            _capture(adapter),
+            np.asarray(prim["anchor"], dtype=np.float64),
+            np.asarray(prim["dir"], dtype=np.float64),
+            lead_in_m=float(prim["lead_in_m"]),
+            reach_m=float(prim["reach_m"]),
+        )
+        return {"kind": "measured", "value": value}
+    elif op == "overhead_points":
+        return _overhead_points(adapter, prim)
+    elif op == "capsules_at_pose":
+        caps, names = adapter._get_fk_guard().capsules_at_pose(np.asarray(prim["xyz"], dtype=np.float64), _wrist_rot(prim["wrist"]))
+        return {"kind": "capsules", "caps": np.asarray(caps, dtype=np.float64).tolist(), "names": list(names)}
     elif op == "measure_payload":
         return _external_joint_torques(adapter)
     elif op == "move_to":

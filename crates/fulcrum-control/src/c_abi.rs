@@ -117,6 +117,7 @@ pub unsafe extern "C" fn fulcrum_blend_corners(
 // Skill programs (`skills::program`): JSON in / JSON out, one primitive per call.
 // ---------------------------------------------------------------------------------------------
 
+use crate::skills::contact_program::{ContactInput, PressOrTwist, Pull, Push};
 use crate::skills::pick_program::{PickInput, QueuedPick};
 use crate::skills::program::{Outcome, SkillProgram, Step};
 use std::ffi::CStr;
@@ -177,6 +178,17 @@ pub unsafe extern "C" fn fulcrum_skill_start(
             Ok(i) => Box::new(QueuedPick::new(i)),
             Err(e) => return fail(format!("invalid pick input: {e}")),
         },
+        "push" | "press" | "twist" | "pull_articulated" => {
+            match serde_json::from_str::<ContactInput>(input) {
+                Ok(i) => match name {
+                    "push" => Box::new(Push::new(i)),
+                    "press" => Box::new(PressOrTwist::press(i)),
+                    "twist" => Box::new(PressOrTwist::twist(i)),
+                    _ => Box::new(Pull::new(i)),
+                },
+                Err(e) => return fail(format!("invalid {name} input: {e}")),
+            }
+        }
         other => return fail(format!("unknown skill program {other:?}")),
     };
     Box::into_raw(Box::new(SkillHandle {

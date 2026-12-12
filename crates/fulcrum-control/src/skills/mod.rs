@@ -1,5 +1,6 @@
 pub mod advance;
 pub mod carry;
+pub mod contact_program;
 pub mod executor;
 pub mod flip;
 pub mod pick;

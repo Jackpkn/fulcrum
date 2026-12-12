@@ -122,6 +122,34 @@ pub enum Primitive {
     },
     /// Refresh the main depth image used by clearance checks.
     CaptureScene,
+    /// Audit phase "idle" with no active target.
+    Idle,
+    /// Re-observe the scene (refresh tracked objects).
+    ObserveWorld,
+    /// Force-record the current camera frame.
+    RecordFrame,
+    /// Fresh depth: signed offset along `dir` (relative to `anchor`) of the first surface met when
+    /// marching from `anchor - dir * lead_in_m` up to `reach_m` past the anchor.
+    FaceOffset {
+        anchor: [f64; 3],
+        dir: [f64; 3],
+        lead_in_m: f64,
+        reach_m: f64,
+    },
+    /// Fresh depth: points ahead of `origin` along `dir` (0 < t <= `max_t_m`), within `half_width_m`
+    /// laterally and at least `min_dz_m` above `origin`; returns their count and 2nd-percentile `t`.
+    OverheadPoints {
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_t_m: f64,
+        half_width_m: f64,
+        min_dz_m: f64,
+    },
+    /// Robot collision capsules after IK to the EE pose (no motion).
+    CapsulesAtPose {
+        xyz: [f64; 3],
+        wrist: WristPose,
+    },
     /// Read the arm's external joint torques and end-effector Jacobian (no motion).
     MeasurePayload,
     /// Collision-check a wrist path without moving. `wrists` (one per waypoint) set the orientation
@@ -159,6 +187,19 @@ pub enum PrimitiveResult {
     PathCheck {
         ok: bool,
         detail: Value,
+    },
+    /// A scalar perception measurement (`None` = not observed).
+    Measured {
+        value: Option<f64>,
+    },
+    Overhead {
+        count: u64,
+        t_p2: Option<f64>,
+    },
+    /// Capsules `[ax, ay, az, bx, by, bz, radius]` with their link names.
+    Capsules {
+        caps: Vec<[f64; 7]>,
+        names: Vec<String>,
     },
     /// External joint torques and the `6 x dof` EE Jacobian (row-major, linear rows first).
     JointTorques {
