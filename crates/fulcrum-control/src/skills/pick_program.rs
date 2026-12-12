@@ -6,7 +6,7 @@ use crate::motion::estimate_payload_mass_kg;
 use crate::skills::plate_scoop::ScoopPick;
 use crate::skills::program::{
     HeldUpdate, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, WristPose,
-    wrap_angle, yaw_near_home,
+    measured_payload_kg, wrap_angle, yaw_near_home,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -120,6 +120,7 @@ enum Stage {
     Descend,
     Close,
     Lift,
+    Weigh,
     ReleaseEmpty,
     Finished,
 }
@@ -749,11 +750,18 @@ impl SkillProgram for QueuedPick {
                         ],
                     );
                 }
+                pg.stage = Stage::Weigh;
+                emit(&mut self.queue, vec![Primitive::MeasurePayload])
+            }
+            (Stage::Weigh, Some((_, result))) => {
                 pg.stage = Stage::Finished;
-                let report = pg.report();
+                let mass = measured_payload_kg(result).map(|m| m.max(0.0));
+                let mut report = pg.report();
+                report["payload_mass_kg"] = json!(mass.map(|m| (m * 1e3).round() / 1e3));
                 let held = HeldUpdate {
                     label: pg.input.label.clone(),
-                    initial_jaw_width_m: Some(arm.jaw_width_m),
+                    initial_jaw_width_m: Some(pg.jaw_after_lift),
+                    payload_mass_kg: mass,
                     ..Default::default()
                 };
                 Step::Done {

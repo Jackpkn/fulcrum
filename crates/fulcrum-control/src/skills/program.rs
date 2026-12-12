@@ -122,6 +122,8 @@ pub enum Primitive {
     },
     /// Refresh the main depth image used by clearance checks.
     CaptureScene,
+    /// Read the arm's external joint torques and end-effector Jacobian (no motion).
+    MeasurePayload,
     /// Collision-check a wrist path without moving. `wrists` (one per waypoint) set the orientation
     /// per waypoint; otherwise it is interpolated from `start` to `end`.
     CheckPath {
@@ -157,6 +159,11 @@ pub enum PrimitiveResult {
     PathCheck {
         ok: bool,
         detail: Value,
+    },
+    /// External joint torques and the `6 x dof` EE Jacobian (row-major, linear rows first).
+    JointTorques {
+        tau_ext: Vec<f64>,
+        jacobian: Vec<f64>,
     },
 }
 
@@ -227,4 +234,20 @@ pub fn yaw_near_home(raw: f64, home_yaw: f64) -> f64 {
     } else {
         alt
     }
+}
+
+/// Weigh the held load from a `MeasurePayload` result; `None` when the platform has no torque sensing.
+pub fn measured_payload_kg(result: &PrimitiveResult) -> Option<f64> {
+    let PrimitiveResult::JointTorques { tau_ext, jacobian } = result else {
+        return None;
+    };
+    let dof = tau_ext.len();
+    if dof == 0 || jacobian.len() != 6 * dof {
+        return None;
+    }
+    let jac = nalgebra::DMatrix::from_row_slice(6, dof, jacobian);
+    crate::motion::payload_mass_from_joint_torques(
+        &jac,
+        &nalgebra::DVector::from_column_slice(tau_ext),
+    )
 }

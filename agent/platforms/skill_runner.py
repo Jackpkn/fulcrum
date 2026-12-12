@@ -12,6 +12,7 @@ from functools import lru_cache
 import json
 from typing import TYPE_CHECKING, Any
 
+import mujoco
 import numpy as np
 
 from agent.platforms.base import NATIVE_LIB, native_lib_path
@@ -108,6 +109,27 @@ def _wrist_rot(w: dict[str, Any]) -> np.ndarray:
     return build_ee_rot(float(w["yaw_rad"]), float(w.get("tilt_deg") or 0.0), float(w.get("tilt_dir_rad", 0.0)))
 
 
+def _external_joint_torques(adapter: LiberoAdapter) -> dict[str, Any]:
+    """Arm external joint torques and EE Jacobian: the simulator's analogue of a torque-sensing arm.
+
+    `tau_ext = M qacc + bias - actuator - passive - joint_friction` is the generalized force the
+    environment (the held load) applies to the arm joints. Rust turns it into the payload mass.
+    """
+    sim = adapter._env.env.sim
+    m, d = sim.model._model, sim.data._data
+    dofs = np.asarray(adapter._env.env.robots[0]._ref_joint_vel_indexes)
+    m_qacc = np.zeros(m.nv)
+    mujoco.mj_mulM(m, d, m_qacc, d.qacc)
+    friction = np.zeros(m.nv)
+    rows = d.efc_type[: d.nefc] == mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF
+    np.add.at(friction, d.efc_id[: d.nefc][rows], d.efc_force[: d.nefc][rows])
+    tau = m_qacc + d.qfrc_bias - d.qfrc_actuator - d.qfrc_passive - friction
+    jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+    mujoco.mj_jacSite(m, d, jacp, jacr, adapter._grip_site_id)
+    jac = np.vstack([jacp[:, dofs], jacr[:, dofs]])
+    return {"kind": "joint_torques", "tau_ext": tau[dofs].tolist(), "jacobian": jac.reshape(-1).tolist()}
+
+
 def _check_path(adapter: LiberoAdapter, prim: dict[str, Any]) -> dict[str, Any]:
     wrists = prim.get("wrists")
     res = adapter._get_fk_guard().check_so3_trajectory(
@@ -161,6 +183,8 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
         adapter._last_ov_frame = adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
     elif op == "check_path":
         return _check_path(adapter, prim)
+    elif op == "measure_payload":
+        return _external_joint_torques(adapter)
     elif op == "move_to":
         extra = {k: v for k, v in prim.get("limits", {}).items() if v is not None}
         reached, stalled = adapter._move_cartesian(

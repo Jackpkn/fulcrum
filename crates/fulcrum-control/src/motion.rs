@@ -4,7 +4,7 @@
 //! `s(tau) = 10 tau^3 - 15 tau^4 + 6 tau^5` has zero velocity and acceleration at both ends,
 //! so every motion starts and stops without a jerk spike.
 
-use nalgebra::{Matrix3, Rotation3, Vector3};
+use nalgebra::{DMatrix, DVector, Matrix3, Rotation3, Vector3};
 
 /// Minimum segment length (m) at a corner below which the corner is kept sharp.
 const MIN_BLEND_SEGMENT_M: f64 = 0.015;
@@ -161,9 +161,23 @@ impl TimedTrajectory {
     }
 }
 
-/// Payload mass guess from its measured bounding box, used only to slow motion when carrying.
-/// The densities are coarse priors (bulk fill of fruit/packages, ceramic plate areal density)
-/// until the arm can measure the load directly from joint torques.
+/// Standard gravity.
+pub const GRAVITY_M_S2: f64 = 9.80665;
+
+/// Held payload mass from the arm's external joint torques (gravity, inertia, actuation and joint
+/// friction already removed by the platform) and the end-effector Jacobian (`6 x dof`, linear rows
+/// first). Solves `J^T W = tau_ext` for the external wrench `W` in least squares; the payload's
+/// weight is the downward force, so `m = -F_z / g`. `None` if the system is degenerate.
+pub fn payload_mass_from_joint_torques(jac6: &DMatrix<f64>, tau_ext: &DVector<f64>) -> Option<f64> {
+    if jac6.nrows() != 6 || jac6.ncols() != tau_ext.len() {
+        return None;
+    }
+    let wrench = jac6.transpose().svd(true, true).solve(tau_ext, 1e-9).ok()?;
+    Some(-wrench[2] / GRAVITY_M_S2)
+}
+
+/// Payload mass prior from the measured bounding box, used before the load can be weighed
+/// (e.g. to time the lift itself). Coarse densities: bulk fill of fruit/packages, ceramic plate.
 pub fn estimate_payload_mass_kg(half_extents: [f64; 3], is_thin_plate: bool) -> f64 {
     const BULK_DENSITY_KG_M3: f64 = 380.0;
     const PLATE_AREAL_DENSITY_KG_M2: f64 = 5.2;
@@ -206,6 +220,17 @@ mod tests {
         let end = light.sample(light.horizon_steps - 1);
         assert!((end.pos - line[1]).norm() < 1e-9 && end.vel.norm() < 1e-9);
         assert!((end.rot - r_end).norm() < 1e-9);
+    }
+
+    #[test]
+    fn weight_is_recovered_from_joint_torques_of_any_arm() {
+        // Generic full-rank 7-dof Jacobian: a 0.4 kg load hanging at the EE produces tau = J^T [0,0,-m g,0,0,0].
+        let jac = DMatrix::from_fn(6, 7, |r, c| (((r * 7 + c) as f64).powi(2) * 0.37).sin());
+        let w = DVector::from_vec(vec![0.0, 0.0, -0.4 * GRAVITY_M_S2, 0.0, 0.0, 0.0]);
+        let tau = jac.transpose() * w;
+        let m = payload_mass_from_joint_torques(&jac, &tau).unwrap();
+        assert!((m - 0.4).abs() < 1e-9, "{m}");
+        assert!(payload_mass_from_joint_torques(&jac, &DVector::zeros(6)).is_none());
     }
 
     #[test]

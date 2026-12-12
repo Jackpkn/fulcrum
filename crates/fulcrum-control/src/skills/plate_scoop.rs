@@ -9,7 +9,7 @@ use crate::skills::pick_program::{
 };
 use crate::skills::program::{
     HeldUpdate, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, WristPose,
-    wrap_angle, yaw_near_home,
+    measured_payload_kg, wrap_angle, yaw_near_home,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -183,6 +183,7 @@ enum Stage {
     Transit,
     Approach,
     Lift,
+    Weigh,
     EmptyRetreat,
     EmptyHome,
     Finished,
@@ -559,11 +560,18 @@ impl SkillProgram for ScoopPick {
                         },
                     ]);
                 }
+                self.stage = Stage::Weigh;
+                self.act([Primitive::MeasurePayload])
+            }
+            (Stage::Weigh, Some((_, result))) => {
                 self.stage = Stage::Finished;
+                let c = self.chosen.expect("chosen before weigh");
+                let mass = measured_payload_kg(result).map(|m| m.max(0.0));
                 let held = HeldUpdate {
                     rim_offset_xy: Some(c.rim_offset_xy),
                     label: self.input.label.clone(),
                     initial_jaw_width_m: Some(self.jaw),
+                    payload_mass_kg: mass,
                     ..Default::default()
                 };
                 Step::Done {
@@ -572,6 +580,7 @@ impl SkillProgram for ScoopPick {
                             "grasp_mode": "plate_scoop",
                             "jaw_width_m": round4(self.jaw),
                             "recovery_attempts": self.retry,
+                            "payload_mass_kg": mass.map(|m| (m * 1e3).round() / 1e3),
                         },
                         "held": held,
                     }),
