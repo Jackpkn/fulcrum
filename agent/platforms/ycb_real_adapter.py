@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
@@ -269,7 +269,9 @@ class YcbRealAdapter(LiberoAdapter):
         self._live_preview_path = Path(live_preview_path) if live_preview_path else None
         rec_fps = max(1, round(20 / self._record_stride))
         self._recorder: StreamingMp4Recorder | None = (
-            StreamingMp4Recorder(record_video_path, fps=rec_fps) if record_video_path else None
+            StreamingMp4Recorder(record_video_path, fps=rec_fps, live_preview_path=self._live_preview_path)
+            if record_video_path
+            else None
         )
 
         self._grip_site_id = -1

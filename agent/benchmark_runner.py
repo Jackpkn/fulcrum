@@ -15,6 +15,8 @@ import argparse
 import csv
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import time
 from typing import Any
@@ -123,6 +125,9 @@ PLAN_SCHEMA: dict[str, Any] = {
 }
 
 
+WATCH_FRAME_PATH = Path("/tmp/fulcrum_libero_live.jpg")  # the frame `agent.live_preview` displays
+
+
 def task_key(raw: Any) -> int | str:
     """LIBERO tasks are integer ids; YCB scene tasks are names (e.g. `fruit_to_bowl`)."""
     text = str(raw).strip()
@@ -143,6 +148,7 @@ def run_episode(
     pose_tolerance_m: float | None = None,
     via_mcp: bool = False,
     max_usd: float = 4.0,
+    live_preview_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`."""
     rec_path = (
@@ -155,7 +161,9 @@ def run_episode(
     if suite.startswith("ycb"):
         from agent.platforms.ycb_real_adapter import YcbRealAdapter
 
-        adapter = YcbRealAdapter(task_name=str(task_id), seed=init_state_idx, record_video_path=rec_path)
+        adapter = YcbRealAdapter(
+            task_name=str(task_id), seed=init_state_idx, record_video_path=rec_path, live_preview_path=live_preview_path
+        )
     elif via_mcp:
         adapter = McpLiberoAdapter(
             suite_name=suite,
@@ -169,7 +177,7 @@ def run_episode(
             task_id=task_id,
             init_state_idx=init_state_idx,
             record_path=rec_path,
-            live_preview_path=None,
+            live_preview_path=live_preview_path,
         )
     usage_totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     vlm_wall_s = 0.0
@@ -291,6 +299,11 @@ def main() -> int:
         "--resume", action="store_true", help="Resume from existing JSON file and skip completed (task_id, init_state, mode) rows"
     )
     parser.add_argument("--record-videos", action="store_true", help="Also save 1.0x MP4 per episode")
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Open a live window showing what the robot sees (agentview + wrist) while episodes run; implies one worker",
+    )
     args = parser.parse_args()
 
     task_ids = [task_key(t) for t in args.tasks.split(",") if t.strip()]
@@ -302,6 +315,10 @@ def main() -> int:
         init_states = [1]
     if not task_ids or not init_states:
         parser.error("--tasks and --init-states must each list at least one integer")
+    if args.watch:
+        args.workers = 1  # one live window follows one robot
+        WATCH_FRAME_PATH.unlink(missing_ok=True)
+        subprocess.Popen([sys.executable, "-m", "agent.live_preview", "--frame-path", str(WATCH_FRAME_PATH)])
     if args.workers < 1:
         parser.error("--workers must be >= 1")
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
@@ -468,6 +485,7 @@ def _run_or_record_error(
             pose_tolerance_m=args.plan_pose_tolerance_m,
             via_mcp=args.via_mcp,
             max_usd=args.max_usd,
+            live_preview_path=WATCH_FRAME_PATH if args.watch else None,
         )
     except Exception as exc:
         return {
