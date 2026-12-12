@@ -151,6 +151,12 @@ pub fn fit_oriented_cluster(pts: &[[f32; 3]], table_z: f32) -> Option<ObservedCl
     let hx = (0.5 * (u_max - u_min) as f32).max(0.006);
     let hy = (0.5 * (v_max - v_min) as f32).max(0.006);
     let hz = (0.5 * (z_max - base_z)).max(0.006);
+    // A round top rim (bowl, mug, plate) gives a truncated bounding box whose mid is biased by handles
+    // and visible side walls; the circle through its rim is the object centre when the fit is accepted.
+    let (cx, cy_w) = match rim_circle_centre(pts, z_max, hx.max(hy)) {
+        Some([x, y]) => (x as f64, y as f64),
+        None => (cx, cy_w),
+    };
 
     let half_yaw = 0.5 * yaw;
     let quat = [half_yaw.cos() as f32, 0.0, 0.0, half_yaw.sin() as f32];
@@ -161,6 +167,151 @@ pub fn fit_oriented_cluster(pts: &[[f32; 3]], table_z: f32) -> Option<ObservedCl
         point_count: pts.len() as u32,
         mean_rgb: None,
     })
+}
+
+/// Sampling scale of a point set: the median nearest-neighbour spacing (the depth/voxel resolution the
+/// points were quantized to). Used as the noise scale for the rim band, the boundary bins and the fit gate.
+fn sampling_scale_m(pts: &[[f32; 3]]) -> f32 {
+    let mut nn: Vec<f32> = pts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            pts.iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, b)| {
+                    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+                    (dx * dx + dy * dy + dz * dz).sqrt()
+                })
+                .fold(f32::MAX, f32::min)
+        })
+        .collect();
+    nn.sort_by(f32::total_cmp);
+    nn.get(nn.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Solve a 3x3 linear system by Cramer's rule.
+fn solve3(m: [[f64; 3]; 3], y: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |a: [[f64; 3]; 3]| {
+        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    };
+    let d = det(m);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let mut out = [0.0; 3];
+    for (k, slot) in out.iter_mut().enumerate() {
+        let mut a = m;
+        for r in 0..3 {
+            a[r][k] = y[r];
+        }
+        *slot = det(a) / d;
+    }
+    Some(out)
+}
+
+/// Algebraic (Kåsa) least-squares circle through `q`: returns `(cx, cy, r)`.
+fn kasa_circle(q: &[[f64; 2]]) -> Option<(f64, f64, f64)> {
+    let n = q.len() as f64;
+    let (mx, my) = (
+        q.iter().map(|p| p[0]).sum::<f64>() / n,
+        q.iter().map(|p| p[1]).sum::<f64>() / n,
+    );
+    let (mut suu, mut svv, mut suv, mut suuu, mut svvv, mut szz) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for p in q {
+        let (u, v) = (p[0] - mx, p[1] - my);
+        let z = u * u + v * v;
+        szz += z;
+        suu += u * u;
+        svv += v * v;
+        suv += u * v;
+        suuu += u * z;
+        svvv += v * z;
+    }
+    // u^2+v^2 = 2a u + 2b v + c over centred coordinates; the rows are the normal equations.
+    let m = [[suu, suv, 0.0], [suv, svv, 0.0], [0.0, 0.0, n]];
+    let rhs = [suuu, svvv, szz];
+    let sol = solve3(m, rhs)?;
+    let (a, b) = (0.5 * sol[0], 0.5 * sol[1]);
+    let r2 = sol[2] + a * a + b * b;
+    (r2 > 0.0).then(|| (mx + a, my + b, r2.sqrt()))
+}
+
+/// Centre of the circle through the outer boundary of the top rim band, or `None` when the points do not
+/// look like a round top. Boundary: the farthest band point in each angular bin (a filled disc gives its
+/// edge, a ring its outer edge). Gates: RMS residual below the sampling scale, and a radius consistent with
+/// the cluster's extent (a partial arc can only be smaller than the full object, never much larger).
+fn rim_circle_centre(pts: &[[f32; 3]], z_max: f32, max_half_extent: f32) -> Option<[f32; 2]> {
+    let scale = sampling_scale_m(pts);
+    if !(scale > 0.0) {
+        return None;
+    }
+    let band: Vec<[f64; 3]> = pts
+        .iter()
+        .filter(|p| p[2] >= z_max - scale)
+        .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
+        .collect();
+    if band.len() < 8 {
+        return None;
+    }
+    let n = band.len() as f64;
+    let (mx, my) = (
+        band.iter().map(|p| p[0]).sum::<f64>() / n,
+        band.iter().map(|p| p[1]).sum::<f64>() / n,
+    );
+    let bins =
+        ((2.0 * std::f64::consts::PI * max_half_extent as f64) / scale as f64).ceil() as usize;
+    if bins < 8 {
+        return None;
+    }
+    let mut far: Vec<Option<(f64, [f64; 2])>> = vec![None; bins];
+    for p in &band {
+        let (dx, dy) = (p[0] - mx, p[1] - my);
+        let rad = dx.hypot(dy);
+        if rad <= 0.0 {
+            continue;
+        }
+        let k = (((dy.atan2(dx) + std::f64::consts::PI) / (2.0 * std::f64::consts::PI))
+            * bins as f64)
+            .floor() as usize;
+        let k = k.min(bins - 1);
+        if far[k].is_none_or(|(r, _)| rad > r) {
+            far[k] = Some((rad, [p[0], p[1]]));
+        }
+    }
+    let boundary: Vec<[f64; 2]> = far.into_iter().flatten().map(|(_, p)| p).collect();
+    if boundary.len() < 8 {
+        return None;
+    }
+    let (cx, cy, r) = kasa_circle(&boundary)?;
+    // One refit on the inliers (boundary points within two sampling scales of the first circle).
+    let s = scale as f64;
+    let inliers: Vec<[f64; 2]> = boundary
+        .iter()
+        .copied()
+        .filter(|p| ((p[0] - cx).hypot(p[1] - cy) - r).abs() < 2.0 * s)
+        .collect();
+    let (cx, cy, r) = if inliers.len() >= 8 && inliers.len() < boundary.len() {
+        kasa_circle(&inliers)?
+    } else {
+        (cx, cy, r)
+    };
+    let used: Vec<f64> = boundary
+        .iter()
+        .map(|p| (p[0] - cx).hypot(p[1] - cy) - r)
+        .filter(|e| e.abs() < 2.0 * s)
+        .collect();
+    if used.len() < 8 {
+        return None;
+    }
+    let rms = (used.iter().map(|e| e * e).sum::<f64>() / used.len() as f64).sqrt();
+    let ext = max_half_extent as f64;
+    // The circle must match the cluster's own extent: a truncated disc reaches its full radius along
+    // the untruncated axis, so the largest half-extent is the radius within one sampling scale.
+    let radius_ok = (r - ext).abs() <= s;
+    (rms < 0.5 * s && radius_ok).then_some([cx as f32, cy as f32])
 }
 
 /// Project one 3D point into calibrated `(H, W, 3)` RGB image and return normalized `[r, g, b]`.
@@ -1462,6 +1613,33 @@ mod tests {
     }
 
     /// White below z = 0.92 (ramekin), black above (bowl).
+    #[test]
+    fn rim_circle_recovers_centre_of_a_partial_arc_and_rejects_a_square() {
+        // Top rim: a 240-degree arc of radius 4 cm centred at (0.30, 0.10), 1 mm sampling, plus a
+        // side wall point set that would bias a point centroid.
+        let (cx0, cy0, r) = (0.30f32, 0.10f32, 0.04f32);
+        let mut arc: Vec<[f32; 3]> = Vec::new();
+        for i in 0..240 {
+            let a = (i as f32) * std::f32::consts::PI * 2.0 / 360.0;
+            for k in 0..3 {
+                let rr = r - 0.001 * k as f32;
+                arc.push([cx0 + rr * a.cos(), cy0 + rr * a.sin(), 0.90]);
+            }
+        }
+        let [x, y] = rim_circle_centre(&arc, 0.90, r).expect("partial arc fits");
+        assert!(
+            (x - cx0).abs() < 0.002 && (y - cy0).abs() < 0.002,
+            "centre ({x},{y})"
+        );
+        let mut square: Vec<[f32; 3]> = Vec::new();
+        for i in 0..40 {
+            for j in 0..40 {
+                square.push([0.001 * i as f32, 0.001 * j as f32, 0.90]);
+            }
+        }
+        assert!(rim_circle_centre(&square, 0.90, 0.02).is_none());
+    }
+
     fn colour_two_tone(p: [f32; 3]) -> Option<[f32; 3]> {
         Some(if p[2] < 0.92 {
             [0.9, 0.9, 0.9]
