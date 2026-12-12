@@ -30,30 +30,30 @@ pub struct ContactInput {
     pub args: Value,
 }
 
-type V3 = [f64; 3];
+pub(crate) type V3 = [f64; 3];
 
-fn add(a: V3, b: V3) -> V3 {
+pub(crate) fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn sub(a: V3, b: V3) -> V3 {
+pub(crate) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn scale(a: V3, k: f64) -> V3 {
+pub(crate) fn scale(a: V3, k: f64) -> V3 {
     [a[0] * k, a[1] * k, a[2] * k]
 }
 
-fn dot(a: V3, b: V3) -> f64 {
+pub(crate) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn round4(x: f64) -> f64 {
+pub(crate) fn round4(x: f64) -> f64 {
     (x * 1e4).round() / 1e4
 }
 
 /// Unit vector from a JSON array (first 3 finite entries), `None` if missing, non-finite or ~zero.
-fn unit_json(v: Option<&Value>) -> Option<V3> {
+pub(crate) fn unit_json(v: Option<&Value>) -> Option<V3> {
     let a = v?.as_array()?;
     if a.len() < 3 {
         return None;
@@ -66,7 +66,7 @@ fn unit_json(v: Option<&Value>) -> Option<V3> {
     unit([x[0], x[1], x[2]])
 }
 
-fn unit(v: V3) -> Option<V3> {
+pub(crate) fn unit(v: V3) -> Option<V3> {
     if !v.iter().all(|x| x.is_finite()) {
         return None;
     }
@@ -74,7 +74,7 @@ fn unit(v: V3) -> Option<V3> {
     (n > 1e-6).then(|| [v[0] / n, v[1] / n, v[2] / n])
 }
 
-fn arg_f(args: &Value, key: &str) -> Option<f64> {
+pub(crate) fn arg_f(args: &Value, key: &str) -> Option<f64> {
     match args.get(key)? {
         Value::Null => None,
         Value::String(s) => s.trim().parse().ok(),
@@ -83,7 +83,7 @@ fn arg_f(args: &Value, key: &str) -> Option<f64> {
 }
 
 /// Explicit yaw, `"auto"` (object/held major axis, else current yaw) or `None` (keep current).
-fn resolve_yaw(args: &Value, obj: Option<&ObjectView>, s: &PickScene) -> Option<f64> {
+pub(crate) fn resolve_yaw(args: &Value, obj: Option<&ObjectView>, s: &PickScene) -> Option<f64> {
     match args.get("yaw_rad")? {
         Value::Null => None,
         Value::String(v) if v.eq_ignore_ascii_case("auto") => Some(
@@ -95,7 +95,7 @@ fn resolve_yaw(args: &Value, obj: Option<&ObjectView>, s: &PickScene) -> Option<
 }
 
 /// Optional wrist tilt `(deg, dir)`; zero tilt means "no tilt request".
-type Tilt = Option<(f64, f64)>;
+pub(crate) type Tilt = Option<(f64, f64)>;
 
 fn tilt_pose(deg: f64, dir: f64) -> Tilt {
     (deg > 0.0).then_some((deg, dir))
@@ -108,7 +108,7 @@ fn tilt_json(t: Tilt) -> Value {
     )
 }
 
-fn wrist(yaw: Option<f64>, tilt: Tilt) -> WristPose {
+pub(crate) fn wrist(yaw: Option<f64>, tilt: Tilt) -> WristPose {
     WristPose {
         yaw_rad: yaw,
         tilt_deg: tilt.map(|t| t.0),
@@ -116,7 +116,7 @@ fn wrist(yaw: Option<f64>, tilt: Tilt) -> WristPose {
     }
 }
 
-fn limits(max_steps: Option<u32>, min_steps_before_stall: Option<u32>) -> MotionLimits {
+pub(crate) fn limits(max_steps: Option<u32>, min_steps_before_stall: Option<u32>) -> MotionLimits {
     MotionLimits {
         max_steps,
         min_steps_before_stall,
@@ -124,7 +124,13 @@ fn limits(max_steps: Option<u32>, min_steps_before_stall: Option<u32>) -> Motion
     }
 }
 
-fn mv(xyz: V3, yaw: Option<f64>, tilt: Tilt, stall: bool, lim: MotionLimits) -> Primitive {
+pub(crate) fn mv(
+    xyz: V3,
+    yaw: Option<f64>,
+    tilt: Tilt,
+    stall: bool,
+    lim: MotionLimits,
+) -> Primitive {
     Primitive::MoveTo {
         xyz,
         wrist: wrist(yaw, tilt),
@@ -134,7 +140,7 @@ fn mv(xyz: V3, yaw: Option<f64>, tilt: Tilt, stall: bool, lim: MotionLimits) -> 
 }
 
 /// Retreat to the home pose after a contact skill.
-fn home(s: &PickScene, flat: bool) -> Primitive {
+pub(crate) fn home(s: &PickScene, flat: bool) -> Primitive {
     Primitive::MoveTo {
         xyz: s.home_ee,
         wrist: WristPose {
@@ -147,18 +153,18 @@ fn home(s: &PickScene, flat: bool) -> Primitive {
     }
 }
 
-fn grip(closed: bool, settle_steps: u32) -> Primitive {
+pub(crate) fn grip(closed: bool, settle_steps: u32) -> Primitive {
     Primitive::Grip {
         closed,
         settle_steps,
     }
 }
 
-fn phase(name: &str) -> Primitive {
+pub(crate) fn phase(name: &str) -> Primitive {
     Primitive::Phase { name: name.into() }
 }
 
-fn motion_fault(stalled: bool) -> Step {
+pub(crate) fn motion_fault(stalled: bool) -> Step {
     Step::fail(
         if stalled {
             "SweptCollision"
@@ -287,30 +293,30 @@ fn object_verdict(stroke: Value, requested_m: f64, moved_m: Option<f64>) -> Valu
     res
 }
 
-fn measured(o: Option<&Outcome>) -> Option<f64> {
+pub(crate) fn measured(o: Option<&Outcome>) -> Option<f64> {
     match o.map(|o| &o.result) {
         Some(PrimitiveResult::Measured { value }) => *value,
         _ => None,
     }
 }
 
-fn motion(o: Option<&Outcome>) -> Option<(bool, bool)> {
+pub(crate) fn motion(o: Option<&Outcome>) -> Option<(bool, bool)> {
     match o.map(|o| &o.result) {
         Some(PrimitiveResult::Motion { reached, stalled }) => Some((*reached, *stalled)),
         _ => None,
     }
 }
 
-fn arm(o: Option<&Outcome>) -> ArmReading {
+pub(crate) fn arm(o: Option<&Outcome>) -> ArmReading {
     o.map(|o| o.arm).unwrap_or_default()
 }
 
 /// Shared primitive queue: a program emits a batch and is only consulted again once it drains.
 #[derive(Default)]
-struct Queue(VecDeque<Primitive>);
+pub(crate) struct Queue(pub(crate) VecDeque<Primitive>);
 
 impl Queue {
-    fn act(&mut self, prims: impl IntoIterator<Item = Primitive>) -> Step {
+    pub(crate) fn act(&mut self, prims: impl IntoIterator<Item = Primitive>) -> Step {
         self.0.extend(prims);
         Step::act(
             self.0
@@ -320,11 +326,11 @@ impl Queue {
     }
 }
 
-fn done(report: Value) -> Step {
+pub(crate) fn done(report: Value) -> Step {
     Step::Done { report }
 }
 
-fn protocol_error(stage: &str) -> Step {
+pub(crate) fn protocol_error(stage: &str) -> Step {
     Step::fail("ProtocolError", json!({ "stage": stage }))
 }
 
@@ -1026,6 +1032,7 @@ mod tests {
                 ee_pos: ee,
                 ee_yaw: 0.0,
                 jaw_width_m: 0.02,
+                ..Default::default()
             };
             steps.push(prog.next(Some(&Outcome { arm, result })));
         }

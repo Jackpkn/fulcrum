@@ -51,7 +51,7 @@ fn identity_quat() -> [f64; 4] {
     [1.0, 0.0, 0.0, 0.0]
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct ClusterFootprint {
     pub centroid: [f64; 3],
     pub half_extents: [f64; 3],
@@ -820,6 +820,7 @@ mod tests {
             ee_pos: [0.1, 0.0, z],
             ee_yaw: 0.0,
             jaw_width_m: jaw,
+            ..Default::default()
         }
     }
 

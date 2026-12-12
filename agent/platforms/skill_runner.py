@@ -8,6 +8,7 @@ outcome plus a fresh arm reading. Platform-specific execution lives here; skill 
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 from functools import lru_cache
 import json
 from typing import TYPE_CHECKING, Any
@@ -16,13 +17,20 @@ import mujoco
 import numpy as np
 
 from agent.platforms.base import NATIVE_LIB, native_lib_path
-from agent.platforms.rgbd_geometry import build_ee_rot, frame_points_world, leading_face_offset
+from agent.platforms.fk_swept_guard import build_held_payload_local_capsules
+from agent.platforms.rgbd_geometry import (
+    build_ee_rot,
+    frame_points_world,
+    leading_face_offset,
+    measure_receptacle_floor_z,
+)
 from agent.platforms.wrist_servo import compute_wrist_servo_xy_correction
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
 
-MAX_PRIMITIVES = 200  # hard stop against a program that never terminates
+MAX_PRIMITIVES = 200
+_LIMIT_KWARGS = {"check_slip": "check_mid_transit_slip"}  # hard stop against a program that never terminates
 _OUT_CAP = 1 << 16
 
 
@@ -74,6 +82,7 @@ def _arm(adapter: LiberoAdapter) -> dict[str, Any]:
         "ee_pos": [float(v) for v in adapter._ee_pos()],
         "ee_yaw": float(adapter._ee_yaw()),
         "jaw_width_m": float(adapter._jaw_width_m()),
+        "slip": bool(adapter._mid_transit_slip),
     }
 
 
@@ -167,9 +176,11 @@ def _check_path(adapter: LiberoAdapter, prim: dict[str, Any]) -> dict[str, Any]:
     return {"kind": "path_check", "ok": bool(res.get("ok")), "detail": detail}
 
 
-def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | None) -> dict[str, Any]:
-    """Run one primitive; return its `PrimitiveResult`."""
+def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | None, ctx: dict[str, Any]) -> dict[str, Any]:
+    """Run one primitive; return its `PrimitiveResult`. `ctx` holds per-run platform state (payload model)."""
     op = prim["op"]
+    if op in _CARRY_OPS:
+        return _CARRY_OPS[op](adapter, prim, ctx)
     if op == "clear_held":
         adapter._clear_held_state()
     elif op == "set_held":
@@ -222,7 +233,7 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
     elif op == "measure_payload":
         return _external_joint_torques(adapter)
     elif op == "move_to":
-        extra = {k: v for k, v in prim.get("limits", {}).items() if v is not None}
+        extra = {_LIMIT_KWARGS.get(k, k): v for k, v in prim.get("limits", {}).items() if v is not None}
         reached, stalled = adapter._move_cartesian(
             np.asarray(prim["xyz"], dtype=np.float64),
             allow_contact_stall=bool(prim["allow_contact_stall"]),
@@ -256,13 +267,192 @@ def run_skill_program(
 ) -> dict[str, Any]:
     """Drive a Rust skill program to its terminal step (`done` / `fail` / `restart` / `delegate`)."""
     prog = _Program(name, program_input)
+    ctx: dict[str, Any] = {"payload_local": None}
     try:
         step = prog.next(None)
         for _ in range(MAX_PRIMITIVES):
             if step["step"] != "do":
                 return step
-            result = _execute(adapter, step["primitive"], target_label)
+            result = _execute(adapter, step["primitive"], target_label, ctx)
             step = prog.next({"arm": _arm(adapter), "result": result})
         raise RuntimeError(f"Rust skill program {name!r} exceeded {MAX_PRIMITIVES} primitives")
     finally:
         prog.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# Carry / place primitives (held payload, receptacles, composition, tracked-object bookkeeping)
+# ---------------------------------------------------------------------------------------------
+
+
+def _done(**_: Any) -> dict[str, Any]:
+    return {"kind": "done"}
+
+
+def _audit(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    if prim["supports"]:
+        adapter._set_audit_context(
+            active_target=prim["target"], active_supports=adapter._active_support_labels, phase=str(prim["phase"])
+        )
+    else:
+        adapter._set_audit_context(active_target=prim["target"], phase=str(prim["phase"]))
+    return _done()
+
+
+def _clear_slip(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    adapter._mid_transit_slip = False
+    return _done()
+
+
+def _attach_payload(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    rim = prim.get("rim_offset_xy")
+    ctx["payload_local"] = build_held_payload_local_capsules(
+        adapter._ee_pos(),
+        adapter._ee_rot(),
+        np.asarray(prim["center"], dtype=np.float64),
+        adapter._held_half_extents,
+        rim_offset_xy=None if rim is None else np.asarray(rim, dtype=np.float64),
+    )
+    return _done()
+
+
+def _check_carry(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    cur_rot = adapter._ee_rot()
+    end_rot = _wrist_rot(prim["end"])
+    kw: dict[str, Any] = {"payload_local": ctx["payload_local"]}
+    if prim["descent"]:
+        kw = {"waypoints_rot": [cur_rot, end_rot], "payload_local": None, "current_payload_mask": ctx["payload_local"]}
+    res = adapter._get_fk_guard().check_so3_trajectory(
+        adapter._rgbd,
+        adapter._last_ov_frame,
+        adapter.profile,
+        table_z=adapter._table_z,
+        waypoints_pos=[np.asarray(w, dtype=np.float64) for w in prim["waypoints"]],
+        rot_start=cur_rot,
+        rot_end=end_rot,
+        tags=adapter._tags,
+        clusters=adapter._last_clusters,
+        exclude_labels=list(prim["exclude"]),
+        n_samples=int(prim["n_samples"]),
+        min_clearance_m=float(prim["min_clearance_m"]),
+        **kw,
+    )
+    return {"kind": "path_check", "ok": bool(res.get("ok")), "detail": json.loads(json.dumps(res, default=_json_default))}
+
+
+def _carry_waypoints(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    reached, stalled = adapter._move_blended_waypoints(
+        [np.asarray(w, dtype=np.float64) for w in prim["waypoints"]],
+        **_wrist_kwargs(prim["wrist"]),
+        exclude_labels=list(prim["exclude"]),
+        payload_local=ctx["payload_local"],
+        tol_m=float(prim["tol_m"]),
+        check_mid_transit_slip=True,
+    )
+    return {"kind": "motion", "reached": bool(reached), "stalled": bool(stalled)}
+
+
+def _hover_clusters(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Depth clusters below the hovering hand, fingers masked (the held plate shows up as one of them)."""
+    ov_hover = _capture(adapter)
+    adapter._last_ov_frame = ov_hover
+    cur_caps, cap_names, _ = adapter._get_fk_guard().live_capsules()
+    finger_idx = [idx for idx, nm in enumerate(cap_names) if "finger" in nm.lower()]
+    finger_caps = cur_caps[finger_idx] if finger_idx else cur_caps[-2:]
+    prof = adapter.profile
+    ws_max = (prof.workspace_max_m[0], prof.workspace_max_m[1], float(adapter._ee_pos()[2]) + 0.012)
+    hover_prof = dataclasses.replace(prof, workspace_max_m=ws_max)
+    _, clusters = adapter._rgbd.extract_multiview_clusters(
+        [ov_hover], hover_prof, cur_arm_caps=finger_caps, stride_px=2, voxel_size_m=0.007, robot_pad_m=0.012
+    )
+    views = [
+        {"centroid": [float(v) for v in c["centroid"][:3]], "half_extents": [float(v) for v in c["half_extents"][:3]]}
+        for c in clusters
+    ]
+    return {"kind": "clusters", "clusters": views}
+
+
+def _corridor_top_z(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    pts = frame_points_world(_capture(adapter))
+    horiz = np.asarray(prim["horiz"], dtype=np.float64)
+    rel = pts - np.asarray(prim["start"], dtype=np.float64)
+    along = rel @ horiz
+    lateral = np.abs(rel @ np.array([-horiz[1], horiz[0], 0.0]))
+    radius = float(prim["radius_m"])
+    hit = (along >= 0.0) & (along <= float(prim["span_m"]) + radius) & (lateral <= radius)
+    hit &= (pts[:, 2] > adapter._table_z + 0.005) & (pts[:, 2] < float(prim["z_max"]))
+    value = float(np.percentile(pts[hit, 2], 98.0)) if int(hit.sum()) >= 10 else None
+    return {"kind": "measured", "value": value}
+
+
+def _receptacle_floor(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    value = measure_receptacle_floor_z(
+        _capture(adapter), list(prim["center"]), list(prim["half_extents"]), float(prim["yaw_rad"]), adapter._table_z
+    )
+    return {"kind": "measured", "value": value}
+
+
+def _run_skill(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    out = adapter.execute_skill(str(prim["name"]), dict(prim["args"]))
+    bottom = adapter._held_bottom_below_ee
+    return {
+        "kind": "skill_output",
+        "output": json.loads(json.dumps(out, default=_json_default)),
+        "held_bottom_below_ee_m": None if bottom is None else float(bottom),
+    }
+
+
+def _set_supports(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    adapter._active_support_labels = {str(v) for v in prim["labels"]}
+    return _done()
+
+
+def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    def view(lbl: str) -> dict[str, Any] | None:
+        m = adapter._tags.get(lbl)
+        if m is None:
+            return None
+        return {
+            "pos_world": [float(v) for v in m["pos_world"][:3]],
+            "half_extents": [float(v) for v in m["half_extents"][:3]],
+            "visibility": m.get("visibility"),
+        }
+
+    return {"kind": "tags", "tags": [view(str(lbl)) for lbl in prim["labels"]]}
+
+
+def _set_tag_xy(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    tag = adapter._tags[str(prim["label"])]
+    tag["pos_world"] = [float(prim["xy"][0]), float(prim["xy"][1]), float(tag["pos_world"][2])]
+    return _done()
+
+
+def _mark_settled(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    aud = adapter._contact_auditor
+    if adapter._active_support_labels and aud is not None:
+        released = adapter._held_audit_phys_target or adapter._resolve_audit_label(prim["label"], prim["release_xyz"])
+        if released is not None:
+            aud.mark_settled_in_stack(released)
+        for sup_lbl in adapter._active_support_labels:
+            phys_sup = adapter._resolve_audit_label(sup_lbl)
+            if phys_sup is not None:
+                aud.mark_settled_in_stack(phys_sup)
+    adapter._held_audit_phys_target = None
+    return _done()
+
+
+_CARRY_OPS = {
+    "audit": _audit,
+    "clear_slip": _clear_slip,
+    "attach_payload": _attach_payload,
+    "check_carry": _check_carry,
+    "carry_waypoints": _carry_waypoints,
+    "hover_clusters": _hover_clusters,
+    "corridor_top_z": _corridor_top_z,
+    "receptacle_floor": _receptacle_floor,
+    "run_skill": _run_skill,
+    "set_supports": _set_supports,
+    "read_tags": _read_tags,
+    "set_tag_xy": _set_tag_xy,
+    "mark_settled": _mark_settled,
+}

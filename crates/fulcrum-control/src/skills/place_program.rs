@@ -1,0 +1,1434 @@
+//! `place` (top-down or along an approach direction, with plate-scoop holds, slip aborts, hover
+//! re-centring, collision-checked descent and spiral insertion) and `carry` / `insert` (choose the drop
+//! point on/in the target, then compose pick + place and verify where the object came to rest) as
+//! [`SkillProgram`]s. Ported from the LIBERO Python place skill with identical decisions.
+
+use crate::skills::contact_program::{
+    Queue, V3, arg_f, arm, done, grip, home, limits, motion, motion_fault, mv, protocol_error,
+    resolve_yaw, round4, scale, sub, unit_json,
+};
+use crate::skills::pick_program::{ClusterFootprint, PickScene, is_rolling_spheroid};
+use crate::skills::program::{
+    ArmReading, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, TagView,
+    WristPose,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+const SEAT_CLEARANCE_M: f64 = 0.008; // release gap above the measured floor
+const SPIRAL_RADII_M: [f64; 2] = [0.0045, 0.009];
+
+/// The platform's held-object state at place start.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HeldView {
+    pub label: Option<String>,
+    #[serde(default)]
+    pub rim_offset_xy: [f64; 2],
+    pub half_extents: Option<[f64; 3]>,
+    pub bottom_below_ee_m: Option<f64>,
+    #[serde(default)]
+    pub rolling: bool,
+    /// `[yaw, tilt_deg, tilt_dir, outward_x, outward_y]` of an oblique plate-scoop hold.
+    pub plate_scoop: Option<[f64; 5]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaceInput {
+    pub scene: PickScene,
+    pub held: HeldView,
+    #[serde(default)]
+    pub supports: Vec<String>,
+    pub workspace_min: [f64; 3],
+    #[serde(default)]
+    pub args: Value,
+}
+
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|x| x != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+fn arg_xyz(args: &Value, key: &str) -> Option<V3> {
+    let a = args.get(key)?.as_array()?;
+    let x: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+    (x.len() >= 3).then(|| [x[0], x[1], x[2]])
+}
+
+fn norm2(v: [f64; 2]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1]).sqrt()
+}
+
+/// Deterministic 2D spiral micro-search offsets for clearing tight receptacle divider lips.
+fn spiral_offsets() -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for rad in SPIRAL_RADII_M {
+        for k in 0..4 {
+            let ang = k as f64 * (0.5 * std::f64::consts::PI)
+                + if rad > 0.006 {
+                    0.25 * std::f64::consts::PI
+                } else {
+                    0.0
+                };
+            out.push([rad * ang.cos(), rad * ang.sin()]);
+        }
+    }
+    out
+}
+
+/// XY correction that centres the held plate (seen as the elevated wide cluster near the hand) over the
+/// target, bounded to 52 mm.
+fn plate_hover_correction(
+    clusters: &[ClusterFootprint],
+    ee: V3,
+    target_xy: [f64; 2],
+    table_z: f64,
+) -> [f64; 2] {
+    let mut best: Option<[f64; 2]> = None;
+    let mut best_score = -1e9;
+    for cl in clusters {
+        let c = cl.centroid;
+        let max_r = cl.half_extents[0].max(cl.half_extents[1]);
+        if c[2] < table_z + 0.052 || max_r < 0.055 {
+            continue;
+        }
+        let d_ee = norm2([c[0] - ee[0], c[1] - ee[1]]);
+        if d_ee > 0.18 {
+            continue;
+        }
+        let score = max_r + 0.35 * (c[2] - table_z) - 0.25 * d_ee;
+        if score > best_score {
+            best_score = score;
+            best = Some([c[0], c[1]]);
+        }
+    }
+    let Some(b) = best else { return [0.0, 0.0] };
+    let raw = [target_xy[0] - b[0], target_xy[1] - b[1]];
+    let mag = norm2(raw);
+    if mag > 0.052 {
+        let k = 0.052 / mag;
+        return [raw[0] * k, raw[1] * k];
+    }
+    raw
+}
+
+fn collision_fault(e: &Value) -> Value {
+    let f = |k: &str| e.get(k).cloned().unwrap_or(Value::Null);
+    json!({
+        "kind": "WristSweptCollision",
+        "colliding_link": f("colliding_link"),
+        "obstacle_id": f("obstacle_id"),
+        "collision_z_m": f("collision_z_m"),
+        "clearance_m": f("clearance_m"),
+        "message": f("message"),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// place
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlaceStage {
+    Start,
+    Route(usize),
+    Transit,
+    Carried,
+    Rehover,
+    Hover,
+    Recentre,
+    Descent,
+    Touch,
+    Spiral(usize),
+    RollGrip,
+    DirCorridor,
+    DirHigh,
+    DirEntry,
+    DirSeat,
+    DirLower,
+    Finish,
+    Finished,
+}
+
+pub struct Place {
+    inp: PlaceInput,
+    stage: PlaceStage,
+    q: Queue,
+    dst: V3,
+    yaw: Option<f64>,
+    tilt: Option<f64>,
+    tilt_dir: f64,
+    scoop: Option<[f64; 5]>,
+    center_hover_z: f64,
+    hover_z: f64,
+    target_z: f64,
+    exclude: Vec<String>,
+    routes: Vec<(f64, Vec<V3>)>,
+    route_end: WristPose,
+    release_xyz: V3,
+    // directional
+    ad: V3,
+    floor_z: f64,
+    entry: V3,
+    high_entry: V3,
+}
+
+impl Place {
+    pub fn new(inp: PlaceInput) -> Self {
+        Self {
+            inp,
+            stage: PlaceStage::Start,
+            q: Queue::default(),
+            dst: [0.0; 3],
+            yaw: None,
+            tilt: None,
+            tilt_dir: 0.0,
+            scoop: None,
+            center_hover_z: 0.0,
+            hover_z: 0.0,
+            target_z: 0.0,
+            exclude: Vec::new(),
+            routes: Vec::new(),
+            route_end: WristPose::default(),
+            release_xyz: [0.0; 3],
+            ad: [0.0; 3],
+            floor_z: 0.0,
+            entry: [0.0; 3],
+            high_entry: [0.0; 3],
+        }
+    }
+
+    fn w(&self) -> WristPose {
+        WristPose {
+            yaw_rad: self.yaw,
+            tilt_deg: self.tilt,
+            tilt_dir_rad: self.tilt_dir,
+        }
+    }
+
+    fn move_held(&self, xyz: V3, lim: MotionLimits, stall: bool) -> Primitive {
+        Primitive::MoveTo {
+            xyz,
+            wrist: self.w(),
+            allow_contact_stall: stall,
+            limits: lim,
+        }
+    }
+
+    fn slip_fault(&self) -> Step {
+        Step::Fail {
+            fault: json!({ "kind": "MidTransitSlip", "label": self.inp.held.label }),
+            report: json!({ "steps": null }),
+        }
+    }
+
+    fn start(&mut self) -> Step {
+        let (a, s, h) = (&self.inp.args, &self.inp.scene, &self.inp.held);
+        let Some(xyz) = arg_xyz(a, "xyz") else {
+            return Step::fail("InvalidTarget", json!({}));
+        };
+        self.dst = [
+            xyz[0] + h.rim_offset_xy[0],
+            xyz[1] + h.rim_offset_xy[1],
+            xyz[2],
+        ];
+        self.yaw = resolve_yaw(a, None, s);
+        self.tilt = arg_f(a, "tilt_deg");
+        self.tilt_dir = arg_f(a, "tilt_dir_rad").unwrap_or(0.0);
+        self.scoop = h.plate_scoop;
+        if let (Some(sc), None) = (self.scoop, self.tilt) {
+            (self.yaw, self.tilt, self.tilt_dir) = (Some(sc[0]), Some(sc[1]), sc[2]);
+        }
+        if a.get("approach_dir").is_some_and(|v| !v.is_null()) {
+            return self.directional_start();
+        }
+        let scoop = self.scoop.is_some();
+        let (s, h) = (&self.inp.scene, &self.inp.held);
+        let dst = self.dst;
+        self.center_hover_z = (dst[2] + if scoop { 0.15 } else { 0.16 })
+            .max(s.table_z + if scoop { 0.212 } else { 0.28 });
+        self.hover_z = self.center_hover_z;
+        self.exclude = h
+            .label
+            .iter()
+            .chain(&self.inp.supports)
+            .filter(|l| !l.is_empty())
+            .cloned()
+            .collect();
+        let ee = s.ee_pos;
+        let mut prims = vec![Primitive::ClearSlip, Primitive::CaptureScene];
+        if h.half_extents.is_some() {
+            let center = [
+                ee[0] - h.rim_offset_xy[0],
+                ee[1] - h.rim_offset_xy[1],
+                ee[2] - if scoop { 0.092 } else { 0.010 },
+            ];
+            prims.push(Primitive::AttachPayload {
+                center,
+                rim_offset_xy: scoop.then_some(h.rim_offset_xy),
+            });
+        }
+        prims.push(Primitive::Audit {
+            phase: "carry".into(),
+            target: h.label.clone(),
+            supports: true,
+        });
+        self.route_end = WristPose {
+            yaw_rad: Some(self.yaw.unwrap_or(s.ee_yaw)),
+            tilt_deg: Some(self.tilt.unwrap_or(0.0)),
+            tilt_dir_rad: self.tilt_dir,
+        };
+        if scoop {
+            let c = self.center_hover_z;
+            let tz = s.table_z;
+            let mid_y = 0.5 * (ee[1] + dst[1]);
+            let bow_back_x = (self.inp.workspace_min[0] + 0.06).max(ee[0].min(dst[0]) - 0.058);
+            self.routes = vec![
+                (c, vec![[dst[0], dst[1], c]]),
+                (c, vec![[bow_back_x, mid_y, c + 0.008], [dst[0], dst[1], c]]),
+                (
+                    tz + 0.236,
+                    vec![[ee[0], ee[1], tz + 0.236], [dst[0], dst[1], tz + 0.236]],
+                ),
+                (
+                    tz + 0.236,
+                    vec![
+                        [bow_back_x, mid_y, tz + 0.238],
+                        [dst[0], dst[1], tz + 0.236],
+                    ],
+                ),
+            ];
+            prims.push(self.route_check(0));
+            self.stage = PlaceStage::Route(0);
+        } else {
+            prims.push(Primitive::PlanTransit {
+                xy: [dst[0], dst[1]],
+                hover_z: self.hover_z,
+                exclude: self.exclude.clone(),
+            });
+            self.stage = PlaceStage::Transit;
+        }
+        self.q.act(prims)
+    }
+
+    fn route_check(&self, i: usize) -> Primitive {
+        let mut wps = vec![self.inp.scene.ee_pos];
+        wps.extend(self.routes[i].1.iter().copied());
+        Primitive::CheckCarry {
+            waypoints: wps,
+            end: self.route_end,
+            descent: false,
+            exclude: self.exclude.clone(),
+            n_samples: 9,
+            min_clearance_m: 0.012,
+        }
+    }
+
+    fn carry(&mut self, waypoints: Vec<V3>) -> Step {
+        self.hover_z = waypoints.last().map_or(self.hover_z, |w| w[2]);
+        self.stage = PlaceStage::Carried;
+        let tol = if self.scoop.is_some() { 0.024 } else { 0.012 };
+        let p = Primitive::CarryWaypoints {
+            waypoints,
+            wrist: self.w(),
+            exclude: self.exclude.clone(),
+            tol_m: tol,
+        };
+        self.q.act([p])
+    }
+
+    fn after_hover(&mut self) -> Step {
+        if self.scoop.is_some() {
+            self.stage = PlaceStage::Hover;
+            return self.q.act([Primitive::HoverClusters]);
+        }
+        self.descent(ArmReading::default())
+    }
+
+    fn descent(&mut self, a: ArmReading) -> Step {
+        let scoop = self.scoop.is_some();
+        self.target_z =
+            (self.inp.scene.table_z + if scoop { 0.038 } else { 0.025 }).max(self.dst[2]);
+        if !scoop {
+            return self.touchdown();
+        }
+        let end = WristPose {
+            yaw_rad: Some(self.yaw.unwrap_or(a.ee_yaw)),
+            tilt_deg: Some(self.tilt.unwrap_or(0.0)),
+            tilt_dir_rad: self.tilt_dir,
+        };
+        self.stage = PlaceStage::Descent;
+        let p = Primitive::CheckCarry {
+            waypoints: vec![a.ee_pos, [self.dst[0], self.dst[1], self.target_z]],
+            end,
+            descent: true,
+            exclude: self.exclude.clone(),
+            n_samples: 7,
+            min_clearance_m: 0.006,
+        };
+        self.q.act([p])
+    }
+
+    fn touchdown(&mut self) -> Step {
+        let scoop = self.scoop.is_some();
+        let gentle = scoop || truthy(self.inp.args.get("gentle_touchdown"));
+        let lim = MotionLimits {
+            max_steps: Some(115),
+            tol_m: Some(0.012),
+            min_steps_before_stall: Some(if scoop { 75 } else { 0 }),
+            max_step_speed: gentle.then_some(0.28),
+            check_slip: None,
+        };
+        let held = self.inp.held.label.clone();
+        self.stage = PlaceStage::Touch;
+        let touch = self.move_held([self.dst[0], self.dst[1], self.target_z], lim, true);
+        self.q.act([
+            Primitive::Audit {
+                phase: "touchdown".into(),
+                target: held,
+                supports: true,
+            },
+            touch,
+        ])
+    }
+
+    fn spiral(&mut self, k: usize) -> Step {
+        let off = spiral_offsets()[k];
+        self.stage = PlaceStage::Spiral(k);
+        let xyz = [self.dst[0] + off[0], self.dst[1] + off[1], self.target_z];
+        self.q
+            .act([mv(xyz, self.yaw, None, true, limits(Some(22), None))])
+    }
+
+    fn release_point(&self, ee: V3) -> V3 {
+        let r = self.inp.held.rim_offset_xy;
+        [ee[0] - r[0], ee[1] - r[1], ee[2]]
+    }
+
+    fn release(&mut self, a: ArmReading) -> Step {
+        let h = self.inp.held.clone();
+        let scoop = self.scoop;
+        let ee = a.ee_pos;
+        self.release_xyz = self.release_point(ee);
+        let mut retract_xy = [self.dst[0], self.dst[1]];
+        let mut prims = vec![
+            grip(false, if h.rolling || scoop.is_some() { 18 } else { 14 }),
+            Primitive::Audit {
+                phase: "retract".into(),
+                target: h.label.clone(),
+                supports: true,
+            },
+        ];
+        if let Some(sc) = scoop {
+            let out = [sc[3], sc[4]];
+            let clear = [
+                ee[0] + out[0] * 0.032,
+                ee[1] + out[1] * 0.032,
+                ee[2] + 0.038,
+            ];
+            retract_xy = [ee[0] + out[0] * 0.050, ee[1] + out[1] * 0.050];
+            let lim = MotionLimits {
+                max_steps: Some(65),
+                max_step_speed: Some(0.36),
+                ..Default::default()
+            };
+            prims.push(self.move_held(clear, lim, true));
+        }
+        prims.extend([
+            Primitive::MarkSettled {
+                label: h.label,
+                release_xyz: self.release_xyz,
+            },
+            Primitive::ClearHeld,
+            mv(
+                [retract_xy[0], retract_xy[1], self.hover_z],
+                None,
+                None,
+                true,
+                limits(Some(65), Some(35)),
+            ),
+            Primitive::Idle,
+            home(&self.inp.scene, true),
+            grip(false, 6),
+            Primitive::RecordFrame,
+        ]);
+        self.stage = PlaceStage::Finish;
+        self.q.act(prims)
+    }
+
+    fn directional_start(&mut self) -> Step {
+        let Some(ad) = unit_json(self.inp.args.get("approach_dir")) else {
+            return Step::fail("InvalidTarget", json!({}));
+        };
+        self.ad = ad;
+        self.floor_z = self.dst[2];
+        let retract = arg_f(&self.inp.args, "retract_m").unwrap_or(0.18);
+        // Travel high enough that the payload's bottom clears the highest surface it will sweep over
+        // (e.g. a microwave's entry lip), then lower onto the support only once inside.
+        if let Some(he) = self.inp.held.half_extents {
+            let len = (ad[0] * ad[0] + ad[1] * ad[1]).sqrt();
+            if len >= 1e-6 {
+                let horiz = [ad[0] / len, ad[1] / len, 0.0 / len];
+                let start = sub(self.dst, scale(ad, retract));
+                let d = sub(self.dst, start);
+                let span = d[0] * horiz[0] + d[1] * horiz[1] + d[2] * horiz[2];
+                self.stage = PlaceStage::DirCorridor;
+                return self.q.act([Primitive::CorridorTopZ {
+                    start,
+                    horiz,
+                    span_m: span,
+                    radius_m: he[0].max(he[1]),
+                    z_max: self.dst[2],
+                }]);
+            }
+        }
+        self.directional_approach(None)
+    }
+
+    fn directional_approach(&mut self, lip_z: Option<f64>) -> Step {
+        if let (Some(lip), Some(bottom)) = (lip_z, self.inp.held.bottom_below_ee_m) {
+            self.dst[2] = self.floor_z.max(lip + bottom + SEAT_CLEARANCE_M);
+        }
+        let retract = arg_f(&self.inp.args, "retract_m").unwrap_or(0.18);
+        self.entry = sub(self.dst, scale(self.ad, retract));
+        let e = self.entry;
+        self.high_entry = [e[0], e[1], (e[2] + 0.14).max(self.inp.scene.table_z + 0.26)];
+        self.stage = PlaceStage::DirHigh;
+        let p = self.move_held(self.high_entry, MotionLimits::default(), false);
+        self.q.act([p])
+    }
+
+    fn directional_release(&mut self, a: ArmReading) -> Step {
+        self.release_xyz = self.release_point(a.ee_pos);
+        self.stage = PlaceStage::Finish;
+        let prims = [
+            grip(false, 14),
+            Primitive::ClearHeld,
+            mv(self.entry, None, None, true, limits(Some(80), Some(35))),
+            mv(
+                self.high_entry,
+                None,
+                None,
+                true,
+                limits(Some(65), Some(35)),
+            ),
+            home(&self.inp.scene, true),
+            grip(false, 6),
+            Primitive::RecordFrame,
+        ];
+        self.q.act(prims)
+    }
+}
+
+impl SkillProgram for Place {
+    fn next(&mut self, o: Option<&Outcome>) -> Step {
+        if let Some(p) = self.q.0.pop_front() {
+            return Step::act(p);
+        }
+        let stage = self.stage;
+        self.stage = PlaceStage::Finished;
+        let a = arm(o);
+        let result = o.map(|o| &o.result);
+        match stage {
+            PlaceStage::Start => self.start(),
+            PlaceStage::Route(i) => {
+                let Some(PrimitiveResult::PathCheck { ok, detail }) = result else {
+                    return protocol_error("route");
+                };
+                if *ok {
+                    let wps = self.routes[i].1.clone();
+                    return self.carry(wps);
+                }
+                if i + 1 < self.routes.len() {
+                    self.stage = PlaceStage::Route(i + 1);
+                    let p = self.route_check(i + 1);
+                    return self.q.act([p]);
+                }
+                Step::Fail {
+                    fault: collision_fault(detail),
+                    report: Value::Null,
+                }
+            }
+            PlaceStage::Transit => {
+                let Some(PrimitiveResult::Transit {
+                    waypoints,
+                    min_clearance_m,
+                    worst_link,
+                }) = result
+                else {
+                    return protocol_error("transit");
+                };
+                let Some(mut wps) = waypoints.clone() else {
+                    return Step::fail(
+                        "SweptCollision",
+                        json!({ "link": worst_link, "clearance_m": round4(*min_clearance_m) }),
+                    );
+                };
+                let ee = self.inp.scene.ee_pos;
+                if let Some(first_z) = wps.first().map(|w| w[2]) {
+                    if ee[2] < first_z - 0.04 {
+                        wps.insert(0, [ee[0], ee[1], first_z]);
+                    }
+                }
+                self.carry(wps)
+            }
+            PlaceStage::Carried => {
+                let Some((reached, stalled)) = motion(o) else {
+                    return protocol_error("carried");
+                };
+                if a.slip {
+                    return self.slip_fault();
+                }
+                let scoop = self.scoop.is_some();
+                if !reached && !(scoop && stalled) {
+                    return motion_fault(stalled);
+                }
+                if scoop && self.hover_z > self.center_hover_z + 0.02 {
+                    self.hover_z = self.center_hover_z;
+                    let lim = MotionLimits {
+                        max_steps: Some(65),
+                        tol_m: Some(0.020),
+                        max_step_speed: Some(0.30),
+                        check_slip: Some(true),
+                        ..Default::default()
+                    };
+                    self.stage = PlaceStage::Rehover;
+                    let p = self.move_held([self.dst[0], self.dst[1], self.hover_z], lim, true);
+                    return self.q.act([p]);
+                }
+                self.after_hover()
+            }
+            PlaceStage::Rehover => {
+                if a.slip {
+                    return self.slip_fault();
+                }
+                self.after_hover()
+            }
+            PlaceStage::Hover => {
+                let Some(PrimitiveResult::Clusters { clusters }) = result else {
+                    return protocol_error("hover");
+                };
+                let r = self.inp.held.rim_offset_xy;
+                let target = [self.dst[0] - r[0], self.dst[1] - r[1]];
+                let corr =
+                    plate_hover_correction(clusters, a.ee_pos, target, self.inp.scene.table_z);
+                if norm2(corr) >= 0.004 {
+                    self.dst[0] += corr[0];
+                    self.dst[1] += corr[1];
+                    let lim = MotionLimits {
+                        max_steps: Some(50),
+                        tol_m: Some(0.018),
+                        min_steps_before_stall: Some(35),
+                        max_step_speed: Some(0.25),
+                        check_slip: Some(true),
+                    };
+                    self.stage = PlaceStage::Recentre;
+                    let p = self.move_held([self.dst[0], self.dst[1], self.hover_z], lim, true);
+                    return self.q.act([p]);
+                }
+                self.descent(a)
+            }
+            PlaceStage::Recentre => {
+                if a.slip {
+                    return self.slip_fault();
+                }
+                self.descent(a)
+            }
+            PlaceStage::Descent => {
+                let Some(PrimitiveResult::PathCheck { ok, detail }) = result else {
+                    return protocol_error("descent");
+                };
+                if !ok {
+                    return Step::Fail {
+                        fault: collision_fault(detail),
+                        report: Value::Null,
+                    };
+                }
+                self.touchdown()
+            }
+            PlaceStage::Touch => {
+                let Some((reached, stalled)) = motion(o) else {
+                    return protocol_error("touch");
+                };
+                if stalled
+                    && !reached
+                    && truthy(self.inp.args.get("spiral_search"))
+                    && a.ee_pos[2] > self.target_z + 0.015
+                {
+                    return self.spiral(0);
+                }
+                self.before_release(a)
+            }
+            PlaceStage::Spiral(k) => {
+                let Some((reached, _)) = motion(o) else {
+                    return protocol_error("spiral");
+                };
+                if !reached && a.ee_pos[2] > self.target_z + 0.012 && k + 1 < spiral_offsets().len()
+                {
+                    return self.spiral(k + 1);
+                }
+                self.before_release(a)
+            }
+            PlaceStage::RollGrip => self.release(a),
+            PlaceStage::DirCorridor => {
+                let lip = match result {
+                    Some(PrimitiveResult::Measured { value }) => *value,
+                    _ => None,
+                };
+                self.directional_approach(lip)
+            }
+            PlaceStage::DirHigh => {
+                let Some((reached, stalled)) = motion(o) else {
+                    return protocol_error("dir_high");
+                };
+                if !reached {
+                    return motion_fault(stalled);
+                }
+                self.stage = PlaceStage::DirEntry;
+                let p = self.move_held(self.entry, MotionLimits::default(), true);
+                self.q.act([p])
+            }
+            PlaceStage::DirEntry => {
+                let Some((reached, stalled)) = motion(o) else {
+                    return protocol_error("dir_entry");
+                };
+                if !(reached || stalled) {
+                    return Step::fail("UnreachablePose", json!({}));
+                }
+                self.stage = PlaceStage::DirSeat;
+                let p = self.move_held(self.dst, limits(Some(90), None), true);
+                self.q.act([p])
+            }
+            PlaceStage::DirSeat => {
+                if self.dst[2] > self.floor_z {
+                    self.stage = PlaceStage::DirLower;
+                    let lim = MotionLimits {
+                        max_steps: Some(60),
+                        max_step_speed: Some(0.28),
+                        ..Default::default()
+                    };
+                    let p = self.move_held([a.ee_pos[0], a.ee_pos[1], self.floor_z], lim, true);
+                    return self.q.act([p]);
+                }
+                self.directional_release(a)
+            }
+            PlaceStage::DirLower => self.directional_release(a),
+            PlaceStage::Finish => {
+                let rel = self.release_xyz.map(round4);
+                done(json!({ "ok": true, "release_xyz": rel, "success": null, "steps": null }))
+            }
+            PlaceStage::Finished => protocol_error("finished"),
+        }
+    }
+}
+
+impl Place {
+    /// A rolling payload is re-squeezed briefly so it does not roll off as the jaw opens.
+    fn before_release(&mut self, a: ArmReading) -> Step {
+        if self.inp.held.rolling {
+            self.stage = PlaceStage::RollGrip;
+            return self.q.act([grip(true, 6)]);
+        }
+        self.release(a)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// carry / insert
+// ---------------------------------------------------------------------------------------------
+
+/// A tracked object as carry sees it at start.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CarryTag {
+    pub pos_world: Option<[f64; 3]>,
+    pub half_extents: Option<[f64; 3]>,
+    pub quat_world: Option<[f64; 4]>,
+    #[serde(default)]
+    pub is_container: bool,
+    #[serde(default)]
+    pub region_anchor: bool,
+    #[serde(default)]
+    pub is_thin_plate: bool,
+    #[serde(default)]
+    pub is_hollow_open: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CarryInput {
+    /// `carry` or `insert`.
+    pub name: String,
+    pub scene: PickScene,
+    pub tags: HashMap<String, CarryTag>,
+    pub held_label: Option<String>,
+    /// Main camera's horizontal `(right, front)` unit vectors.
+    pub camera_axes_xy: [[f64; 2]; 2],
+    #[serde(default)]
+    pub args: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CarryStage {
+    Start,
+    Floor,
+    Picked,
+    Placed,
+    SlipRecover,
+    SlipRetry,
+    ReadSrc,
+    Observed,
+    Verify,
+    Output,
+    Finished,
+}
+
+pub struct Carry {
+    inp: CarryInput,
+    stage: CarryStage,
+    q: Queue,
+    src: Option<String>,
+    dst: Option<String>,
+    src_he: V3,
+    src_is_plate: bool,
+    relation: String,
+    gentle: bool,
+    dst_xyz: V3,
+    floor_z: Option<f64>,
+    retry: i64,
+    max_retries: i64,
+    res: Value,
+}
+
+fn label_arg(args: &Value, a: &str, b: &str) -> Option<String> {
+    [a, b].iter().find_map(|k| match args.get(*k) {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Value::Number(n)) if n.as_f64() != Some(0.0) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+fn int_arg(args: &Value, key: &str, default: i64) -> i64 {
+    args.get(key)
+        .and_then(Value::as_f64)
+        .map_or(default, |x| x as i64)
+}
+
+impl Carry {
+    pub fn new(inp: CarryInput) -> Self {
+        Self {
+            inp,
+            stage: CarryStage::Start,
+            q: Queue::default(),
+            src: None,
+            dst: None,
+            src_he: [0.02; 3],
+            src_is_plate: false,
+            relation: String::new(),
+            gentle: false,
+            dst_xyz: [0.0; 3],
+            floor_z: None,
+            retry: 0,
+            max_retries: 2,
+            res: Value::Null,
+        }
+    }
+
+    /// Offset the drop XY inside/on `dst` away from items already resting there.
+    fn deconflicted_xy(&self, dp: V3, dhe: V3, d: &CarryTag) -> [f64; 2] {
+        let (d_rx, d_ry) = (dhe[0], dhe[1]);
+        let mut occupants: Vec<(f64, f64, f64)> = Vec::new();
+        for (lbl, m) in &self.inp.tags {
+            if Some(lbl) == self.src.as_ref() || Some(lbl) == self.dst.as_ref() {
+                continue;
+            }
+            if m.is_container || m.region_anchor || Some(lbl) == self.inp.held_label.as_ref() {
+                continue;
+            }
+            let (Some(op), Some(ohe)) = (m.pos_world, m.half_extents) else {
+                continue;
+            };
+            if (op[0] - dp[0]).abs() <= d_rx + 0.035
+                && (op[1] - dp[1]).abs() <= d_ry + 0.035
+                && op[2] >= dp[2] - dhe[2] - 0.03
+            {
+                occupants.push((op[0], op[1], 0.025f64.max(ohe[0].max(ohe[1]))));
+            }
+        }
+        if occupants.is_empty() {
+            return [dp[0], dp[1]];
+        }
+        let hollow = d.is_hollow_open || (d.is_container && dhe[2] >= 0.038);
+        let s_rad = 0.018f64.max(0.55 * self.src_he[0].min(self.src_he[1]));
+        let (max_rx, max_ry) = if d.is_thin_plate {
+            (
+                0.035f64.min(0.012f64.max(0.30 * d_rx)),
+                0.035f64.min(0.012f64.max(0.30 * d_ry)),
+            )
+        } else if hollow {
+            (0.015f64.max(d_rx - s_rad), 0.015f64.max(d_ry - s_rad))
+        } else {
+            (0.025f64.max(0.65 * d_rx), 0.025f64.max(0.65 * d_ry))
+        };
+        let (mut best, mut best_score) = ([dp[0], dp[1]], -1e9);
+        let ks = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        for kx in ks {
+            for ky in ks {
+                let (cx, cy) = (dp[0] + kx * max_rx, dp[1] + ky * max_ry);
+                let min_clear = occupants
+                    .iter()
+                    .map(|(ox, oy, r)| (cx - ox).hypot(cy - oy) - r)
+                    .fold(f64::INFINITY, f64::min);
+                let sc = min_clear - 0.15 * f64::hypot(kx, ky);
+                if sc > best_score {
+                    (best_score, best) = (sc, [cx, cy]);
+                }
+            }
+        }
+        best
+    }
+
+    fn relative_xyz(&self, d: &CarryTag) -> Option<V3> {
+        let [right, front] = self.inp.camera_axes_xy;
+        let vec = match self
+            .relation
+            .trim()
+            .to_lowercase()
+            .replace(' ', "_")
+            .as_str()
+        {
+            "right_of" | "right" => right,
+            "left_of" | "left" => [-right[0], -right[1]],
+            "in_front_of" | "front" => front,
+            "behind" | "back" => [-front[0], -front[1]],
+            _ => return None,
+        };
+        let (dp, dhe, he) = (d.pos_world?, d.half_extents?, self.src_he);
+        let default_dist = 0.095f64.max(dhe[0].max(dhe[1]) + he[0].max(he[1]) + 0.045);
+        let dist = arg_f(&self.inp.args, "offset_m").unwrap_or(default_dist);
+        let tz = self.inp.scene.table_z;
+        let drop_z = (tz + he[2] + 0.008).max(tz + 0.025);
+        Some([dp[0] + vec[0] * dist, dp[1] + vec[1] * dist, drop_z])
+    }
+
+    fn start(&mut self) -> Step {
+        let a = self.inp.args.clone();
+        self.src = label_arg(&a, "label", "source_label");
+        self.dst = label_arg(&a, "target_label", "receptacle_label");
+        if let Some(src) = &self.src {
+            if !self.inp.tags.contains_key(src) && a.get("start_xyz").is_none_or(Value::is_null) {
+                return Step::fail("TrackingLost", json!({}));
+            }
+        }
+        let src_obj = self
+            .src
+            .as_ref()
+            .and_then(|s| self.inp.tags.get(s))
+            .cloned();
+        if let Some(o) = &src_obj {
+            self.src_he = o.half_extents.unwrap_or([0.02; 3]);
+            self.src_is_plate = o.is_thin_plate;
+        }
+        let src_rolling = src_obj.is_some() && is_rolling_spheroid(self.src_he);
+        self.relation = a
+            .get("relation")
+            .filter(|v| !v.is_null())
+            .map_or(String::new(), |v| {
+                v.as_str()
+                    .map_or_else(|| v.to_string(), str::to_string)
+                    .trim()
+                    .to_string()
+            });
+        self.retry = int_arg(&a, "_carry_retry", 0);
+        self.max_retries = int_arg(&a, "max_retries", 2);
+        let dst_obj = self
+            .dst
+            .as_ref()
+            .and_then(|d| self.inp.tags.get(d))
+            .cloned();
+        if let Some(d) = dst_obj {
+            let (Some(dp), Some(dhe)) = (d.pos_world, d.half_extents) else {
+                return Step::fail("InvalidTarget", json!({}));
+            };
+            if !self.relation.is_empty() {
+                let Some(xyz) = self.relative_xyz(&d) else {
+                    return Step::fail("InvalidTarget", json!({ "relation": self.relation }));
+                };
+                self.dst_xyz = xyz;
+                self.gentle = true;
+                return self.pick();
+            }
+            let [mut tx, mut ty] = self.deconflicted_xy(dp, dhe, &d);
+            if (tx, ty) == (dp[0], dp[1])
+                && dhe[2] >= 0.035
+                && (d.is_container || dhe[0].min(dhe[1]) > 0.055)
+            {
+                if let Some(cam) = self.inp.scene.camera_xyz {
+                    let v = [dp[0] - cam[0], dp[1] - cam[1]];
+                    let n = norm2(v);
+                    if v.iter().all(|x| x.is_finite()) && n > 1e-6 {
+                        let step = 0.015f64.min(0.18 * dhe[0].min(dhe[1]));
+                        tx += v[0] / n * step;
+                        ty += v[1] / n * step;
+                    }
+                }
+            }
+            let he = self.src_he;
+            let flat_small_or_tall = (!d.is_thin_plate && dhe[2] < 0.038)
+                || (dhe[0] < 0.085 && dhe[1] < 0.085 && he[2] >= 0.030);
+            let drop_z = if self.src_is_plate {
+                (self.inp.scene.table_z + 0.038).max(dp[2] + 0.025)
+            } else if src_rolling {
+                dp[2] + he[2] + 0.006
+            } else if flat_small_or_tall {
+                self.gentle = true;
+                dp[2] + dhe[2] + 0.012f64.max(0.022f64.min(he[2] * 0.40))
+            } else {
+                dp[2]
+                    + dhe[2]
+                    + if self.inp.name == "insert" || d.is_container {
+                        0.045
+                    } else {
+                        0.030
+                    }
+            };
+            self.dst_xyz = [tx, ty, drop_z];
+            if d.is_container && !self.src_is_plate && !src_rolling {
+                let q = d.quat_world.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+                self.stage = CarryStage::Floor;
+                return self.q.act([Primitive::ReceptacleFloor {
+                    center: dp,
+                    half_extents: dhe,
+                    yaw_rad: 2.0 * q[3].atan2(q[0]),
+                }]);
+            }
+            return self.pick();
+        }
+        let Some(t) = arg_xyz(&a, "target_xyz") else {
+            return Step::fail("InvalidTarget", json!({}));
+        };
+        self.dst_xyz = t;
+        self.gentle = true;
+        self.pick()
+    }
+
+    fn pick(&mut self) -> Step {
+        let a = &self.inp.args;
+        let key_or = |k: &str, alt: Value| a.get(k).cloned().unwrap_or(alt);
+        let mut pick = json!({
+            "yaw_rad": key_or("pick_yaw_rad", a.get("yaw_rad").cloned().unwrap_or(Value::Null)),
+            "grasp_z_offset": key_or("grasp_z_offset", json!(0.0)),
+            "max_retries": self.max_retries,
+        });
+        for k in [
+            "grasp_mode",
+            "rim_dir_xy",
+            "scoop_out_xy",
+            "auto_select_clear_azimuth",
+            "tilt_deg",
+            "tilt_dir_rad",
+            "start_xyz",
+            "depth_comp_m",
+            "half_extents",
+            "allow_auto_clear",
+            "wrist_servo",
+        ] {
+            if let Some(v) = a.get(k).filter(|v| !v.is_null()) {
+                pick[k] = v.clone();
+            }
+        }
+        if let Some(src) = &self.src {
+            pick["label"] = json!(src);
+        }
+        if self.src_is_plate {
+            pick["_place_target_xyz"] = json!(self.dst_xyz);
+            pick["_place_exclude_labels"] = json!(self.dst.iter().collect::<Vec<_>>());
+        }
+        let supports = match (&self.dst, self.relation.is_empty()) {
+            (Some(d), true) => vec![d.clone()],
+            _ => vec![],
+        };
+        self.stage = CarryStage::Picked;
+        self.q.act([
+            Primitive::SetSupports { labels: supports },
+            Primitive::RunSkill {
+                name: "pick".into(),
+                args: pick,
+            },
+        ])
+    }
+
+    fn retry_carry(&mut self) -> Step {
+        let mut args = self.inp.args.clone();
+        args["_carry_retry"] = json!(self.retry + 1);
+        self.stage = CarryStage::Output;
+        // The original skill always retries as `carry` (an insert keeps `spiral_search` via its args only).
+        self.q.act([Primitive::RunSkill {
+            name: "carry".into(),
+            args,
+        }])
+    }
+}
+
+impl SkillProgram for Carry {
+    fn next(&mut self, o: Option<&Outcome>) -> Step {
+        if let Some(p) = self.q.0.pop_front() {
+            return Step::act(p);
+        }
+        let stage = self.stage;
+        self.stage = CarryStage::Finished;
+        let result = o.map(|o| &o.result);
+        match stage {
+            CarryStage::Start => self.start(),
+            CarryStage::Floor => {
+                if let Some(PrimitiveResult::Measured { value: Some(floor) }) = result {
+                    let d = self.dst.as_ref().and_then(|d| self.inp.tags.get(d));
+                    if let Some((dp, dhe)) = d.and_then(|d| d.pos_world.zip(d.half_extents)) {
+                        // Only deep receptacles (walls taller than the payload) need seating; on shallow ones
+                        // the rim release is already a short drop and lowering further risks the hand on the rim.
+                        if (dp[2] + dhe[2]) - floor > 2.0 * self.src_he[2] {
+                            self.floor_z = Some(*floor);
+                        }
+                    }
+                }
+                self.pick()
+            }
+            CarryStage::Picked => {
+                let Some(PrimitiveResult::SkillOutput {
+                    output,
+                    held_bottom_below_ee_m,
+                }) = result
+                else {
+                    return protocol_error("picked");
+                };
+                if !truthy(output.get("ok")) {
+                    let out = output.clone();
+                    self.stage = CarryStage::Output;
+                    self.res = out;
+                    self.q
+                        .0
+                        .push_back(Primitive::SetSupports { labels: vec![] });
+                    return Step::act(self.q.0.pop_front().expect("queued"));
+                }
+                if let (Some(floor), Some(bottom)) = (self.floor_z, held_bottom_below_ee_m) {
+                    // Seat the payload on the measured floor instead of dropping it from the rim.
+                    let seat_z = floor + bottom + SEAT_CLEARANCE_M;
+                    self.dst_xyz[2] = self.dst_xyz[2].min(seat_z);
+                    self.gentle = true;
+                }
+                let a = &self.inp.args;
+                let spiral = match a.get("spiral_search") {
+                    Some(v) => truthy(Some(v)),
+                    None => self.inp.name == "insert",
+                };
+                let mut place = json!({
+                    "xyz": self.dst_xyz,
+                    "yaw_rad": a.get("place_yaw_rad").cloned().unwrap_or_else(|| a.get("yaw_rad").cloned().unwrap_or(Value::Null)),
+                    "spiral_search": spiral,
+                    "gentle_touchdown": self.gentle,
+                });
+                for k in ["approach_dir", "retract_m", "tilt_deg", "tilt_dir_rad"] {
+                    if let Some(v) = a.get(k).filter(|v| !v.is_null()) {
+                        place[k] = v.clone();
+                    }
+                }
+                self.stage = CarryStage::Placed;
+                self.q.act([Primitive::RunSkill {
+                    name: "place".into(),
+                    args: place,
+                }])
+            }
+            CarryStage::Placed => {
+                let Some(PrimitiveResult::SkillOutput { output, .. }) = result else {
+                    return protocol_error("placed");
+                };
+                self.res = output.clone();
+                let clear = Primitive::SetSupports { labels: vec![] };
+                let ok = truthy(output.get("ok"));
+                if !ok
+                    && output
+                        .get("fault")
+                        .and_then(|f| f.get("kind"))
+                        .and_then(Value::as_str)
+                        == Some("MidTransitSlip")
+                {
+                    self.stage = CarryStage::SlipRecover;
+                    return self.q.act([clear, grip(false, 8), Primitive::ClearHeld]);
+                }
+                if let (true, Some(src)) = (ok, self.src.clone()) {
+                    self.stage = CarryStage::ReadSrc;
+                    return self
+                        .q
+                        .act([clear, Primitive::ReadTags { labels: vec![src] }]);
+                }
+                self.stage = CarryStage::Output;
+                self.q.act([clear])
+            }
+            CarryStage::SlipRecover => {
+                let ee = arm(o).ee_pos;
+                let up = [
+                    ee[0],
+                    ee[1],
+                    (ee[2] + 0.06).max(self.inp.scene.table_z + 0.25),
+                ];
+                let s = &self.inp.scene;
+                let lift = Primitive::MoveTo {
+                    xyz: up,
+                    wrist: WristPose {
+                        yaw_rad: Some(s.home_yaw),
+                        tilt_deg: Some(0.0),
+                        tilt_dir_rad: 0.0,
+                    },
+                    allow_contact_stall: true,
+                    limits: MotionLimits::default(),
+                };
+                self.stage = CarryStage::SlipRetry;
+                self.q.act([lift, Primitive::ObserveWorld])
+            }
+            CarryStage::SlipRetry => {
+                if self.retry < self.max_retries && self.src.is_some() {
+                    return self.retry_carry();
+                }
+                done(self.res.clone())
+            }
+            CarryStage::ReadSrc => {
+                let Some(PrimitiveResult::Tags { tags }) = result else {
+                    return protocol_error("read_src");
+                };
+                let (Some(Some(_)), Some(src)) = (tags.first(), self.src.clone()) else {
+                    return done(self.res.clone());
+                };
+                let rel = self
+                    .res
+                    .get("release_xyz")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let xy = [
+                    rel.first().and_then(Value::as_f64).unwrap_or(0.0),
+                    rel.get(1).and_then(Value::as_f64).unwrap_or(0.0),
+                ];
+                self.stage = CarryStage::Observed;
+                self.q.act([
+                    Primitive::SetTagXy { label: src, xy },
+                    Primitive::ObserveWorld,
+                ])
+            }
+            CarryStage::Observed => {
+                let a = &self.inp.args;
+                let verify = !self.src_is_plate
+                    && self.dst.is_some()
+                    && self.relation.is_empty()
+                    && a.get("verify_placement").is_none_or(|v| truthy(Some(v)))
+                    && !truthy(a.get("_clearing"));
+                let (true, Some(src), Some(dst)) = (verify, self.src.clone(), self.dst.clone())
+                else {
+                    return done(self.res.clone());
+                };
+                self.stage = CarryStage::Verify;
+                self.q.act([Primitive::ReadTags {
+                    labels: vec![src, dst],
+                }])
+            }
+            CarryStage::Verify => {
+                let Some(PrimitiveResult::Tags { tags }) = result else {
+                    return protocol_error("verify");
+                };
+                let (Some(Some(s)), Some(Some(d))) = (tags.first(), tags.get(1)) else {
+                    return done(self.res.clone());
+                };
+                let s: &TagView = s;
+                if s.visibility.as_deref() != Some("Visible") {
+                    return done(self.res.clone());
+                }
+                let d_rad = d.half_extents[0].max(d.half_extents[1]);
+                if norm2([
+                    s.pos_world[0] - d.pos_world[0],
+                    s.pos_world[1] - d.pos_world[1],
+                ]) > d_rad + 0.055
+                {
+                    if self.retry < self.max_retries {
+                        return self.retry_carry();
+                    }
+                    return done(json!({
+                        "ok": false,
+                        "fault": {
+                            "kind": "PlacementVerificationFailed",
+                            "label": self.src,
+                            "target": self.dst,
+                        },
+                        "steps": null,
+                    }));
+                }
+                done(self.res.clone())
+            }
+            CarryStage::Output => match result {
+                Some(PrimitiveResult::SkillOutput { output, .. }) => done(output.clone()),
+                _ => done(self.res.clone()),
+            },
+            CarryStage::Finished => protocol_error("finished"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn carry_input(args: Value) -> CarryInput {
+        serde_json::from_value(json!({
+            "name": "carry",
+            "scene": {
+                "table_z": 0.8, "gripper_max_width_m": 0.08, "home_yaw": 0.0,
+                "ee_pos": [0.0, 0.0, 1.1], "ee_yaw": 0.0, "camera_xyz": null,
+                "clusters": [], "wrist_servo_default": false, "held_object": null,
+                "home_ee": [-0.1, 0.0, 1.1]
+            },
+            "tags": {
+                "cup": { "pos_world": [0.0, 0.0, 0.85], "half_extents": [0.03, 0.03, 0.05] },
+                "plate": { "pos_world": [0.2, 0.0, 0.81], "half_extents": [0.12, 0.12, 0.01], "is_thin_plate": true }
+            },
+            "held_label": null,
+            "camera_axes_xy": [[1.0, 0.0], [0.0, 1.0]],
+            "args": args,
+        }))
+        .unwrap()
+    }
+
+    /// Drive a carry; `place_out` is what the nested place returns, `rest_xy` where the cup is seen after.
+    fn drive_carry(args: Value, place_out: Value, rest_xy: [f64; 2]) -> Vec<Step> {
+        let mut prog = Carry::new(carry_input(args));
+        let mut steps = vec![prog.next(None)];
+        for _ in 0..40 {
+            let Step::Do { primitive } = steps.last().unwrap() else {
+                break;
+            };
+            let result = match primitive {
+                Primitive::RunSkill { name, .. } if name == "pick" => {
+                    PrimitiveResult::SkillOutput {
+                        output: json!({ "ok": true }),
+                        held_bottom_below_ee_m: Some(0.05),
+                    }
+                }
+                Primitive::RunSkill { .. } => PrimitiveResult::SkillOutput {
+                    output: place_out.clone(),
+                    held_bottom_below_ee_m: None,
+                },
+                Primitive::ReadTags { labels } => PrimitiveResult::Tags {
+                    tags: labels
+                        .iter()
+                        .map(|l| {
+                            Some(TagView {
+                                pos_world: if l == "cup" {
+                                    [rest_xy[0], rest_xy[1], 0.85]
+                                } else {
+                                    [0.2, 0.0, 0.81]
+                                },
+                                half_extents: if l == "cup" {
+                                    [0.03, 0.03, 0.05]
+                                } else {
+                                    [0.12, 0.12, 0.01]
+                                },
+                                visibility: Some("Visible".into()),
+                            })
+                        })
+                        .collect(),
+                },
+                _ => PrimitiveResult::Done,
+            };
+            steps.push(prog.next(Some(&Outcome {
+                arm: ArmReading::default(),
+                result,
+            })));
+        }
+        steps
+    }
+
+    fn ran(steps: &[Step], skill: &str) -> usize {
+        steps.iter().filter(|s| matches!(s, Step::Do { primitive: Primitive::RunSkill { name, .. } } if name == skill)).count()
+    }
+
+    #[test]
+    fn carry_verifies_where_the_object_came_to_rest() {
+        let ok = json!({ "ok": true, "release_xyz": [0.2, 0.0, 0.86] });
+        let steps = drive_carry(
+            json!({ "label": "cup", "target_label": "plate" }),
+            ok.clone(),
+            [0.2, 0.01],
+        );
+        assert!(matches!(steps.last(), Some(Step::Done { report }) if report["ok"] == json!(true)));
+        // Came to rest off the plate on the last allowed attempt -> verification fault.
+        let args = json!({ "label": "cup", "target_label": "plate", "_carry_retry": 2 });
+        let steps = drive_carry(args, ok.clone(), [0.5, 0.0]);
+        let Some(Step::Done { report }) = steps.last() else {
+            panic!()
+        };
+        assert_eq!(
+            report["fault"]["kind"],
+            json!("PlacementVerificationFailed")
+        );
+        // With retries left it re-runs the whole carry instead.
+        let steps = drive_carry(
+            json!({ "label": "cup", "target_label": "plate" }),
+            ok,
+            [0.5, 0.0],
+        );
+        assert_eq!(ran(&steps, "carry"), 1);
+    }
+
+    #[test]
+    fn carry_recovers_from_mid_transit_slip_and_retries() {
+        let slip = json!({ "ok": false, "fault": { "kind": "MidTransitSlip" } });
+        let steps = drive_carry(
+            json!({ "label": "cup", "target_label": "plate" }),
+            slip.clone(),
+            [0.0, 0.0],
+        );
+        assert_eq!(ran(&steps, "carry"), 1);
+        assert!(steps.iter().any(|s| matches!(
+            s,
+            Step::Do {
+                primitive: Primitive::ObserveWorld
+            }
+        )));
+        let steps = drive_carry(
+            json!({ "label": "cup", "target_label": "plate", "max_retries": 0 }),
+            slip,
+            [0.0, 0.0],
+        );
+        assert!(
+            matches!(steps.last(), Some(Step::Done { report }) if report["fault"]["kind"] == json!("MidTransitSlip"))
+        );
+    }
+
+    #[test]
+    fn spiral_matches_the_two_ring_pattern() {
+        let s = spiral_offsets();
+        assert_eq!(s.len(), 8);
+        assert!((s[0][0] - 0.0045).abs() < 1e-12 && s[0][1].abs() < 1e-12);
+        let r = s[4][0].hypot(s[4][1]);
+        assert!((r - 0.009).abs() < 1e-12 && (s[4][0] - s[4][1]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn hover_correction_is_bounded_and_ignores_low_clusters() {
+        let plate = ClusterFootprint {
+            centroid: [0.0, 0.0, 0.9],
+            half_extents: [0.12, 0.12, 0.01],
+        };
+        let low = ClusterFootprint {
+            centroid: [0.05, 0.0, 0.81],
+            half_extents: [0.12, 0.12, 0.01],
+        };
+        let c = plate_hover_correction(&[low, plate], [0.0, 0.0, 1.0], [0.2, 0.0], 0.8);
+        assert!((c[0] - 0.052).abs() < 1e-12 && c[1].abs() < 1e-12);
+        assert_eq!(
+            plate_hover_correction(&[], [0.0; 3], [0.2, 0.0], 0.8),
+            [0.0, 0.0]
+        );
+    }
+}

@@ -119,6 +119,7 @@ pub unsafe extern "C" fn fulcrum_blend_corners(
 
 use crate::skills::contact_program::{ContactInput, PressOrTwist, Pull, Push};
 use crate::skills::pick_program::{PickInput, QueuedPick};
+use crate::skills::place_program::{Carry, CarryInput, Place, PlaceInput};
 use crate::skills::program::{Outcome, SkillProgram, Step};
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -189,6 +190,14 @@ pub unsafe extern "C" fn fulcrum_skill_start(
                 Err(e) => return fail(format!("invalid {name} input: {e}")),
             }
         }
+        "place" => match serde_json::from_str::<PlaceInput>(input) {
+            Ok(i) => Box::new(Place::new(i)),
+            Err(e) => return fail(format!("invalid place input: {e}")),
+        },
+        "carry" | "insert" => match serde_json::from_str::<CarryInput>(input) {
+            Ok(i) => Box::new(Carry::new(i)),
+            Err(e) => return fail(format!("invalid {name} input: {e}")),
+        },
         other => return fail(format!("unknown skill program {other:?}")),
     };
     Box::into_raw(Box::new(SkillHandle {

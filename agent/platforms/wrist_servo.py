@@ -8,7 +8,6 @@ when no unambiguous foreground target sits inside the jaw corridor.
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 import numpy as np
@@ -81,13 +80,3 @@ def compute_wrist_servo_xy_correction(
         "dy_m": round(float(delta[1]), 4),
         "raw_err_m": round(mag, 4),
     }
-
-
-def spiral_insertion_offsets(radii_m: tuple[float, ...] = (0.0045, 0.009)) -> list[np.ndarray]:
-    """Deterministic 2D spiral micro-search offsets for clearing tight receptacle divider lips."""
-    offsets: list[np.ndarray] = []
-    for rad in radii_m:
-        for k in range(4):
-            ang = k * (0.5 * math.pi) + (0.25 * math.pi if rad > 0.006 else 0.0)
-            offsets.append(np.array([rad * math.cos(ang), rad * math.sin(ang)], dtype=np.float64))
-    return offsets

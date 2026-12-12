@@ -15,6 +15,9 @@ pub struct ArmReading {
     pub ee_pos: [f64; 3],
     pub ee_yaw: f64,
     pub jaw_width_m: f64,
+    /// The held object slipped during the last slip-checked motion (sticky until `ClearSlip`).
+    #[serde(default)]
+    pub slip: bool,
 }
 
 /// Held-object facts the platform must apply before later primitives (e.g. payload mass slows lifts).
@@ -50,6 +53,9 @@ pub struct MotionLimits {
     pub min_steps_before_stall: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_step_speed: Option<f64>,
+    /// Abort the motion if the held object slips in the grasp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_slip: Option<bool>,
 }
 
 impl MotionLimits {
@@ -71,6 +77,7 @@ impl MotionLimits {
             tol_m: Some(tol_m),
             min_steps_before_stall: Some(min_steps_before_stall),
             max_step_speed,
+            check_slip: None,
         }
     }
 }
@@ -145,6 +152,77 @@ pub enum Primitive {
         half_width_m: f64,
         min_dz_m: f64,
     },
+    /// Reset the held-object slip flag.
+    ClearSlip,
+    /// Audit phase with an explicit active target; `supports` adds the platform's active supports.
+    Audit {
+        phase: String,
+        target: Option<String>,
+        supports: bool,
+    },
+    /// Model the held payload (centred at `center`, rim-pinched when `rim_offset_xy` is set) as EE-local
+    /// collision geometry for the following carry checks and motions.
+    AttachPayload {
+        center: [f64; 3],
+        rim_offset_xy: Option<[f64; 2]>,
+    },
+    /// Collision-check a carry path from the current wrist orientation to `end`. Route checks sweep the
+    /// attached payload; `descent` checks interpolate per waypoint and only mask the payload from depth.
+    CheckCarry {
+        waypoints: Vec<[f64; 3]>,
+        end: WristPose,
+        descent: bool,
+        exclude: Vec<String>,
+        n_samples: u32,
+        min_clearance_m: f64,
+    },
+    /// Blended carry through `waypoints` with the attached payload, aborting on grasp slip.
+    CarryWaypoints {
+        waypoints: Vec<[f64; 3]>,
+        wrist: WristPose,
+        exclude: Vec<String>,
+        tol_m: f64,
+    },
+    /// Fresh depth clusters seen around the hovering hand (fingers masked, below the hand).
+    HoverClusters,
+    /// Fresh depth: 98th-percentile height of surfaces in the corridor swept from `start` along `horiz`
+    /// (`span_m` long, `radius_m` wide), above the table and below `z_max`.
+    CorridorTopZ {
+        start: [f64; 3],
+        horiz: [f64; 3],
+        span_m: f64,
+        radius_m: f64,
+        z_max: f64,
+    },
+    /// Fresh depth: inner support height of an open receptacle.
+    ReceptacleFloor {
+        center: [f64; 3],
+        half_extents: [f64; 3],
+        yaw_rad: f64,
+    },
+    /// Run another skill and return its output (composition: carry = pick + place).
+    RunSkill {
+        name: String,
+        args: Value,
+    },
+    /// Objects the held payload may touch while it is set down.
+    SetSupports {
+        labels: Vec<String>,
+    },
+    /// Read tracked objects.
+    ReadTags {
+        labels: Vec<String>,
+    },
+    /// Move a tracked object's XY (keeps its height).
+    SetTagXy {
+        label: String,
+        xy: [f64; 2],
+    },
+    /// Tell the contact auditor the released object and its supports now rest in a stack.
+    MarkSettled {
+        label: Option<String>,
+        release_xyz: [f64; 3],
+    },
     /// Robot collision capsules after IK to the EE pose (no motion).
     CapsulesAtPose {
         xyz: [f64; 3],
@@ -201,11 +279,29 @@ pub enum PrimitiveResult {
         caps: Vec<[f64; 7]>,
         names: Vec<String>,
     },
+    Clusters {
+        clusters: Vec<crate::skills::pick_program::ClusterFootprint>,
+    },
+    SkillOutput {
+        output: Value,
+        held_bottom_below_ee_m: Option<f64>,
+    },
+    Tags {
+        tags: Vec<Option<TagView>>,
+    },
     /// External joint torques and the `6 x dof` EE Jacobian (row-major, linear rows first).
     JointTorques {
         tau_ext: Vec<f64>,
         jacobian: Vec<f64>,
     },
+}
+
+/// A tracked object as the platform currently sees it.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TagView {
+    pub pos_world: [f64; 3],
+    pub half_extents: [f64; 3],
+    pub visibility: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
