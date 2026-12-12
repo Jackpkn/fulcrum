@@ -1,0 +1,174 @@
+//! Platform-neutral skill programs.
+//!
+//! A skill program owns a skill's decisions (grasp mode, poses, heights, checks, retries, faults) and
+//! asks the platform for one primitive at a time. Each platform runs primitives with its own
+//! controller (LIBERO: robosuite OSC at 20 Hz; daemon / real arm: 1 kHz torque) and reports the
+//! outcome plus a fresh arm reading. Programs never touch a controller, so one program serves every
+//! platform.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Arm reading attached to every outcome.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+pub struct ArmReading {
+    pub ee_pos: [f64; 3],
+    pub ee_yaw: f64,
+    pub jaw_width_m: f64,
+}
+
+/// Held-object facts the platform must apply before later primitives (e.g. payload mass slows lifts).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+pub struct HeldUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rim_offset_xy: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rolling: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload_mass_kg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub half_extents: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom_below_ee_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_jaw_width_m: Option<f64>,
+}
+
+/// Wrist orientation request: yaw (None = keep current) and optional tilt.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+pub struct WristPose {
+    pub yaw_rad: Option<f64>,
+    pub tilt_deg: Option<f64>,
+    pub tilt_dir_rad: f64,
+}
+
+/// One request to the platform.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Primitive {
+    /// Clear the platform's held-object state (start of a grasp).
+    ClearHeld,
+    SetHeld(HeldUpdate),
+    /// Audit/telemetry phase label for the following motions.
+    Phase {
+        name: String,
+    },
+    Grip {
+        closed: bool,
+        settle_steps: u32,
+    },
+    /// Find a collision-checked transit to hover above `xy`.
+    PlanTransit {
+        xy: [f64; 2],
+        hover_z: f64,
+        exclude: Vec<String>,
+    },
+    MoveWaypoints {
+        waypoints: Vec<[f64; 3]>,
+        wrist: WristPose,
+        exclude: Vec<String>,
+    },
+    MoveTo {
+        xyz: [f64; 3],
+        wrist: WristPose,
+        allow_contact_stall: bool,
+        max_steps: Option<u32>,
+    },
+    /// Wrist-camera centring correction around the expected grasp point.
+    WristServo {
+        expected_xyz: [f64; 3],
+        use_rim: bool,
+    },
+}
+
+/// Result of the last primitive.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PrimitiveResult {
+    Done,
+    Motion {
+        reached: bool,
+        stalled: bool,
+    },
+    Transit {
+        waypoints: Option<Vec<[f64; 3]>>,
+        min_clearance_m: f64,
+        worst_link: String,
+    },
+    Servo {
+        applied: bool,
+        correction_xy: [f64; 2],
+        info: Value,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Outcome {
+    pub arm: ArmReading,
+    pub result: PrimitiveResult,
+}
+
+/// What the program wants next.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Step {
+    Do {
+        primitive: Primitive,
+    },
+    Done {
+        report: Value,
+    },
+    Fail {
+        fault: Value,
+        report: Value,
+    },
+    /// Re-run the skill on a fresh observation with these argument overrides.
+    Restart {
+        overrides: Value,
+    },
+    /// Hand the whole skill to a platform-specific implementation not yet ported (e.g. plate scoop).
+    Delegate {
+        mode: String,
+    },
+}
+
+impl Step {
+    pub fn act(primitive: Primitive) -> Self {
+        Step::Do { primitive }
+    }
+
+    pub fn fail(kind: &str, extra: Value) -> Self {
+        let mut fault = serde_json::json!({ "kind": kind });
+        if let (Some(f), Value::Object(e)) = (fault.as_object_mut(), extra) {
+            f.extend(e);
+        }
+        Step::Fail {
+            fault,
+            report: Value::Null,
+        }
+    }
+}
+
+/// A resumable skill: `next(None)` starts it; afterwards it receives each primitive's outcome.
+pub trait SkillProgram {
+    fn next(&mut self, outcome: Option<&Outcome>) -> Step;
+}
+
+/// Wrap to `[-pi, pi)`.
+pub fn wrap_angle(a: f64) -> f64 {
+    use std::f64::consts::PI;
+    (a + PI).rem_euclid(2.0 * PI) - PI
+}
+
+/// Of a parallel-jaw yaw and its 180-degree twin, the one closer to the home wrist yaw.
+pub fn yaw_near_home(raw: f64, home_yaw: f64) -> f64 {
+    let raw = wrap_angle(raw);
+    let alt = wrap_angle(raw + std::f64::consts::PI);
+    if wrap_angle(raw - home_yaw).abs() <= wrap_angle(alt - home_yaw).abs() {
+        raw
+    } else {
+        alt
+    }
+}

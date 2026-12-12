@@ -30,20 +30,6 @@ class ObliquePlateScoopPlan:
     rim_offset_xy: np.ndarray
 
 
-def select_curved_spine_grasp(
-    curved_spine: dict[str, Any],
-    table_z: float,
-    home_yaw: float,
-) -> tuple[np.ndarray, float]:
-    """Return `(spine_waist_xyz, jaw_yaw_rad)` from System 2's 3D medial-spine slice."""
-    s_xyz = np.asarray(curved_spine["xyz"], dtype=np.float64).copy()
-    s_xyz[2] = max(float(table_z) + 0.012, float(s_xyz[2]))
-    raw_yaw = wrap_angle_rad(float(curved_spine["yaw_rad"]))
-    alt_yaw = wrap_angle_rad(raw_yaw + math.pi)
-    yaw = raw_yaw if abs(wrap_angle_rad(raw_yaw - home_yaw)) <= abs(wrap_angle_rad(alt_yaw - home_yaw)) else alt_yaw
-    return s_xyz, yaw
-
-
 def _build_scoop_plan_for_dir(
     center_xy: np.ndarray,
     r_outer: float,

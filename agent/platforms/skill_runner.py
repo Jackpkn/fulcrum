@@ -1,0 +1,175 @@
+"""Runs Rust skill programs (`fulcrum-control` `skills::program`) on the LIBERO adapter.
+
+The Rust program makes every decision and requests one primitive at a time; this module only
+executes each primitive with the adapter's existing motion/perception methods and reports the
+outcome plus a fresh arm reading. Platform-specific execution lives here; skill logic does not.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from functools import lru_cache
+import json
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from agent.platforms.base import NATIVE_LIB, native_lib_path
+from agent.platforms.wrist_servo import compute_wrist_servo_xy_correction
+
+if TYPE_CHECKING:
+    from agent.platforms.libero_adapter import LiberoAdapter
+
+MAX_PRIMITIVES = 200  # hard stop against a program that never terminates
+_OUT_CAP = 1 << 16
+
+
+@lru_cache(maxsize=1)
+def _lib() -> ctypes.CDLL:
+    lib = ctypes.CDLL(str(native_lib_path(NATIVE_LIB)))
+    lib.fulcrum_skill_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+    lib.fulcrum_skill_start.restype = ctypes.c_void_p
+    lib.fulcrum_skill_next.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+    lib.fulcrum_skill_next.restype = ctypes.c_int32
+    lib.fulcrum_skill_free.argtypes = [ctypes.c_void_p]
+    return lib
+
+
+def _json_default(v: Any) -> Any:
+    if isinstance(v, np.generic):
+        return v.item()
+    if isinstance(v, np.ndarray):
+        return v.tolist()
+    raise TypeError(f"not JSON serializable: {type(v).__name__}")
+
+
+def _dumps(v: Any) -> bytes:
+    return json.dumps(v, default=_json_default).encode()
+
+
+class _Program:
+    def __init__(self, name: str, program_input: dict[str, Any]) -> None:
+        self._lib = _lib()
+        self._buf = ctypes.create_string_buffer(_OUT_CAP)
+        self._h = self._lib.fulcrum_skill_start(name.encode(), _dumps(program_input), self._buf, _OUT_CAP)
+        if not self._h:
+            raise RuntimeError(f"Rust skill program {name!r} failed to start: {self._buf.value.decode()}")
+
+    def next(self, outcome: dict[str, Any] | None) -> dict[str, Any]:
+        n = self._lib.fulcrum_skill_next(self._h, None if outcome is None else _dumps(outcome), self._buf, _OUT_CAP)
+        if n <= 0:
+            raise RuntimeError(f"Rust skill program step failed (code {n})")
+        return json.loads(self._buf.value.decode())
+
+    def close(self) -> None:
+        if self._h:
+            self._lib.fulcrum_skill_free(self._h)
+            self._h = None
+
+
+def _arm(adapter: LiberoAdapter) -> dict[str, Any]:
+    return {
+        "ee_pos": [float(v) for v in adapter._ee_pos()],
+        "ee_yaw": float(adapter._ee_yaw()),
+        "jaw_width_m": float(adapter._jaw_width_m()),
+    }
+
+
+def _wrist_kwargs(w: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "target_yaw_rad": w.get("yaw_rad"),
+        "target_tilt_deg": w.get("tilt_deg"),
+        "target_tilt_dir_rad": float(w.get("tilt_dir_rad", 0.0)),
+    }
+
+
+def _apply_held(adapter: LiberoAdapter, h: dict[str, Any]) -> None:
+    if "label" in h:
+        adapter._held_label = h["label"]
+    if "rim_offset_xy" in h:
+        adapter._held_rim_offset_xy = np.asarray(h["rim_offset_xy"], dtype=np.float64)
+    if "rolling" in h:
+        adapter._held_rolling = bool(h["rolling"])
+    if "payload_mass_kg" in h:
+        adapter._held_payload_mass_kg = float(h["payload_mass_kg"])
+    if "half_extents" in h:
+        adapter._held_half_extents = [float(v) for v in h["half_extents"]]
+    if "bottom_below_ee_m" in h:
+        adapter._held_bottom_below_ee = float(h["bottom_below_ee_m"])
+    if "initial_jaw_width_m" in h:
+        adapter._held_initial_jaw_w = float(h["initial_jaw_width_m"])
+
+
+def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | None) -> dict[str, Any]:
+    """Run one primitive; return its `PrimitiveResult`."""
+    op = prim["op"]
+    if op == "clear_held":
+        adapter._clear_held_state()
+    elif op == "set_held":
+        _apply_held(adapter, {k: v for k, v in prim.items() if k != "op"})
+    elif op == "phase":
+        adapter._set_audit_context(active_target=target_label, phase=str(prim["name"]))
+    elif op == "grip":
+        adapter._set_gripper(bool(prim["closed"]), int(prim["settle_steps"]))
+    elif op == "plan_transit":
+        wps, min_d, worst = adapter._plan_transit_waypoints(
+            (float(prim["xy"][0]), float(prim["xy"][1])), float(prim["hover_z"]), exclude_labels=list(prim["exclude"])
+        )
+        return {
+            "kind": "transit",
+            "waypoints": None if wps is None else [[float(v) for v in w] for w in wps],
+            "min_clearance_m": float(min_d),
+            "worst_link": str(worst),
+        }
+    elif op == "move_waypoints":
+        reached, stalled = adapter._move_blended_waypoints(
+            [np.asarray(w, dtype=np.float64) for w in prim["waypoints"]],
+            exclude_labels=list(prim["exclude"]),
+            **_wrist_kwargs(prim["wrist"]),
+        )
+        return {"kind": "motion", "reached": bool(reached), "stalled": bool(stalled)}
+    elif op == "move_to":
+        extra = {} if prim.get("max_steps") is None else {"max_steps": int(prim["max_steps"])}
+        reached, stalled = adapter._move_cartesian(
+            np.asarray(prim["xyz"], dtype=np.float64),
+            allow_contact_stall=bool(prim["allow_contact_stall"]),
+            **_wrist_kwargs(prim["wrist"]),
+            **extra,
+        )
+        return {"kind": "motion", "reached": bool(reached), "stalled": bool(stalled)}
+    elif op == "wrist_servo":
+        cur_caps, _, _ = adapter._get_fk_guard().live_capsules()
+        corr, info = compute_wrist_servo_xy_correction(
+            adapter._rgbd,
+            adapter._capture_masked_wrist_rgbd(),
+            adapter.profile,
+            expected_xyz=np.asarray(prim["expected_xyz"], dtype=np.float64),
+            cur_arm_caps=cur_caps,
+            use_rim=bool(prim["use_rim"]),
+        )
+        return {
+            "kind": "servo",
+            "applied": bool(info.get("applied")),
+            "correction_xy": [float(corr[0]), float(corr[1])],
+            "info": json.loads(json.dumps(info, default=_json_default)),
+        }
+    else:
+        raise ValueError(f"Unknown skill primitive {op!r}")
+    return {"kind": "done"}
+
+
+def run_skill_program(
+    adapter: LiberoAdapter, name: str, program_input: dict[str, Any], *, target_label: str | None
+) -> dict[str, Any]:
+    """Drive a Rust skill program to its terminal step (`done` / `fail` / `restart` / `delegate`)."""
+    prog = _Program(name, program_input)
+    try:
+        step = prog.next(None)
+        for _ in range(MAX_PRIMITIVES):
+            if step["step"] != "do":
+                return step
+            result = _execute(adapter, step["primitive"], target_label)
+            step = prog.next({"arm": _arm(adapter), "result": result})
+        raise RuntimeError(f"Rust skill program {name!r} exceeded {MAX_PRIMITIVES} primitives")
+    finally:
+        prog.close()

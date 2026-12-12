@@ -171,6 +171,8 @@ dependencies = [
  "fulcrum-types",
  "nalgebra",
  "rand",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

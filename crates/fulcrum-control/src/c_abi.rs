@@ -112,3 +112,126 @@ pub unsafe extern "C" fn fulcrum_blend_corners(
     }
     out.len() as i32
 }
+
+// ---------------------------------------------------------------------------------------------
+// Skill programs (`skills::program`): JSON in / JSON out, one primitive per call.
+// ---------------------------------------------------------------------------------------------
+
+use crate::skills::pick_program::{PickInput, QueuedPick};
+use crate::skills::program::{Outcome, SkillProgram, Step};
+use std::ffi::CStr;
+use std::os::raw::c_char;
+
+/// Opaque running skill.
+pub struct SkillHandle {
+    program: Box<dyn SkillProgram>,
+    last: Vec<u8>,
+}
+
+fn copy_out(bytes: &[u8], out: *mut c_char, cap: u32) -> i32 {
+    if out.is_null() || bytes.len() + 1 > cap as usize {
+        return -(bytes.len() as i32 + 1);
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), out, bytes.len());
+        *out.add(bytes.len()) = 0;
+    }
+    bytes.len() as i32
+}
+
+fn step_json(step: &Step) -> Vec<u8> {
+    serde_json::to_vec(step).unwrap_or_else(|e| {
+        format!(
+            r#"{{"step":"fail","fault":{{"kind":"ProtocolError","detail":"{e}"}},"report":null}}"#
+        )
+        .into_bytes()
+    })
+}
+
+/// Start skill `name` (`"pick"`) from its JSON input. Returns null and writes the error to `err`.
+///
+/// # Safety
+/// `name`/`input_json` must be NUL-terminated; `err` must hold `err_cap` bytes (or be null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_skill_start(
+    name: *const c_char,
+    input_json: *const c_char,
+    err: *mut c_char,
+    err_cap: u32,
+) -> *mut SkillHandle {
+    let fail = |msg: String| {
+        copy_out(msg.as_bytes(), err, err_cap);
+        std::ptr::null_mut()
+    };
+    if name.is_null() || input_json.is_null() {
+        return fail("null name or input".into());
+    }
+    let (Ok(name), Ok(input)) = (
+        unsafe { CStr::from_ptr(name) }.to_str(),
+        unsafe { CStr::from_ptr(input_json) }.to_str(),
+    ) else {
+        return fail("name/input not UTF-8".into());
+    };
+    let program: Box<dyn SkillProgram> = match name {
+        "pick" => match serde_json::from_str::<PickInput>(input) {
+            Ok(i) => Box::new(QueuedPick::new(i)),
+            Err(e) => return fail(format!("invalid pick input: {e}")),
+        },
+        other => return fail(format!("unknown skill program {other:?}")),
+    };
+    Box::into_raw(Box::new(SkillHandle {
+        program,
+        last: Vec::new(),
+    }))
+}
+
+/// Feed the last primitive's outcome (null on the first call) and write the next step as JSON.
+/// Returns the length written, or `-(bytes needed)` if `cap` is too small (call again with the
+/// same outcome is NOT needed: the pending step is kept and re-sent when `outcome_json` is null).
+///
+/// # Safety
+/// `h` from `fulcrum_skill_start`; `outcome_json` NUL-terminated or null; `out` holds `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_skill_next(
+    h: *mut SkillHandle,
+    outcome_json: *const c_char,
+    out: *mut c_char,
+    cap: u32,
+) -> i32 {
+    let Some(sk) = (unsafe { h.as_mut() }) else {
+        return 0;
+    };
+    let first_or_resend = outcome_json.is_null();
+    if first_or_resend && !sk.last.is_empty() {
+        return copy_out(&sk.last, out, cap);
+    }
+    let outcome = if first_or_resend {
+        None
+    } else {
+        match unsafe { CStr::from_ptr(outcome_json) }
+            .to_str()
+            .map(serde_json::from_str::<Outcome>)
+        {
+            Ok(Ok(o)) => Some(o),
+            Ok(Err(e)) => {
+                sk.last = step_json(&Step::fail(
+                    "ProtocolError",
+                    serde_json::json!({ "detail": e.to_string() }),
+                ));
+                return copy_out(&sk.last, out, cap);
+            }
+            Err(_) => return 0,
+        }
+    };
+    sk.last = step_json(&sk.program.next(outcome.as_ref()));
+    copy_out(&sk.last, out, cap)
+}
+
+/// # Safety
+/// `h` from `fulcrum_skill_start`, not used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_skill_free(h: *mut SkillHandle) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h) });
+    }
+}

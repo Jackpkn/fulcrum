@@ -7,16 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from agent.platforms.affordance_grasps import (
-    is_rolling_spheroid,
-    rank_plate_scoop_candidates,
-    select_curved_spine_grasp,
-)
+from agent.platforms.affordance_grasps import is_rolling_spheroid, rank_plate_scoop_candidates
 from agent.platforms.planner_bridge import diagnose_nearest_blocker, find_clear_parking_xyz
-from agent.platforms.rgbd_geometry import build_ee_rot, wrap_angle_rad
+from agent.platforms.rgbd_geometry import build_ee_rot
 from agent.platforms.tag_tracker import build_tag_entry
+from agent.platforms.skill_runner import _apply_held, run_skill_program
 from agent.platforms.trajectory_profiler import estimate_payload_mass_kg
-from agent.platforms.wrist_servo import compute_wrist_servo_xy_correction
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
@@ -309,7 +305,86 @@ def _execute_plate_scoop_pick(
     }
 
 
+def _object_view(obj: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Tracked object in the Rust pick program's `ObjectView` shape."""
+    if obj is None:
+        return None
+
+    def _aff(key: str) -> dict[str, Any] | None:
+        a = obj.get(key)
+        if not isinstance(a, dict) or a.get("xyz") is None or a.get("yaw_rad") is None:
+            return None
+        return {"xyz": [float(v) for v in a["xyz"][:3]], "yaw_rad": float(a["yaw_rad"])}
+
+    return {
+        "pos_world": [float(v) for v in obj["pos_world"][:3]],
+        "half_extents": [float(v) for v in obj["half_extents"][:3]],
+        "quat_world": [float(v) for v in obj.get("quat_world", [1.0, 0.0, 0.0, 0.0])[:4]],
+        "is_thin_plate": bool(obj.get("is_thin_plate", False)),
+        "is_container": bool(obj.get("is_container", False)),
+        "is_hollow_open": bool(obj.get("is_hollow_open", False)),
+        "handle_grasp": _aff("handle_grasp"),
+        "curved_spine": _aff("curved_spine"),
+        "deformable_ridge": _aff("deformable_ridge"),
+    }
+
+
+def _pick_scene(adapter: LiberoAdapter) -> dict[str, Any]:
+    sim = adapter._env.env.sim
+    cid = sim.model.camera_name2id("agentview")
+    held = adapter._tags.get(adapter._held_label) if adapter._held_label is not None else None
+    return {
+        "table_z": float(adapter._table_z),
+        "gripper_max_width_m": float(adapter.profile.gripper_max_width_m),
+        "home_yaw": float(adapter._home_yaw),
+        "ee_pos": [float(v) for v in adapter._ee_pos()],
+        "ee_yaw": float(adapter._ee_yaw()),
+        "camera_xyz": [float(v) for v in sim.data.cam_xpos[cid]] if cid >= 0 else None,
+        "clusters": [
+            {"centroid": [float(v) for v in c["centroid"][:3]], "half_extents": [float(v) for v in c["half_extents"][:3]]}
+            for c in adapter._last_clusters
+        ],
+        "wrist_servo_default": bool(adapter._wrist_servo),
+        "held_object": _object_view(held),
+    }
+
+
+def _handle_blocked_transit(
+    adapter: LiberoAdapter, args: dict[str, Any], req_lbl: str | None, fault: dict[str, Any]
+) -> dict[str, Any]:
+    """Attribute a blocked approach to the nearest obstacle and optionally park it out of the way."""
+    xy = (float(fault["xy"][0]), float(fault["xy"][1]))
+    blocker = diagnose_nearest_blocker(xy, req_lbl, adapter._tags, adapter._last_clusters)
+    if blocker and bool(args.get("allow_auto_clear", False)) and blocker.get("blocker_label") and not args.get("_clearing"):
+        bl_lbl = str(blocker["blocker_label"])
+        bl_meta = adapter._tags[bl_lbl]
+        park_xyz = find_clear_parking_xyz(
+            bl_meta["pos_world"],
+            bl_meta["half_extents"],
+            [xy],
+            adapter._last_clusters,
+            adapter._table_z,
+            adapter.profile.workspace_min_m,
+            adapter.profile.workspace_max_m,
+        )
+        if park_xyz is not None:
+            clr = adapter.execute_skill("carry", {"label": bl_lbl, "target_xyz": park_xyz, "_clearing": True})
+            if clr.get("ok"):
+                adapter.observe_world()
+                return adapter.execute_skill("pick", {**args, "_clearing": True})
+    return {
+        "ok": False,
+        "fault": {
+            "kind": "BlockedBy" if blocker else "SweptCollision",
+            "link": fault["link"],
+            "clearance_m": fault["clearance_m"],
+            "blocker": blocker,
+        },
+    }
+
+
 def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
+    """Pick: decisions run in the Rust `pick` skill program; this executes its primitives on LIBERO."""
     req_lbl = str(args["label"]) if args.get("label") is not None else None
     if req_lbl is not None and req_lbl in adapter._tags and adapter._tags[req_lbl].get("visibility") == "Occluded":
         perm = adapter._episodic.resolve_permanence_position(req_lbl, adapter._tags)
@@ -326,44 +401,18 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
     if resolved is None:
         return {"ok": False, "fault": {"kind": "TrackingLost"}}
     p, obj = resolved
-    if obj is not None:
-        he = [float(v) for v in obj["half_extents"]]
-    elif args.get("half_extents") is not None:
-        he = [float(v) for v in args["half_extents"][:3]]
-    else:
-        he = [0.0, 0.0, max(0.005, float(p[2] - adapter._table_z))]
 
-    hz = float(he[2])
-    min_w = 2.0 * min(float(he[0]), float(he[1]))
-    gmode = str(args.get("grasp_mode", "")).lower()
-    rim_req = gmode == "rim"
-    handle_req = gmode == "handle"
-    plate_scoop_req = gmode in ("plate_scoop", "scoop") or (
-        not rim_req
-        and not handle_req
-        and obj is not None
-        and args.get("start_xyz") is None
-        and bool(obj.get("is_thin_plate", False))
-        and min_w > adapter.profile.gripper_max_width_m
+    step = run_skill_program(
+        adapter,
+        "pick",
+        {"label": req_lbl, "object": _object_view(obj), "scene": _pick_scene(adapter), "args": args},
+        target_label=req_lbl,
     )
-    use_rim = not plate_scoop_req and (
-        rim_req
-        or (
-            not handle_req
-            and obj is not None
-            and args.get("start_xyz") is None
-            and (bool(obj.get("is_container", False)) or bool(obj.get("is_hollow_open", False)))
-            and min_w > adapter.profile.gripper_max_width_m
-        )
-    )
-
-    adapter._clear_held_state()
-    adapter._held_rolling = len(he) >= 3 and min(he[0], he[1]) > 0.015 and is_rolling_spheroid(he)
-    yaw = adapter._resolve_yaw(args.get("yaw_rad"), obj)
-    retry_idx = int(args.get("_pick_retry", 0))
-    max_pick_retries = int(args.get("max_retries", 2))
-
-    if plate_scoop_req:
+    kind = step["step"]
+    if kind == "delegate":
+        he = [float(v) for v in obj["half_extents"]] if obj is not None else [float(v) for v in args["half_extents"][:3]]
+        adapter._clear_held_state()
+        adapter._held_rolling = min(he[0], he[1]) > 0.015 and is_rolling_spheroid(he)
         return _execute_plate_scoop_pick(
             adapter,
             args,
@@ -371,211 +420,29 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
             p=p,
             he=he,
             obj=obj,
-            retry_idx=retry_idx,
-            max_pick_retries=max_pick_retries,
+            retry_idx=int(args.get("_pick_retry", 0)),
+            max_pick_retries=int(args.get("max_retries", 2)),
         )
+    if kind == "restart":
+        adapter.observe_world()
+        return adapter.execute_skill("pick", {**args, **step["overrides"]})
+    if kind == "fail":
+        fault = step["fault"]
+        if fault["kind"] == "TransitBlocked":
+            return _handle_blocked_transit(adapter, args, req_lbl, fault)
+        if fault["kind"] == "GripperEmpty":
+            adapter._record_current_frame(force=True)
+            return {"ok": False, "fault": fault, **(step.get("report") or {}), "steps": adapter._total_steps}
+        return {"ok": False, "fault": fault}
 
-    ridge_used = False
-    spine_used = False
-    if handle_req and obj is not None and obj.get("handle_grasp"):
-        hg = obj["handle_grasp"]
-        h_xyz = np.asarray(hg["xyz"], dtype=np.float64)
-        adapter._held_rim_offset_xy = (h_xyz[:2] - p[:2]).copy()
-        p = h_xyz
-        if yaw is None:
-            yaw = float(hg["yaw_rad"])
-    elif not use_rim and obj is not None and obj.get("curved_spine") and gmode in ("", "spine", "curved_spine"):
-        s_xyz, s_yaw = select_curved_spine_grasp(obj["curved_spine"], adapter._table_z, adapter._home_yaw)
-        adapter._held_rim_offset_xy = (s_xyz[:2] - p[:2]).copy()
-        p = s_xyz
-        spine_used = True
-        if args.get("yaw_rad") in (None, "auto"):
-            yaw = s_yaw
-    elif not use_rim and obj is not None and obj.get("deformable_ridge") and gmode in ("", "ridge"):
-        rg = obj["deformable_ridge"]
-        r_xyz = np.asarray(rg["xyz"], dtype=np.float64)
-        adapter._held_rim_offset_xy = (r_xyz[:2] - p[:2]).copy()
-        p = r_xyz
-        ridge_used = True
-        if yaw is None:
-            yaw = float(rg["yaw_rad"])
-    elif obj is not None and args.get("start_xyz") is None and not use_rim:
-        ray = adapter._view_ray_xy(p)
-        if ray is not None and not bool(obj.get("is_hollow_open", False)):
-            comp = float(args.get("depth_comp_m", min(0.015, 0.30 * min(float(he[0]), float(he[1])))))
-            p[:2] += ray * comp
-        if yaw is None:
-            if max(float(he[0]), float(he[1])) > 1.25 * max(1e-4, min(float(he[0]), float(he[1]))):
-                yaw = adapter._resolve_yaw("auto", obj)
-            else:
-                yaw = adapter._select_neighbor_clear_yaw(p[:2])
-
-    if use_rim:
-        rad = max(0.016, 0.78 * min(float(he[0]), float(he[1])))
-        if rad <= 0.016 and min(he[0], he[1]) <= 0.0:
-            return {"ok": False, "fault": {"kind": "InvalidTarget"}}
-        rim_dir_raw = args.get("rim_dir_xy")
-        if rim_dir_raw is not None:
-            u = adapter._unit_vec(rim_dir_raw, 2)
-            if u is None:
-                return {"ok": False, "fault": {"kind": "InvalidTarget"}}
-        else:
-            u = adapter._select_clear_rim_dir(p[:2], rad)
-        rim_shift = u * rad
-        p[:2] += rim_shift
-        adapter._held_rim_offset_xy = rim_shift.copy()
-        if yaw is None:
-            raw_yaw = wrap_angle_rad(math.atan2(float(u[1]), float(u[0])))
-            alt_yaw = wrap_angle_rad(raw_yaw + math.pi)
-            yaw = raw_yaw if abs(wrap_angle_rad(raw_yaw - adapter._home_yaw)) <= abs(wrap_angle_rad(alt_yaw - adapter._home_yaw)) else alt_yaw
-
-    tilt_deg = float(args["tilt_deg"]) if args.get("tilt_deg") is not None else None
-    tilt_dir = float(args.get("tilt_dir_rad", 0.0))
-    hover_z = max(p[2] + hz + 0.16, adapter._table_z + 0.24)
-    top_pinch_floor = (float(p[2]) + hz - 0.028) if (hz >= 0.055 and not spine_used and not ridge_used) else (adapter._table_z + 0.008)
-    grasp_z = (
-        max(adapter._table_z + 0.018, p[2] + hz - 0.016 + float(args.get("grasp_z_offset", 0.0)))
-        if use_rim
-        else max(
-            adapter._table_z + 0.008,
-            top_pinch_floor,
-            p[2] + (-0.004 if spine_used else (0.0 if ridge_used else min(0.012, hz * 0.15))) + float(args.get("grasp_z_offset", 0.0)),
-        )
-    )
-    adapter._set_audit_context(active_target=req_lbl, phase="approach")
-    adapter._set_gripper(False, 8)
-    excl = [req_lbl] if req_lbl is not None else []
-    waypoints, min_d, worst_link = adapter._plan_transit_waypoints((float(p[0]), float(p[1])), hover_z, exclude_labels=excl)
-    if waypoints is None:
-        blocker = diagnose_nearest_blocker((float(p[0]), float(p[1])), req_lbl, adapter._tags, adapter._last_clusters)
-        if blocker and bool(args.get("allow_auto_clear", False)) and blocker.get("blocker_label") and not args.get("_clearing"):
-            bl_lbl = str(blocker["blocker_label"])
-            bl_meta = adapter._tags[bl_lbl]
-            park_xyz = find_clear_parking_xyz(
-                bl_meta["pos_world"],
-                bl_meta["half_extents"],
-                [(float(p[0]), float(p[1]))],
-                adapter._last_clusters,
-                adapter._table_z,
-                adapter.profile.workspace_min_m,
-                adapter.profile.workspace_max_m,
-            )
-            if park_xyz is not None:
-                clr = adapter.execute_skill("carry", {"label": bl_lbl, "target_xyz": park_xyz, "_clearing": True})
-                if clr.get("ok"):
-                    adapter.observe_world()
-                    return adapter.execute_skill("pick", {**args, "_clearing": True})
-        return {
-            "ok": False,
-            "fault": {
-                "kind": "BlockedBy" if blocker else "SweptCollision",
-                "link": worst_link,
-                "clearance_m": round(min_d, 4),
-                "blocker": blocker,
-            },
-        }
-
-    cur_ee = adapter._ee_pos()
-    if float(cur_ee[2]) < hover_z - 0.04:
-        waypoints = [np.array([cur_ee[0], cur_ee[1], hover_z], dtype=np.float64), *waypoints]
-    hover_z = float(waypoints[-1][2])
-    reached, stalled = adapter._move_blended_waypoints(
-        waypoints,
-        target_yaw_rad=yaw,
-        target_tilt_deg=tilt_deg,
-        target_tilt_dir_rad=tilt_dir,
-        exclude_labels=excl,
-    )
-    if not reached:
-        return {"ok": False, "fault": {"kind": "SweptCollision" if stalled else "UnreachablePose"}}
-
-    servo_info: dict[str, Any] = {"applied": False}
-    if (
-        bool(args.get("wrist_servo", adapter._wrist_servo))
-        and not use_rim
-        and not handle_req
-        and not spine_used
-        and not ridge_used
-        and tilt_deg is None
-    ):
-        wr_f = adapter._capture_masked_wrist_rgbd()
-        cur_caps, _, _ = adapter._get_fk_guard().live_capsules()
-        corr_xy, servo_info = compute_wrist_servo_xy_correction(
-            adapter._rgbd,
-            wr_f,
-            adapter.profile,
-            expected_xyz=p,
-            cur_arm_caps=cur_caps,
-            use_rim=use_rim,
-        )
-        if servo_info.get("applied"):
-            p[:2] += corr_xy
-            adapter._move_cartesian(
-                np.array([p[0], p[1], hover_z]),
-                target_yaw_rad=yaw,
-                max_steps=30,
-                allow_contact_stall=True,
-            )
-
-    adapter._set_audit_context(active_target=req_lbl, phase="grasp_close")
-    reached_d, stalled_d = adapter._move_cartesian(
-        np.array([p[0], p[1], grasp_z]),
-        target_yaw_rad=yaw,
-        target_tilt_deg=tilt_deg,
-        target_tilt_dir_rad=tilt_dir,
-        allow_contact_stall=True,
-    )
-    if not (reached_d or stalled_d):
-        return {"ok": False, "fault": {"kind": "UnreachablePose"}}
-    adapter._set_gripper(True, 18)
-    adapter._held_payload_mass_kg = estimate_payload_mass_kg(he, is_thin_plate=False)
-    adapter._held_half_extents = list(he)
-    # Measured at grasp: how far the payload's bottom hangs below the EE, so placement can seat it on a surface.
-    obj_center_z = float(obj["pos_world"][2]) if obj is not None else float(p[2])
-    adapter._held_bottom_below_ee = float(adapter._ee_pos()[2]) - (obj_center_z - float(he[2]))
-    adapter._set_audit_context(active_target=req_lbl, phase="carry")
-    adapter._move_cartesian(
-        np.array([p[0], p[1], hover_z + 0.06]),
-        target_yaw_rad=yaw,
-        target_tilt_deg=tilt_deg,
-        target_tilt_dir_rad=tilt_dir,
-        allow_contact_stall=True,
-    )
-    jaw_w = adapter._jaw_width_m()
-    reported_mode = (
-        "handle"
-        if handle_req
-        else ("curved_spine" if spine_used else ("ridge" if ridge_used else ("rim" if use_rim else "center")))
-    )
-    if jaw_w <= 0.0018:
-        adapter._set_gripper(False, 8)
-        adapter._clear_held_state()
-        if retry_idx < max_pick_retries:
-            adapter.observe_world()
-            next_z_off = float(args.get("grasp_z_offset", 0.0)) - 0.002
-            return adapter.execute_skill(
-                "pick",
-                {**args, "grasp_z_offset": next_z_off, "wrist_servo": True, "_pick_retry": retry_idx + 1},
-            )
-        adapter._record_current_frame(force=True)
-        return {
-            "ok": False,
-            "fault": {"kind": "GripperEmpty", "jaw_width_m": round(jaw_w, 4), "retries": retry_idx},
-            "grasp_mode": reported_mode,
-            "steps": adapter._total_steps,
-        }
-    adapter._held_label = req_lbl
-    adapter._held_initial_jaw_w = jaw_w
+    _apply_held(adapter, step["report"]["held"])
     if req_lbl is not None:
         orig_p = obj["pos_world"] if obj is not None else [float(p[0]), float(p[1]), float(p[2])]
         adapter._episodic.note_pickup(req_lbl, orig_p, adapter._total_steps)
     adapter._record_current_frame(force=True)
     return {
         "ok": True,
-        "grasp_mode": reported_mode,
-        "jaw_width_m": round(jaw_w, 4),
-        "recovery_attempts": retry_idx,
-        "wrist_servo": servo_info,
+        **step["report"]["report"],
         "success": adapter.check_success(),
         "steps": adapter._total_steps,
     }

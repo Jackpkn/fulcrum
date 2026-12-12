@@ -10,3 +10,5 @@ fulcrum-simd = { workspace = true }
 fulcrum-types = { workspace = true }
 nalgebra = { workspace = true }
 rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
