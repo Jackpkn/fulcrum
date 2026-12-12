@@ -1,5 +1,5 @@
 """Core Platform Adapter contract (`T_k = Tool_k o (Phi, Psi) o Omega_kappa`) and native Rust/NEON
-RGB-D perception binding (`libfulcrum_memory.dylib`).
+RGB-D perception binding (Rust native library `libfulcrum_mujoco`).
 """
 
 from __future__ import annotations
@@ -109,8 +109,13 @@ def native_lib_path(crate: str) -> Path:
     raise FileNotFoundError(f"Missing {prefix}{crate}.{ext}. Build with `cargo build --release` in {repo_root}.")
 
 
+# The single Rust library Python loads: `fulcrum-mujoco`'s cdylib also exports the perception
+# (`fulcrum-memory`) and motion (`fulcrum-control`) C ABIs it links.
+NATIVE_LIB = "fulcrum_mujoco"
+
+
 def _default_memory_lib_path() -> Path:
-    return native_lib_path("fulcrum_memory")
+    return native_lib_path(NATIVE_LIB)
 
 
 class NativeRgbdPerception:

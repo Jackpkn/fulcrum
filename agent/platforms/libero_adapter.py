@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 
 from agent.episodic_memory import EpisodicMemoryGraph
-from agent.platforms.arm_collision import check_swept_wrist_clearance, extract_mujoco_arm_capsules
+from agent.platforms.arm_collision import check_swept_wrist_clearance
 from agent.platforms.base import NativeRgbdPerception, PlatformAdapter, RgbdFrame, RobotProfile
 from agent.platforms.contact_auditor import PerStepContactAuditor
 from agent.platforms.fk_swept_guard import FkSweptClearanceGuard, slerp_rot
@@ -369,7 +369,7 @@ class LiberoAdapter(PlatformAdapter):
         )
         if self._fuse_wrist_depth and self._profile is not None and "robot0_eye_in_hand" in self._profile.cameras:
             wr_frame = self._capture_masked_wrist_rgbd()
-            cur_caps, _, _ = extract_mujoco_arm_capsules(self._env.env.sim, self._grip_site_id)
+            cur_caps, _, _ = self._get_fk_guard().live_capsules()
             _, wr_clusters = self._rgbd.extract_multiview_clusters(
                 [wr_frame],
                 self._profile,
@@ -767,8 +767,7 @@ class LiberoAdapter(PlatformAdapter):
             frame,
             self.profile,
             table_z=self._table_z,
-            sim=self._env.env.sim,
-            grip_site_id=self._grip_site_id,
+            guard=self._get_fk_guard(),
             ee_start=ee_start if ee_start is not None else self._ee_pos(),
             ee_end=ee_end,
             exclude_aabbs=excl,

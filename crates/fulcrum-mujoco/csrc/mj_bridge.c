@@ -353,9 +353,21 @@ static FulcrumMj* fulcrum_mj_init_model(mjModel* m, const char* ee_site_name, ch
         return NULL;
     }
 
-    // 3. Discover live sliding gripper fingers attached under ee_body_id.
+    // 3. Discover live sliding gripper fingers: slide-joint bodies hanging off the wrist, i.e. any chain
+    //    body at or after the last arm hinge (the ee site may sit on a sibling of the fingers).
+    int wrist_first = 0;
+    for (int i = 0; i < ctx->n_chain_bodies; ++i) {
+        if (m->body_parentid[m->jnt_bodyid[ctx->jnt_id[ctx->dof - 1]]] == ctx->chain_body_id[i] ||
+            m->jnt_bodyid[ctx->jnt_id[ctx->dof - 1]] == ctx->chain_body_id[i]) {
+            wrist_first = i;
+        }
+    }
     for (int b = 1; b < m->nbody && ctx->n_fingers < MAX_FINGERS; ++b) {
-        if (m->body_parentid[b] != ctx->ee_body_id) continue;
+        int on_wrist = 0;
+        for (int i = wrist_first; i < ctx->n_chain_bodies; ++i) {
+            if (m->body_parentid[b] == ctx->chain_body_id[i]) on_wrist = 1;
+        }
+        if (!on_wrist) continue;
         int jstart = m->body_jntadr[b];
         int jnum = m->body_jntnum[b];
         for (int j = jstart; j < jstart + jnum; ++j) {
@@ -376,6 +388,14 @@ static FulcrumMj* fulcrum_mj_init_model(mjModel* m, const char* ee_site_name, ch
     }
     for (int f = 0; f < ctx->n_fingers; ++f) {
         extract_body_capsules(ctx, ctx->finger_body_id[f], (uint16_t)ctx->n_chain_bodies, 1);
+        // Rigid finger descendants (e.g. fingertip pads) move with the finger.
+        for (int b = 1; b < m->nbody; ++b) {
+            int anc = m->body_parentid[b];
+            while (anc > 0 && anc != ctx->finger_body_id[f]) anc = m->body_parentid[anc];
+            if (anc == ctx->finger_body_id[f] && m->body_jntnum[b] == 0) {
+                extract_body_capsules(ctx, b, (uint16_t)ctx->n_chain_bodies, 1);
+            }
+        }
     }
 
     ctx->jacp_buf = (double*)calloc((size_t)(3 * m->nv), sizeof(double));
@@ -730,6 +750,18 @@ static void fill_world_capsules_from_data(const FulcrumMj* ctx, const mjData* d,
  * Ultra-fast CCD kinematics: NO mj_resetData, NO Jacobians, NO collision!
  * Updates ONLY arm q + live finger width and calls mj_kinematics (~3 us).
  */
+/* Joint layout of the arm mirror: qpos addresses of the arm joints (`dof`) and live fingers. */
+int fulcrum_mj_layout(const FulcrumMj* ctx, int32_t* arm_qpos_adr, int32_t* finger_qpos_adr) {
+    for (int i = 0; i < ctx->dof; ++i) arm_qpos_adr[i] = ctx->qpos_adr[i];
+    for (int f = 0; f < ctx->n_fingers; ++f) finger_qpos_adr[f] = ctx->finger_qpos[f];
+    return ctx->n_fingers;
+}
+
+/* Set the finger slide positions used by subsequent `fulcrum_mj_fk_capsules` calls. */
+void fulcrum_mj_set_fingers(FulcrumMj* ctx, const double* finger_q) {
+    for (int f = 0; f < ctx->n_fingers; ++f) ctx->d->qpos[ctx->finger_qpos[f]] = finger_q[f];
+}
+
 int fulcrum_mj_fk_capsules(
     FulcrumMj* ctx,
     const double* q,

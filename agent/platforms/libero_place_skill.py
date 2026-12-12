@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from agent.platforms.affordance_grasps import compute_held_plate_hover_correction_xy, is_rolling_spheroid
-from agent.platforms.arm_collision import extract_mujoco_arm_capsules
 from agent.platforms.base import RobotProfile
 from agent.platforms.fk_swept_guard import build_held_payload_local_capsules
 from agent.platforms.rgbd_geometry import build_ee_rot, frame_points_world, measure_receptacle_floor_z
@@ -309,7 +308,7 @@ def execute_place(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any
     if scoop_hold is not None:
         ov_hover = adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
         adapter._last_ov_frame = ov_hover
-        cur_caps, cap_names, _ = extract_mujoco_arm_capsules(adapter._env.env.sim, adapter._grip_site_id)
+        cur_caps, cap_names, _ = adapter._get_fk_guard().live_capsules()
         finger_idx = [idx for idx, nm in enumerate(cap_names) if "finger" in nm.lower()]
         finger_caps = cur_caps[finger_idx] if finger_idx else cur_caps[-2:]
         hover_prof = RobotProfile(

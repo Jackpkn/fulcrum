@@ -11,7 +11,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from agent.platforms.base import native_lib_path
+from agent.platforms.base import NATIVE_LIB, native_lib_path
 
 PAYLOAD_REF_MASS_KG = 0.22
 CONTROL_FREQ_HZ = 20.0
@@ -21,7 +21,7 @@ _F64P = ctypes.POINTER(ctypes.c_double)
 
 @lru_cache(maxsize=1)
 def _lib() -> ctypes.CDLL:
-    lib = ctypes.CDLL(str(native_lib_path("fulcrum_control")))
+    lib = ctypes.CDLL(str(native_lib_path(NATIVE_LIB)))
     lib.fulcrum_plan_motion.argtypes = [_F64P, ctypes.c_uint32, _F64P, _F64P] + [ctypes.c_double] * 5 + [
         _F64P, _F64P, _F64P, ctypes.c_uint32,
     ]

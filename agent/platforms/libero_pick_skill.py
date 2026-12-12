@@ -12,7 +12,6 @@ from agent.platforms.affordance_grasps import (
     rank_plate_scoop_candidates,
     select_curved_spine_grasp,
 )
-from agent.platforms.arm_collision import extract_mujoco_arm_capsules
 from agent.platforms.planner_bridge import diagnose_nearest_blocker, find_clear_parking_xyz
 from agent.platforms.rgbd_geometry import build_ee_rot, wrap_angle_rad
 from agent.platforms.tag_tracker import build_tag_entry
@@ -500,7 +499,7 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
         and tilt_deg is None
     ):
         wr_f = adapter._capture_masked_wrist_rgbd()
-        cur_caps, _, _ = extract_mujoco_arm_capsules(adapter._env.env.sim, adapter._grip_site_id)
+        cur_caps, _, _ = adapter._get_fk_guard().live_capsules()
         corr_xy, servo_info = compute_wrist_servo_xy_correction(
             adapter._rgbd,
             wr_f,

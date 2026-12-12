@@ -3,6 +3,9 @@ name = "fulcrum-mujoco"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 clap = { workspace = true }
 fulcrum-control = { workspace = true }

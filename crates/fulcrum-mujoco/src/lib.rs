@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod c_abi;
 pub mod scene;
 pub mod scene_extras;
 

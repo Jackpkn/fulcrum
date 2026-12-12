@@ -220,6 +220,12 @@ unsafe extern "C" {
         caps_out: *mut FulcrumMjWorldCapsule,
     ) -> i32;
     fn fulcrum_mj_fk(ctx: *mut FulcrumMj, q: *const f64, out: *mut FulcrumMjFk);
+    fn fulcrum_mj_layout(
+        ctx: *const FulcrumMj,
+        arm_qpos_adr: *mut i32,
+        finger_qpos_adr: *mut i32,
+    ) -> i32;
+    fn fulcrum_mj_set_fingers(ctx: *mut FulcrumMj, finger_q: *const f64);
     fn fulcrum_mj_dynamics(
         ctx: *mut FulcrumMj,
         q: *const f64,
@@ -409,6 +415,32 @@ impl MujocoBackend {
             .and_then(|s| s.to_str())
             .unwrap_or("custom_mujoco_robot");
         Self::finish_init(ptr, name, xml, home_q)
+    }
+
+    /// Kinematic mirror of any MuJoCo robot model (e.g. a robosuite/LIBERO scene), rooted at `ee_site`.
+    pub fn from_xml(name: &str, xml: &str, ee_site: &str) -> Result<Self, String> {
+        Self::from_xml_str(name, xml, ee_site, &[])
+    }
+
+    /// `(arm joint qpos addresses, finger slide qpos addresses)` in the source model's `qpos`.
+    pub fn qpos_layout(&self) -> (Vec<usize>, Vec<usize>) {
+        let mut arm = [0i32; MAX_DOF];
+        let mut fingers = [0i32; 2];
+        let n_f = unsafe { fulcrum_mj_layout(self.ptr, arm.as_mut_ptr(), fingers.as_mut_ptr()) };
+        let to_usize = |v: &[i32]| v.iter().map(|&a| a.max(0) as usize).collect();
+        (
+            to_usize(&arm[..self.spec.dof]),
+            to_usize(&fingers[..(n_f.max(0) as usize).min(2)]),
+        )
+    }
+
+    /// Finger slide positions used by later capsule evaluations (one value per finger).
+    pub fn set_finger_qpos(&mut self, finger_q: &[f64]) {
+        let mut buf = [0.0f64; 2];
+        for (d, &v) in buf.iter_mut().zip(finger_q) {
+            *d = v;
+        }
+        unsafe { fulcrum_mj_set_fingers(self.ptr, buf.as_ptr()) };
     }
 
     fn from_xml_str(name: &str, xml: &str, ee_site: &str, home_q: &[f64]) -> Result<Self, String> {

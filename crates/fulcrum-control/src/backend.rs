@@ -85,3 +85,43 @@ pub fn copy_slice_to_fixed(src: &[f64]) -> [f32; MAX_DOF] {
     }
     out
 }
+
+/// Damped-least-squares inverse kinematics to an end-effector pose, seeded at `q_seed` and clamped to the
+/// joint limits. Returns `(q, position_error_m, rotation_error_rad)` of the best iterate.
+pub fn solve_pose_ik(
+    backend: &dyn RobotBackend,
+    q_seed: &[f64],
+    target_pos: &Vector3<f64>,
+    target_rot: &Matrix3<f64>,
+    max_iters: usize,
+) -> (Vec<f64>, f64, f64) {
+    const DAMPING: f64 = 0.045;
+    const POS_TOL_M: f64 = 0.002;
+    const ROT_TOL_RAD: f64 = 0.03;
+    let spec = backend.spec();
+    let mut q = q_seed.to_vec();
+    let (mut ep, mut er) = (f64::MAX, f64::MAX);
+    for iter in 0..=max_iters {
+        let fk = backend.forward_kinematics(&q);
+        let e_pos = target_pos - fk.ee_pos;
+        let e_rot = nalgebra::Rotation3::from_matrix_unchecked(target_rot * fk.ee_rot.transpose())
+            .scaled_axis();
+        (ep, er) = (e_pos.norm(), e_rot.norm());
+        if (ep < POS_TOL_M && er < ROT_TOL_RAD) || iter == max_iters {
+            break;
+        }
+        let mut jac = DMatrix::<f64>::zeros(6, q.len());
+        jac.view_mut((0, 0), (3, q.len())).copy_from(&fk.jac_p);
+        jac.view_mut((3, 0), (3, q.len())).copy_from(&fk.jac_r);
+        let rhs = DVector::from_iterator(6, e_pos.iter().chain(e_rot.iter()).copied());
+        let jjt = &jac * jac.transpose() + DMatrix::<f64>::identity(6, 6) * (DAMPING * DAMPING);
+        let Some(step) = jjt.lu().solve(&rhs) else {
+            break;
+        };
+        let dq = jac.transpose() * step;
+        for (j, qj) in q.iter_mut().enumerate() {
+            *qj = (*qj + dq[j]).clamp(spec.q_min[j], spec.q_max[j]);
+        }
+    }
+    (q, ep, er)
+}
