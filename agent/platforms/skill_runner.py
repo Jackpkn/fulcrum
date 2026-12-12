@@ -130,7 +130,7 @@ def _external_joint_torques(adapter: LiberoAdapter) -> dict[str, Any]:
     """
     sim = adapter._env.env.sim
     m, d = sim.model._model, sim.data._data
-    dofs = np.asarray(adapter._env.env.robots[0]._ref_joint_vel_indexes)
+    dofs = np.asarray(adapter._env.env.robots[adapter._robot_index]._ref_joint_vel_indexes)
     m_qacc = np.zeros(m.nv)
     mujoco.mj_mulM(m, d, m_qacc, d.qacc)
     friction = np.zeros(m.nv)

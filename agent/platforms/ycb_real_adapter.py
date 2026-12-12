@@ -195,14 +195,17 @@ def _build_robosuite_ycb_env(
     assets: dict[str, PreparedYcbAsset],
     camera_size: int,
     horizon: int,
+    two_arm: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     bridge_gymnasium_for_libero()
     patch_robosuite_mujoco3_compat()
     from robosuite.controllers import load_controller_config  # type: ignore[import-not-found]
     from robosuite.environments.manipulation.single_arm_env import SingleArmEnv  # type: ignore[import-not-found]
+    from robosuite.environments.manipulation.two_arm_env import TwoArmEnv  # type: ignore[import-not-found]
     from robosuite.models.arenas import TableArena  # type: ignore[import-not-found]
     from robosuite.models.objects import MujocoXMLObject  # type: ignore[import-not-found]
     from robosuite.models.tasks import ManipulationTask  # type: ignore[import-not-found]
+    from robosuite.utils import transform_utils as T  # type: ignore[import-not-found]
 
     xml_paths = {
         yid: write_bottle_xml(_GENERATED_DIR) if yid == BOTTLE_YCB_ID else write_robosuite_ycb_xml(asset)
@@ -210,11 +213,13 @@ def _build_robosuite_ycb_env(
     }
     created_objs: dict[str, Any] = {}
 
-    class _YcbTableEnv(SingleArmEnv):
-        def _load_model(self) -> None:
-            super()._load_model()
-            xpos = self.robots[0].robot_model.base_xpos_offset["table"](0.82)
-            self.robots[0].robot_model.set_base_xpos(xpos)
+    class _TableSceneMixin:
+        """Table, YCB/bottle objects and thread tendon, shared by the single- and two-arm scenes."""
+
+        model: Any
+        robots: Any
+
+        def _place_table_scene(self) -> None:
             arena = TableArena(
                 table_full_size=(0.82, 0.94, 0.05),
                 table_friction=(1.0, 0.006, 0.0002),
@@ -245,14 +250,37 @@ def _build_robosuite_ycb_env(
             _ = action
             return 0.0
 
+    class _YcbTableEnv(_TableSceneMixin, SingleArmEnv):
+        def _load_model(self) -> None:
+            super()._load_model()
+            xpos = self.robots[0].robot_model.base_xpos_offset["table"](0.82)
+            self.robots[0].robot_model.set_base_xpos(xpos)
+            self._place_table_scene()
+
+    class _YcbTwoArmEnv(_TableSceneMixin, TwoArmEnv):
+        """Two Pandas facing each other across the table ("single-arm-opposed", as robosuite TwoArmLift)."""
+
+        def _load_model(self) -> None:
+            super()._load_model()
+            for robot, rotation in zip(self.robots, (np.pi / 2, -np.pi / 2)):
+                xpos = T.euler2mat(np.array((0, 0, rotation))) @ np.array(robot.robot_model.base_xpos_offset["table"](0.82))
+                robot.robot_model.set_base_xpos(xpos)
+                robot.robot_model.set_base_ori(np.array((0, 0, rotation)))
+            self._place_table_scene()
+
     ctrl = load_controller_config(default_controller="OSC_POSE")
-    rs_env = _YcbTableEnv(
-        robots="Panda",
+    scene_kwargs: dict[str, Any] = (
+        {"robots": ["Panda", "Panda"], "env_configuration": "single-arm-opposed",
+         "camera_names": ["agentview", "robot0_eye_in_hand", "robot1_eye_in_hand"]}
+        if two_arm
+        else {"robots": "Panda", "camera_names": ["agentview", "robot0_eye_in_hand"]}
+    )
+    rs_env = (_YcbTwoArmEnv if two_arm else _YcbTableEnv)(
+        **scene_kwargs,
         controller_configs=ctrl,
         has_renderer=False,
         has_offscreen_renderer=True,
         use_camera_obs=True,
-        camera_names=["agentview", "robot0_eye_in_hand"],
         camera_heights=camera_size,
         camera_widths=camera_size,
         camera_depths=True,
@@ -279,6 +307,7 @@ class YcbRealAdapter(LiberoAdapter):
         wrist_servo: bool = True,
         strict_zero_contact_grade: bool = True,
         horizon: int = 2200,
+        two_arm: bool = False,
     ) -> None:
         if task_name not in ALL_YCB_TASKS:
             raise ValueError(f"Unknown YcbTaskName {task_name!r}; valid: {sorted(ALL_YCB_TASKS)}")
@@ -293,7 +322,10 @@ class YcbRealAdapter(LiberoAdapter):
         self._slots = _slots_for_task(task_name)
         self._assets = {sl.ycb_id: _load_asset(sl.ycb_id) for sl in self._slots}
 
-        rs_env, self._mj_objs = _build_robosuite_ycb_env(self._slots, self._assets, self._cam_size, horizon)
+        self._two_arm = bool(two_arm)
+        rs_env, self._mj_objs = _build_robosuite_ycb_env(
+            self._slots, self._assets, self._cam_size, horizon, two_arm=self._two_arm
+        )
         self._env = _EnvShim(rs_env, after_step=self._after_env_step)
         disable_offscreen_camera_observables(self._env.env)
 
@@ -376,6 +408,7 @@ class YcbRealAdapter(LiberoAdapter):
             self._seed = int(seed)
         self._last_obs = self._env.reset()
         sim = self._env.env.sim
+        self._robot_index = 0
         self._grip_site_id = int(sim.model.site_name2id("gripper0_grip_site"))
         if self._grip_site_id < 0:
             raise RuntimeError("Missing 'gripper0_grip_site' in YCB Panda MuJoCo model")
@@ -404,6 +437,8 @@ class YcbRealAdapter(LiberoAdapter):
 
         self._contact_auditor = None
         zero = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0], dtype=np.float64)
+        if self._two_arm:
+            zero = np.tile(zero, len(self._env.env.robots))
         for _ in range(28):
             self._last_obs, _, _, _ = self._env.step(zero)
 
@@ -423,6 +458,8 @@ class YcbRealAdapter(LiberoAdapter):
         obj_roots = {sl.name: self._mj_objs[sl.name].root_body for sl in self._slots}
         self._contact_auditor = PerStepContactAuditor(sim, self._grip_site_id, obj_roots)
         self._contact_auditor.reset()
+        if self._two_arm:
+            self._setup_second_arm(obj_roots)
 
         obs = self.observe_world()
         self._profile = RobotProfile(
@@ -438,6 +475,22 @@ class YcbRealAdapter(LiberoAdapter):
         )
         self._record_current_frame(force=True)
         return obs
+
+    def _setup_second_arm(self, obj_roots: dict[str, Any]) -> None:
+        """Two-arm scene: arm 1 gets its own grip site, fingers, guard and auditor; arm 0 keeps driving.
+
+        Arm 1 starts on a fixed hold at its home pose, so it stays put while arm 0 acts.
+        """
+        self._init_arm_slots([0, 1])
+        arm0_profile = self._profile
+        self.select_arm(1)
+        self._discover_robot_profile("ycb_real_16k")
+        sim = self._env.env.sim
+        self._fk_guard = FkSweptClearanceGuard(sim, self._grip_site_id)
+        self._contact_auditor = PerStepContactAuditor(sim, self._grip_site_id, obj_roots)
+        self._contact_auditor.reset()
+        self.select_arm(0)
+        self._profile = arm0_profile
 
     def _workspace_max(self) -> tuple[float, float, float]:
         """Perception workspace top: the robot profile's bound, raised to clear a tall scene object (the bottle)."""

@@ -80,7 +80,7 @@ def _wrist_ccw_travel(adapter: LiberoAdapter) -> float:
     """
     env = adapter._env.env
     m, d = env.sim.model._model, env.sim.data._data
-    joint = env.robots[0].robot_joints[6]  # the wrist roll joint of the 7-DOF arm
+    joint = env.robots[adapter._robot_index].robot_joints[6]  # the wrist roll joint of the 7-DOF arm
     jid = int(m.joint(joint).id)
     jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
     mujoco.mj_jacSite(m, d, jacp, jacr, adapter._grip_site_id)
@@ -95,6 +95,6 @@ def _wrist_ccw_travel(adapter: LiberoAdapter) -> float:
 def execute_unscrew(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
     robot = {
         "wrist_ccw_travel_rad": _wrist_ccw_travel(adapter),
-        "press_stiffness_n_per_m": float(np.asarray(adapter._env.env.robots[0].controller.kp).reshape(-1)[2]),
+        "press_stiffness_n_per_m": float(np.asarray(adapter._robot().controller.kp).reshape(-1)[2]),
     }
     return _run_contact(adapter, "unscrew", {**args, **robot})
