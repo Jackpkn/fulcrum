@@ -19,6 +19,7 @@ from agent.episodic_memory import EpisodicMemoryGraph
 from agent.platforms.arm_collision import check_swept_wrist_clearance
 from agent.platforms.base import NativeRgbdPerception, PlatformAdapter, RgbdFrame, RobotProfile
 from agent.platforms.contact_auditor import PerStepContactAuditor
+from agent.platforms.env_perturbation import apply_env_perturbation, capture_render_base, parse_perturbation
 from agent.platforms.fk_swept_guard import FkSweptClearanceGuard, slerp_rot
 from agent.platforms.libero_contact_skills import (
     execute_press,
@@ -78,6 +79,7 @@ class LiberoAdapter(PlatformAdapter):
         record_stride: int = 1,
         fuse_wrist_depth: bool = True,
         wrist_servo: bool = True,
+        perturb: str | None = None,
     ) -> None:
         try:
             bridge_gymnasium_for_libero()
@@ -153,6 +155,10 @@ class LiberoAdapter(PlatformAdapter):
             raise RuntimeError("Missing 'gripper0_grip_site' in LIBERO MuJoCo model")
         self._finger_qpos_adrs: list[int] = []
         self._profile: RobotProfile | None = None
+        # Env-side robustness perturbation (None = standard LIBERO init). Applied in reset() only.
+        self._perturb = parse_perturbation(perturb)
+        self._perturb_info: dict[str, Any] = {}
+        self._render_base = capture_render_base(self._env.env.sim) if self._perturb is not None else None
         self.reset()
 
     @property
@@ -207,6 +213,8 @@ class LiberoAdapter(PlatformAdapter):
     def reset(self) -> dict[str, Any]:
         self._env.reset()
         self._last_obs = self._env.set_init_state(self._init_states[self._init_idx])
+        if self._perturb is not None:
+            self._perturb_info = self._apply_perturbation()
         zero = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0], dtype=np.float64)
         for _ in range(20):
             self._last_obs, _, _, _ = self._env.step(zero)
@@ -242,6 +250,19 @@ class LiberoAdapter(PlatformAdapter):
         )
         self._record_current_frame(force=True)
         return obs
+
+    def _apply_perturbation(self) -> dict[str, Any]:
+        robot = self._env.env.robots[0]
+        sim = self._env.env.sim
+        return apply_env_perturbation(
+            sim,
+            self._perturb,  # type: ignore[arg-type]
+            base=self._render_base,  # type: ignore[arg-type]
+            object_roots=discover_scene_object_root_bodies(sim, self._grip_site_id),
+            robot_joint_names=list(robot.robot_joints),
+            robot_qpos_idx=[int(i) for i in robot._ref_joint_pos_indexes],
+            init_state_idx=self._init_idx,
+        )
 
     def _ee_pos(self) -> np.ndarray:
         return np.asarray(self._last_obs["robot0_eef_pos"], dtype=np.float64)
