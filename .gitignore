@@ -9,3 +9,8 @@ third_party/
 *.mp4
 MUJOCO_LOG.TXT
 .pytest_cache/
+videos/
+third_party/robocasa/
+third_party/robosuite_v15/
+.venv-robocasa/
+third_party/rgbench_garments/
