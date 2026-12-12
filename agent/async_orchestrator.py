@@ -30,7 +30,7 @@ from agent.plan_versioning import (
     validate_pose_tolerance,
 )
 from agent.platforms.base import PlatformAdapter
-from agent.scene_predicates import enrich_world_state, format_stateless_snapshot
+from agent.scene_predicates import enrich_world_state, evaluate_goal_ledger, format_stateless_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +146,23 @@ def labels_referenced_by(ops: list[PlanOp]) -> frozenset[str]:
 
 PlannerFn = Callable[[str, dict[str, Any]], dict[str, Any]]
 
+# Skills that move their `label` object; running one on an object whose goal is verified undoes progress.
+MOVING_SKILLS = frozenset({"pick", "carry", "insert", "place", "push"})
+# A planner that keeps insisting on `done` against unmet goals is overruled at most this often, then believed
+# (perception can miss a relation; the episode must still end).
+MAX_DONE_REFUSALS = 2
+
+
+def _boxes_overlap(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Axis-aligned overlap of two measured boxes (`pos_world`/`centroid` + `half_extents`)."""
+    pa = a.get("pos_world") if a.get("pos_world") is not None else a.get("centroid")
+    pb = b.get("pos_world") if b.get("pos_world") is not None else b.get("centroid")
+    if pa is None or pb is None:
+        return True  # cannot tell: do not block
+    return all(
+        abs(float(pa[i]) - float(pb[i])) <= float(a["half_extents"][i]) + float(b["half_extents"][i]) for i in range(3)
+    )
+
 
 class EventDrivenAsyncOrchestrator:
     """Overlaps stateless VLM planning with continuous skill execution + 1 ms fault interrupts."""
@@ -162,6 +179,7 @@ class EventDrivenAsyncOrchestrator:
         max_wall_s: float = 120.0,
         snapshot_enricher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         pose_tolerance_m: float | None = None,
+        budget_note: Callable[[], str] | None = None,
     ) -> None:
         if mode not in ("async", "sync"):
             raise ValueError(f"mode must be 'async' or 'sync', got {mode!r}")
@@ -195,9 +213,32 @@ class EventDrivenAsyncOrchestrator:
         self._planner_calls = 0
         self._reconciled_plans = 0
         self._fault_interrupts = 0
+        self._budget_note = budget_note
+        self._t0 = time.monotonic()
+        self._ops_executed = 0
+        self._goal_items: list[dict[str, str]] = []
+        self._done_refusals = 0
+        self._faulted_labels: set[str] = set()
+
+    def _tag_conflict(self, item: dict[str, Any]) -> str | None:
+        """A tracked label may only be re-pointed at the same physical object, unless its last op faulted."""
+        label = str(item.get("label", ""))
+        if item.get("cluster_id") is None or label in self._faulted_labels:
+            return None
+        tracked = next((o for o in self._latest_world.get("objects", []) if str(o.get("label")) == label), None)
+        cluster = next(
+            (c for c in self._latest_world.get("clusters", []) if c.get("cluster_id") == item["cluster_id"]), None
+        )
+        if tracked is None or cluster is None or _boxes_overlap(tracked, cluster):
+            return None
+        return f"already tracks a different object at {[round(float(v), 3) for v in tracked['pos_world'][:3]]}"
 
     def _apply_tags(self, tags: list[dict[str, Any]]) -> None:
         for item in tags:
+            conflict = self._tag_conflict(item)
+            if conflict is not None:
+                self._reports.append(f"TAG_REFUSED {item.get('label')} <- cluster [{item.get('cluster_id')}]: {conflict}")
+                continue
             res = self._adapter.execute_skill("tag_object", item)
             if res.get("ok"):
                 src = f"box {item['box_uv']}" if item.get("box_uv") is not None else f"cluster [{item.get('cluster_id')}]"
@@ -216,21 +257,67 @@ class EventDrivenAsyncOrchestrator:
         if tags:
             self._apply_tags(tags)
 
+    def _merge_goal_locked(self, raw: Any) -> None:
+        """Goal relations only accumulate: a later reply cannot shrink the goal to make `done` pass."""
+        have = {(g["subject"], g["relation"], g["target"]) for g in self._goal_items}
+        for g in raw if isinstance(raw, list) else []:
+            key = (str(g.get("subject", "")), str(g.get("relation", "")), str(g.get("target", "")))
+            if all(key) and key not in have:
+                have.add(key)
+                self._goal_items.append(dict(zip(("subject", "relation", "target"), key)))
+
+    def _ledger(self, world: dict[str, Any]) -> list[dict[str, Any]]:
+        return evaluate_goal_ledger(self._goal_items, world) if self._goal_items and world else []
+
+    def _budget_text_locked(self) -> str:
+        parts = [
+            f"planner_calls_left={self._max_planner_calls - self._planner_calls}",
+            f"ops_left={self._max_ops - self._ops_executed}",
+            f"wall_s_left={max(0.0, self._max_wall_s - (time.monotonic() - self._t0)):.0f}",
+        ]
+        if self._budget_note is not None:
+            parts.append(self._budget_note())
+        return " ".join(parts)
+
+    def _verified_subject_locked(self, op: PlanOp) -> str | None:
+        """The op would move an object whose every goal relation is already verified: return why."""
+        label = str(op.args.get("label") or op.args.get("source_label") or "")
+        if op.skill.lower() not in MOVING_SKILLS or not label:
+            return None
+        mine = [e for g, e in zip(self._goal_items, self._ledger(self._latest_world)) if g["subject"] == label]
+        if mine and all(e["status"] == "met" for e in mine):
+            return "; ".join(e["evidence"] for e in mine)
+        return None
+
+    def _accept_done_locked(self, world: dict[str, Any]) -> bool:
+        unmet = [e for e in self._ledger(world) if e["status"] == "unmet"]
+        if not unmet or self._done_refusals >= MAX_DONE_REFUSALS:
+            return True
+        self._done_refusals += 1
+        detail = "; ".join(f"{e['text']} ({e['evidence']})" for e in unmet)
+        self._reports.append(f"DONE_REFUSED ({self._done_refusals}/{MAX_DONE_REFUSALS}): unmet {detail}")
+        return False
+
     def _invoke_planner(self, snapshot_world: dict[str, Any], completed_count_at_snap: int) -> None:
         with self._lock:
             active_dict = self._active_op.to_dict() if self._active_op else None
             queued_dicts = [op.to_dict() for op in self._pending]
             reports_copy = list(self._reports)
+            ledger = self._ledger(snapshot_world)
+            budget = self._budget_text_locked()
         prompt = format_stateless_snapshot(
             snapshot_world,
             goal=self._goal,
             active_op=active_dict,
             queued_ops=queued_dicts,
             recent_reports=reports_copy,
+            goal_ledger=ledger,
+            budget=budget,
         )
         reply = self._planner_fn(prompt, snapshot_world)
         with self._lock:
             self._planner_calls += 1
+            self._merge_goal_locked(reply.get("goal"))
             if reply.get("tags"):
                 self._pending_tags.extend(list(reply["tags"]))
             incoming = [PlanOp.from_dict(x) for x in (reply.get("plan") or []) if x.get("skill") or x.get("do")]
@@ -251,7 +338,7 @@ class EventDrivenAsyncOrchestrator:
             self._pending_stamp = self._stamp_plan_locked(new_pending, snapshot_world, completed_since)
             self._reconciled_plans += 1
             if bool(reply.get("done", False)) and not holding and not self._pending:
-                self._planner_done = True
+                self._planner_done = self._accept_done_locked(self._latest_world or snapshot_world)
 
     def _stamp_plan_locked(
         self, ops: list[PlanOp], snapshot_world: dict[str, Any], completed_since: list[PlanOp]
@@ -315,7 +402,7 @@ class EventDrivenAsyncOrchestrator:
 
     def run(self) -> dict[str, Any]:
         """Execute the full episode and return structured metrics + official success."""
-        t0 = time.monotonic()
+        t0 = self._t0 = time.monotonic()
         self._latest_world = self._capture_world_main_thread()
         # Turn 0 initialization (always synchronous so initial tags & multi-step queue exist).
         self._invoke_planner(self._latest_world, 0)
@@ -350,6 +437,10 @@ class EventDrivenAsyncOrchestrator:
                             if self._mode == "async":
                                 self._wake_planner.set()
                             continue
+                        why = self._verified_subject_locked(op)
+                        if why is not None:
+                            self._reports.append(f"SKIPPED {op.key}: goal already verified ({why})")
+                            continue
                         self._active_op = op
                         self._active_started_t = time.monotonic()
 
@@ -373,12 +464,15 @@ class EventDrivenAsyncOrchestrator:
                 res = self._adapter.execute_skill(op.skill, op.args)
                 world_after = self._capture_world_main_thread()
                 ops_executed += 1
+                self._ops_executed = ops_executed
 
                 with self._lock:
                     self._latest_world = world_after
                     self._active_op = None
                     ok = bool(res.get("ok", False))
+                    op_labels = op.referenced_labels
                     if ok:
+                        self._faulted_labels -= op_labels
                         self._completed.append(op)
                         if self._pending_stamp is not None:
                             # Our own completed op is an expected change, not a stale-plan signal.
@@ -392,6 +486,7 @@ class EventDrivenAsyncOrchestrator:
                         self._pending.clear()
                         self._pending_stamp = None
                         self._fault_interrupts += 1
+                        self._faulted_labels |= op_labels
                         fault_obj = res.get("fault") or res.get("error")
                         self._reports.append(f"FAULT {op.key} -> {fault_obj}")
                         if isinstance(fault_obj, dict) and fault_obj.get("kind") == "HorizonExceeded":
@@ -419,5 +514,8 @@ class EventDrivenAsyncOrchestrator:
             "plan_versions": self._plan_version,
             "wall_s": round(time.monotonic() - t0, 2),
             "containment": self._latest_world.get("containment", []),
+            "goal_ledger": (ledger := self._ledger(self._latest_world)),
+            "goal_verified": bool(ledger) and all(e["status"] != "unmet" for e in ledger),
+            "done_refusals": self._done_refusals,
             "reports": list(self._reports),
         }

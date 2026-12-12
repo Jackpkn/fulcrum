@@ -29,7 +29,7 @@ SYSTEM_PROMPT = """You are a stateless vision-language robot planner driving a 7
 
 You receive:
 1. Two live camera images: `agentview` (with numbered Set-of-Mark badges [1], [2]... and pixel ruler ticks 64..320) and `wrist_cam`.
-2. A compact stateless world snapshot (TABLE_Z, EE pose, GRIPPER state, TRACKED OBJECTS, UNTAGGED 3D CLUSTERS, CONTAINMENT predicates, and RECENT REPORTS).
+2. A compact stateless world snapshot (TABLE_Z, EE pose, GRIPPER state, TRACKED OBJECTS, UNTAGGED 3D CLUSTERS, CONTAINMENT predicates, GOAL LEDGER, BUDGET, and RECENT REPORTS).
 
 Respond ONLY with strict valid JSON matching this schema:
 {
@@ -39,6 +39,10 @@ Respond ONLY with strict valid JSON matching this schema:
   "plan": [
     {"skill": "carry", "args": {"label": "alphabet_soup", "target_label": "basket"}},
     {"skill": "carry", "args": {"label": "tomato_sauce", "target_label": "basket"}}
+  ],
+  "goal": [
+    {"subject": "alphabet_soup", "relation": "INSIDE", "target": "basket"},
+    {"subject": "tomato_sauce", "relation": "INSIDE", "target": "basket"}
   ],
   "preempt": false,
   "done": false
@@ -64,6 +68,9 @@ Rules:
 4. Never repeat an operation already confirmed in CONTAINMENT or RECENT REPORTS (e.g., if soup is already INSIDE basket, only plan remaining subgoals).
 5. Prefer named `target_label` placements over guessed raw `target_xyz`; if you must supply `target_xyz`, keep `z` near `TABLE_Z` + object height (never above `TABLE_Z + 0.35m`).
 6. Set `"done": true` ONLY when every part of the task goal is verified complete and GRIPPER is EMPTY.
+7. On Turn 0 emit `goal`: every final relation the task requires, as {"subject", "relation", "target"} with relation one of INSIDE, ON, right_of, left_of, in_front_of, behind, or STATE (for things perception cannot see, e.g. a stove turned on: target = the state). The harness verifies the GOAL LEDGER from perception, refuses `done` while any `[ ]` remains, and skips ops that would move an object whose goal is already `[x]`.
+8. A tracked label always names the same physical object; to re-tag a label onto a different object, the label's last operation must have FAULTED.
+9. Read BUDGET before planning: when little remains, plan only the unmet ledger items.
 """
 
 
@@ -92,6 +99,21 @@ PLAN_SCHEMA: dict[str, Any] = {
                     "args": {"type": "object"},
                 },
                 "required": ["skill", "args"],
+            },
+        },
+        "goal": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "subject": {"type": "string"},
+                    "relation": {
+                        "type": "string",
+                        "enum": ["INSIDE", "ON", "right_of", "left_of", "in_front_of", "behind", "STATE"],
+                    },
+                    "target": {"type": "string"},
+                },
+                "required": ["subject", "relation", "target"],
             },
         },
         "preempt": {"type": "boolean"},
@@ -196,6 +218,7 @@ def run_episode(
             max_wall_s=max_wall_s,
             snapshot_enricher=enrich_with_images,
             pose_tolerance_m=pose_tolerance_m,
+            budget_note=lambda: f"usd_left={max(0.0, max_usd - cost_usd):.2f}",
         )
         res = orch.run()
         vid_info = adapter.save_video()
@@ -217,6 +240,8 @@ def run_episode(
             "ops_executed": int(res["ops_executed"]),
             "reconciled_plans": int(res["reconciled_plans"]),
             "fault_interrupts": int(res["fault_interrupts"]),
+            "goal_verified": bool(res["goal_verified"]),
+            "done_refusals": int(res["done_refusals"]),
             "stale_plan_invalidations": int(res["stale_plan_invalidations"]),
             "contact_audited": auditor is not None,
             "unintended_contact_count": auditor.unintended_contact_count if auditor is not None else None,

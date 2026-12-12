@@ -17,6 +17,7 @@ from agent.platforms.rgbd_geometry import build_ee_rot, so3_rot_error
 from agent.scene_predicates import (
     compute_containment_relations,
     enrich_world_state,
+    evaluate_goal_ledger,
     format_stateless_snapshot,
 )
 
@@ -314,3 +315,124 @@ def test_agy_provider_factory_and_strict_json_extraction(tmp_path: Path) -> None
         assert r3["turn"] == 3
     finally:
         p2.close()
+
+
+class _LedgerAdapter(_MockAsyncAdapter):
+    """Tracked objects move when carried; the benchmark oracle never fires, so only the harness ledger can end."""
+
+    BIN = {"label": "bin", "pos_world": [0.5, 0.0, 0.04], "half_extents": [0.1, 0.1, 0.04], "is_container": True}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.objects = {
+            "bin": dict(self.BIN),
+            "a": {"label": "a", "pos_world": [0.3, 0.2, 0.02], "half_extents": [0.02, 0.02, 0.02]},
+            "b": {"label": "b", "pos_world": [0.3, -0.2, 0.02], "half_extents": [0.02, 0.02, 0.02]},
+        }
+        self.clusters = [{"cluster_id": 7, "centroid": [0.2, -0.3, 0.02], "half_extents": [0.02, 0.02, 0.02]}]
+
+    def observe_world(self) -> dict[str, Any]:
+        return enrich_world_state(
+            {
+                "table_z": 0.0,
+                "total_steps": len(self.executed_skills) * 10,
+                "telemetry": {"ee_pos": [0.4, 0.0, 0.3], "gripper_closed": False},
+                "objects": [dict(o) for o in self.objects.values()],
+                "clusters": [dict(c) for c in self.clusters],
+                "success": False,
+            }
+        )
+
+    def execute_skill(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        lbl = str(args.get("label", ""))
+        if name == "tag_object":
+            self.executed_skills.append(f"tag:{lbl}")
+            return {"ok": True}
+        self.executed_skills.append(f"{name}:{lbl}")
+        if name == "carry" and lbl in self.objects:
+            self.objects[lbl]["pos_world"] = [0.5, 0.0, 0.03]
+        return {"ok": True, "steps": 10}
+
+    def check_success(self) -> bool:
+        return False
+
+
+def test_goal_ledger_verifies_support_and_side_relations_from_geometry() -> None:
+    world = _LedgerAdapter().observe_world()
+    world["objects"][1]["pos_world"] = [0.5, 0.0, 0.03]  # a now rests inside the bin
+    ledger = evaluate_goal_ledger(
+        [
+            {"subject": "a", "relation": "INSIDE", "target": "bin"},
+            {"subject": "b", "relation": "ON", "target": "bin"},
+            {"subject": "b", "relation": "right_of", "target": "a"},
+            {"subject": "c", "relation": "INSIDE", "target": "bin"},
+            {"subject": "stove", "relation": "STATE", "target": "on"},
+        ],
+        enrich_world_state(world),
+    )
+    assert [e["status"] for e in ledger] == ["met", "unmet", "unmet", "unmet", "unverifiable"], ledger
+    assert "not tracked" in ledger[3]["evidence"]
+
+
+def _ledger_planner(script: list[dict[str, Any]]) -> Any:
+    calls = {"n": 0, "prompts": []}
+
+    def planner(prompt: str, _world: dict[str, Any]) -> dict[str, Any]:
+        calls["prompts"].append(prompt)
+        reply = script[min(calls["n"], len(script) - 1)]
+        calls["n"] += 1
+        return reply
+
+    return planner, calls
+
+
+def test_harness_refuses_premature_done_until_every_goal_relation_is_verified() -> None:
+    adapter = _LedgerAdapter()
+    goal = [{"subject": "a", "relation": "INSIDE", "target": "bin"}, {"subject": "b", "relation": "INSIDE", "target": "bin"}]
+    planner, calls = _ledger_planner(
+        [
+            {"goal": goal, "plan": [{"skill": "carry", "args": {"label": "a", "target_label": "bin"}}], "done": False},
+            {"plan": [], "done": True},  # premature: b is still on the table
+            {"plan": [{"skill": "carry", "args": {"label": "b", "target_label": "bin"}}], "done": False},
+            {"plan": [], "done": True},
+        ]
+    )
+    res = EventDrivenAsyncOrchestrator(adapter, planner, goal="put a and b in the bin", mode="sync", pose_tolerance_m=0.01).run()
+    assert adapter.executed_skills == ["carry:a", "carry:b"], adapter.executed_skills
+    assert any(r.startswith("DONE_REFUSED") and "b INSIDE bin" in r for r in res["reports"]), res["reports"]
+    assert res["goal_verified"] is True
+    assert "GOAL LEDGER" in calls["prompts"][1] and "[x] a INSIDE bin" in calls["prompts"][1]
+    assert "BUDGET:" in calls["prompts"][1]
+
+
+def test_harness_skips_ops_that_would_move_an_already_verified_object() -> None:
+    adapter = _LedgerAdapter()
+    goal = [{"subject": "a", "relation": "INSIDE", "target": "bin"}, {"subject": "b", "relation": "INSIDE", "target": "bin"}]
+    redo = [
+        {"skill": "carry", "args": {"label": "a", "target_label": "bin"}},
+        {"skill": "carry", "args": {"label": "b", "target_label": "bin"}},
+    ]
+    planner, _ = _ledger_planner(
+        [
+            {"goal": goal, "plan": redo[:1], "done": False},
+            {"plan": redo, "done": False},  # re-plans a, already verified inside
+            {"plan": [], "done": True},
+        ]
+    )
+    res = EventDrivenAsyncOrchestrator(adapter, planner, goal="put a and b in the bin", mode="sync", pose_tolerance_m=0.01).run()
+    assert adapter.executed_skills == ["carry:a", "carry:b"], adapter.executed_skills
+    assert any(r.startswith("SKIPPED carry|a|bin") for r in res["reports"]), res["reports"]
+
+
+def test_harness_refuses_reusing_a_tracked_label_for_a_different_object() -> None:
+    adapter = _LedgerAdapter()
+    planner, _ = _ledger_planner(
+        [
+            {"tags": [{"cluster_id": 7, "label": "a"}], "plan": [], "done": False},
+            {"plan": [], "done": True},
+        ]
+    )
+    res = EventDrivenAsyncOrchestrator(adapter, planner, goal="tidy", mode="sync", pose_tolerance_m=0.01).run()
+    assert "tag:a" not in adapter.executed_skills
+    assert any(r.startswith("TAG_REFUSED a") for r in res["reports"]), res["reports"]
+

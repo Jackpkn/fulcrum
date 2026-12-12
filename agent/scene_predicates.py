@@ -165,6 +165,54 @@ def compute_gripper_summary(world: dict[str, Any]) -> dict[str, Any]:
     return {"holding": False, "held_label": None, "text": f"EMPTY / OPEN{jaw_txt}"}
 
 
+SUPPORT_RELATIONS = ("INSIDE", "ON")
+SIDE_RELATIONS = ("right_of", "left_of", "in_front_of", "behind")
+
+
+def _side_of(p: list[float], q: list[float]) -> str:
+    """Dominant horizontal side of `p` relative to `q` (same convention as the CONTAINMENT readout)."""
+    dx, dy = p[0] - q[0], p[1] - q[1]
+    if abs(dy) >= abs(dx):
+        return "right_of" if dy > 0 else "left_of"
+    return "in_front_of" if dx > 0 else "behind"
+
+
+def evaluate_goal_ledger(items: list[dict[str, Any]], world: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check each declared goal relation against perceived geometry: `met`, `unmet` or `unverifiable`.
+
+    INSIDE and ON both mean "rests supported by the target" (perception can only tell support, and a
+    plate that reads INSIDE vs ON is the same physical fact). Side relations are read from centroids.
+    Relations perception cannot observe (`STATE`, e.g. a stove knob) are `unverifiable` and never block."""
+    ew = world if "containment" in world else enrich_world_state(world)
+    objs = {str(o.get("label")): o for o in ew.get("objects", [])}
+    support = {(r["subject"], r["target"]): r["relation"] for r in ew["containment"] if r["relation"] in SUPPORT_RELATIONS}
+    held = {r["subject"] for r in ew["containment"] if r["relation"] == "HELD"}
+    out = []
+    for item in items:
+        subj, rel, tgt = str(item.get("subject", "")), str(item.get("relation", "")), str(item.get("target", ""))
+        text = f"{subj} {rel} {tgt}"
+        if rel not in SUPPORT_RELATIONS + SIDE_RELATIONS:
+            out.append({"text": text, "status": "unverifiable", "evidence": "not observable by perception"})
+            continue
+        missing = [lbl for lbl in (subj, tgt) if lbl not in objs]
+        if missing:
+            out.append({"text": text, "status": "unmet", "evidence": f"{', '.join(missing)} not tracked (tag it)"})
+            continue
+        if subj in held:
+            out.append({"text": text, "status": "unmet", "evidence": f"{subj} still held"})
+            continue
+        if rel in SUPPORT_RELATIONS:
+            seen = support.get((subj, tgt))
+            status = "met" if seen else "unmet"
+            evidence = f"perceived {subj} {seen} {tgt}" if seen else f"{subj} not resting in/on {tgt}"
+        else:
+            side = _side_of([float(v) for v in objs[subj]["pos_world"]], [float(v) for v in objs[tgt]["pos_world"]])
+            status = "met" if side == rel else "unmet"
+            evidence = f"perceived {subj} {side} {tgt}"
+        out.append({"text": text, "status": status, "evidence": evidence})
+    return out
+
+
 def enrich_world_state(world: dict[str, Any]) -> dict[str, Any]:
     """Attach computed `containment`, `gripper_state`, and volumetric `readouts` non-destructively."""
     table_z = float(world.get("table_z", 0.0))
@@ -184,6 +232,8 @@ def format_stateless_snapshot(
     queued_ops: list[dict[str, Any]] | None = None,
     recent_reports: list[str] | None = None,
     step_budget_remaining: int | None = None,
+    goal_ledger: list[dict[str, Any]] | None = None,
+    budget: str | None = None,
 ) -> str:
     """Build a compact ARP-style stateless planner prompt (zero accumulating chat history)."""
     ew = enrich_world_state(world)
@@ -219,6 +269,13 @@ def format_stateless_snapshot(
         lines.append("EPISODIC MEMORY (object permanence & event history):")
         for eline in ep_mem["lines"]:
             lines.append(f"  - {eline}")
+    if goal_ledger:
+        lines.append("GOAL LEDGER (harness-verified from perception; `done` is refused while any [ ] remains):")
+        for e in goal_ledger:
+            mark = {"met": "[x]", "unmet": "[ ]"}.get(e["status"], "[?]")
+            lines.append(f"  - {mark} {e['text']} ({e['evidence']})")
+    if budget:
+        lines.append(f"BUDGET: {budget}")
     if active_op or queued_ops:
         lines.append(f"PLAN STATE: active={active_op} | queued={queued_ops or []}")
     if recent_reports:
