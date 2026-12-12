@@ -262,7 +262,12 @@ pub fn execute_pick_with_rot(
         half_z_m: live_slot.half_extents[2],
         grip_cmd_width_m: close_w,
         offset_ee_local: [local_off.x as f32, local_off.y as f32, local_off.z as f32],
-        quat_ee_local: [q_rel.w as f32, q_rel.i as f32, q_rel.j as f32, q_rel.k as f32],
+        quat_ee_local: [
+            q_rel.w as f32,
+            q_rel.i as f32,
+            q_rel.j as f32,
+            q_rel.k as f32,
+        ],
     });
     ctx.mem
         .objects

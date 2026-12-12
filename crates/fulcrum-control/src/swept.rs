@@ -115,8 +115,11 @@ impl ObstacleSet {
             if ignore.contains(&slot.key) || scope.contact.contains(&slot.key) {
                 continue;
             }
-            let extra =
-                fulcrum_memory::SparseEsdf::object_uncertainty_margin_m(slot, mem.last_tick_ns, &mem.cfg);
+            let extra = fulcrum_memory::SparseEsdf::object_uncertainty_margin_m(
+                slot,
+                mem.last_tick_ns,
+                &mem.cfg,
+            );
             if extra > 1e-4 {
                 extra_keys.push((slot.key, extra));
             }
@@ -128,8 +131,12 @@ impl ObstacleSet {
         }
 
         if extra_keys.is_empty() {
-            mem.esdf
-                .partition_obstacles(&ignore, scope.contact, &mut self.strict, &mut self.contact);
+            mem.esdf.partition_obstacles(
+                &ignore,
+                scope.contact,
+                &mut self.strict,
+                &mut self.contact,
+            );
         } else {
             self.strict.clear();
             self.contact.clear();

@@ -48,7 +48,11 @@ impl BimanualCoordinator {
         let (d_raw, worst_a) = cloud_capsules_min_dist(&cloud_b, &caps_a);
         let clearance = d_raw - max_rad_b;
         if clearance < min_clearance_m {
-            return Err(SafetyFault::swept_collision(worst_a, clearance, min_clearance_m));
+            return Err(SafetyFault::swept_collision(
+                worst_a,
+                clearance,
+                min_clearance_m,
+            ));
         }
         Ok(clearance)
     }

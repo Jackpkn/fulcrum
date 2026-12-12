@@ -64,7 +64,8 @@ fn resolve_destination(
     let d_top = dst.pos_world[2] + dst.half_extents[2];
     if dst.is_container != 0 {
         // Drop cleanly inside the container slightly above its floor.
-        let z_place = (dst.pos_world[2] - dst.half_extents[2] * 0.35 + src_hz).max(dst.pos_world[2]);
+        let z_place =
+            (dst.pos_world[2] - dst.half_extents[2] * 0.35 + src_hz).max(dst.pos_world[2]);
         Ok(Destination {
             goal: [dst.pos_world[0], dst.pos_world[1], z_place],
             xy_tol_m: d_min_half,
@@ -141,10 +142,11 @@ pub fn execute_carry(
 
     let t_dry = Instant::now();
     let sim_dry = backend.state().timestamp_ns;
-    let src_slot = *ctx
-        .mem
-        .objects
-        .require_tracked(source_key, sim_dry, ctx.cfg.spatial.tracking_max_age_ns)?;
+    let src_slot = *ctx.mem.objects.require_tracked(
+        source_key,
+        sim_dry,
+        ctx.cfg.spatial.tracking_max_age_ns,
+    )?;
     let dest = resolve_destination(ctx, &src_slot, dest_target, dest_xyz, sim_dry)?;
 
     // Stage 1: collision-aware dual-endpoint feasibility dry-run (zero torque on refusal).
@@ -154,7 +156,8 @@ pub fn execute_carry(
         let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
         let gp = plan_grasp_pose(ctx, &src_slot, source_key, grasp_mode, rot)?;
         let pos_tol = ctx.cfg.spatial.safety_clearance_m as f64 * 0.5;
-        let grasp_obs = ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[source_key]), None);
+        let grasp_obs =
+            ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[source_key]), None);
         let q_grasp = ctx.planner.solve_clear_target_config(
             backend,
             ctx.verifier,
@@ -188,11 +191,16 @@ pub fn execute_carry(
             quat_ee_local: [1.0, 0.0, 0.0, 0.0],
         };
         let place_rot = SkillContext::top_down_rot();
-        let goal = Vector3::new(dest.goal[0] as f64, dest.goal[1] as f64, dest.goal[2] as f64);
+        let goal = Vector3::new(
+            dest.goal[0] as f64,
+            dest.goal[1] as f64,
+            dest.goal[2] as f64,
+        );
         let hover_h = (payload.half_z_m * 2.0 + ctx.cfg.spatial.safety_clearance_m * 4.0)
             .max(ctx.cfg.robot.gripper_finger_length_m as f32) as f64;
         let place_hover = goal - place_rot * off + Vector3::new(0.0, 0.0, hover_h);
-        let hover_obs = ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[]), Some(payload));
+        let hover_obs =
+            ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[]), Some(payload));
         ctx.planner.solve_clear_target_config(
             backend,
             ctx.verifier,
@@ -216,7 +224,11 @@ pub fn execute_carry(
     );
 
     // Stages 2-4: pick -> place -> measured semantic postcondition (one bounded retry).
-    let extra_contact: Vec<ObjectKey> = if dest_target.is_empty() { Vec::new() } else { vec![dest_target] };
+    let extra_contact: Vec<ObjectKey> = if dest_target.is_empty() {
+        Vec::new()
+    } else {
+        vec![dest_target]
+    };
     let max_attempts = 2usize;
     let mut last_fault = SafetyFault::invalid_target(source_key);
     for _ in 0..max_attempts {
@@ -226,15 +238,21 @@ pub fn execute_carry(
         // Re-read the live destination right before placing (tracks moving trays/plates).
         ctx.sync_held_slot_pose(backend);
         backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-        let live =
-            resolve_destination(ctx, &src_slot, dest_target, dest_xyz, backend.state().timestamp_ns)?;
+        let live = resolve_destination(
+            ctx,
+            &src_slot,
+            dest_target,
+            dest_xyz,
+            backend.state().timestamp_ns,
+        )?;
         execute_place(ctx, backend, live.goal, &extra_contact)?;
 
         backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-        let after = *ctx
-            .mem
-            .objects
-            .require_tracked(source_key, backend.state().timestamp_ns, ctx.cfg.spatial.tracking_max_age_ns)?;
+        let after = *ctx.mem.objects.require_tracked(
+            source_key,
+            backend.state().timestamp_ns,
+            ctx.cfg.spatial.tracking_max_age_ns,
+        )?;
         match verify_placement(&src_slot, &after, &live, dest_target) {
             Ok(err_m) => {
                 ctx.mem.deltas.push(

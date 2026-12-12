@@ -36,13 +36,25 @@ pub trait RobotBackend {
     fn state(&self) -> ArmState;
     fn forward_kinematics(&self, q: &[f64]) -> KinematicsFrame;
     /// Fast kinematics-only collision capsule evaluation (skips Jacobians & dynamics for 10x faster CCD).
-    fn forward_kinematics_capsules(&self, q: &[f64], out: &mut CapsuleSetSoA) -> (Vector3<f64>, Matrix3<f64>) {
+    fn forward_kinematics_capsules(
+        &self,
+        q: &[f64],
+        out: &mut CapsuleSetSoA,
+    ) -> (Vector3<f64>, Matrix3<f64>) {
         let fk = self.forward_kinematics(q);
         out.clear();
         for i in 0..fk.link_capsules.len() {
             out.push_tagged(
-                [fk.link_capsules.ax[i], fk.link_capsules.ay[i], fk.link_capsules.az[i]],
-                [fk.link_capsules.bx[i], fk.link_capsules.by[i], fk.link_capsules.bz[i]],
+                [
+                    fk.link_capsules.ax[i],
+                    fk.link_capsules.ay[i],
+                    fk.link_capsules.az[i],
+                ],
+                [
+                    fk.link_capsules.bx[i],
+                    fk.link_capsules.by[i],
+                    fk.link_capsules.bz[i],
+                ],
                 fk.link_capsules.rad[i],
                 fk.link_capsules.group[i],
                 fk.link_capsules.is_finger[i] != 0,

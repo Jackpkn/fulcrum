@@ -1,95 +1,71 @@
-"""Payload-Scaled Minimum-Jerk Quintic + `SO(3)` Geodesic SLERP Trajectory Profiler.
+"""`ctypes` binding to the Rust smooth-motion timing in `fulcrum-control` (`motion.rs`).
 
-Provides:
-  1. Quintic minimum-jerk time-scaling `s(tau) = 10*tau^3 - 15*tau^4 + 6*tau^5` (`ds(0)=ds(1)=0`,
-     `dds(0)=dds(1)=0`) so motion starts and finishes smoothly without bang-bang jerk.
-  2. Payload-scaled duration `T_eff = T_base * sqrt(1 + m_payload / m_ref)` lowering peak
-     acceleration when carrying heavy cantilevered objects (e.g. 0.279 kg 26 cm YCB plate).
-  3. Quadratic-Bezier corner filleting across multi-waypoint free-space transits (`lift -> transit ->
-     hover`) for continuous blended motion when `FkSweptClearanceGuard` verifies the rounded arc,
-     always terminating at a strict zero-velocity stop prior to tilted approach or descent.
+All maths (minimum-jerk timing, corner blending, `SO(3)` slerp, payload time-stretch) lives in Rust;
+this module only marshals numpy arrays across the C ABI.
 """
 
 from __future__ import annotations
 
-import math
+import ctypes
+from functools import lru_cache
+
 import numpy as np
 
-from agent.platforms.fk_swept_guard import slerp_rot
-from agent.platforms.rgbd_geometry import so3_rot_error
+from agent.platforms.base import native_lib_path
+
+PAYLOAD_REF_MASS_KG = 0.22
+CONTROL_FREQ_HZ = 20.0
+
+_F64P = ctypes.POINTER(ctypes.c_double)
 
 
-def quintic_min_jerk(tau: float) -> tuple[float, float]:
-    """Return `(s(tau), ds_dtau(tau))` for `tau in [0, 1]`."""
-    t = float(np.clip(tau, 0.0, 1.0))
-    t2 = t * t
-    t3 = t2 * t
-    t4 = t3 * t
-    t5 = t4 * t
-    s = 10.0 * t3 - 15.0 * t4 + 6.0 * t5
-    ds = 30.0 * t2 - 60.0 * t3 + 30.0 * t4
-    return s, ds
+@lru_cache(maxsize=1)
+def _lib() -> ctypes.CDLL:
+    lib = ctypes.CDLL(str(native_lib_path("fulcrum_control")))
+    lib.fulcrum_plan_motion.argtypes = [_F64P, ctypes.c_uint32, _F64P, _F64P] + [ctypes.c_double] * 5 + [
+        _F64P, _F64P, _F64P, ctypes.c_uint32,
+    ]
+    lib.fulcrum_plan_motion.restype = ctypes.c_int32
+    lib.fulcrum_blend_corners.argtypes = [_F64P, ctypes.c_uint32, ctypes.c_double, _F64P, ctypes.c_uint32]
+    lib.fulcrum_blend_corners.restype = ctypes.c_int32
+    lib.fulcrum_payload_duration_scale.argtypes = [ctypes.c_double, ctypes.c_double]
+    lib.fulcrum_payload_duration_scale.restype = ctypes.c_double
+    lib.fulcrum_estimate_payload_mass_kg.argtypes = [ctypes.c_double] * 3 + [ctypes.c_bool]
+    lib.fulcrum_estimate_payload_mass_kg.restype = ctypes.c_double
+    return lib
+
+
+def _ptr(a: np.ndarray) -> ctypes._Pointer:
+    return a.ctypes.data_as(_F64P)
+
+
+def _packed(points: list[np.ndarray]) -> np.ndarray:
+    return np.ascontiguousarray(np.asarray(points, dtype=np.float64).reshape(-1, 3))
+
+
+def payload_duration_scale(payload_mass_kg: float) -> float:
+    return float(_lib().fulcrum_payload_duration_scale(float(payload_mass_kg), PAYLOAD_REF_MASS_KG))
 
 
 def estimate_payload_mass_kg(half_extents: list[float] | None, *, is_thin_plate: bool = False) -> float:
-    """Estimate carried payload mass dynamically from 3D bounding geometry (zero magic table IDs)."""
-    if is_thin_plate:
-        if not half_extents:
-            return 0.28
-        r = 0.5 * (float(half_extents[0]) + float(half_extents[1]))
-        # Ceramic plate areal density (~5.2 kg/m^2 -> 0.26m diameter plate ≈ 0.276 kg).
-        return float(np.clip(math.pi * r * r * 5.2, 0.08, 0.65))
-    if not half_extents or len(half_extents) < 3:
-        return 0.0
-    vol_m3 = 8.0 * float(half_extents[0]) * float(half_extents[1]) * float(half_extents[2])
-    # Effective bulk density (~380 kg/m^3 accounting for OBB fill factor of fruit/packages).
-    return float(np.clip(vol_m3 * 380.0, 0.03, 0.75))
+    he = list(half_extents or [])
+    if len(he) < 3:
+        return 0.28 if is_thin_plate else 0.0
+    return float(_lib().fulcrum_estimate_payload_mass_kg(float(he[0]), float(he[1]), float(he[2]), bool(is_thin_plate)))
 
 
-def payload_duration_scale(payload_mass_kg: float, m_ref_kg: float = 0.22) -> float:
-    """Return `sqrt(1 + m_payload / m_ref)` time-stretch factor (>= 1.0)."""
-    m = max(0.0, float(payload_mass_kg))
-    return math.sqrt(1.0 + m / max(1e-4, float(m_ref_kg)))
-
-
-def build_blended_arc_points(
-    waypoints: list[np.ndarray],
-    *,
-    blend_radius_m: float = 0.045,
-    samples_per_corner: int = 5,
-) -> list[np.ndarray]:
-    """Insert smooth quadratic-Bezier corner fillets at interior via-points of `waypoints`."""
-    pts = [np.asarray(p, dtype=np.float64).copy() for p in waypoints]
-    if len(pts) <= 2 or blend_radius_m <= 1e-4:
-        return pts
-
-    out: list[np.ndarray] = [pts[0]]
-    for i in range(1, len(pts) - 1):
-        prev_p = pts[i - 1]
-        cur_p = pts[i]
-        next_p = pts[i + 1]
-        v_in = cur_p - prev_p
-        v_out = next_p - cur_p
-        d_in = float(np.linalg.norm(v_in))
-        d_out = float(np.linalg.norm(v_out))
-        if d_in < 0.015 or d_out < 0.015:
-            out.append(cur_p)
-            continue
-        rb = min(float(blend_radius_m), 0.38 * d_in, 0.38 * d_out)
-        a_pt = cur_p - (v_in / d_in) * rb
-        b_pt = cur_p + (v_out / d_out) * rb
-        n_c = max(3, int(samples_per_corner))
-        for k in range(n_c + 1):
-            u = k / float(n_c)
-            om = 1.0 - u
-            bezier = (om * om) * a_pt + (2.0 * om * u) * cur_p + (u * u) * b_pt
-            out.append(bezier)
-    out.append(pts[-1])
-    return out
+def build_blended_arc_points(waypoints: list[np.ndarray], *, blend_radius_m: float = 0.045) -> list[np.ndarray]:
+    pts = _packed(waypoints)
+    cap = 8 * len(pts) + 2
+    out = np.zeros((cap, 3), dtype=np.float64)
+    n = _lib().fulcrum_blend_corners(_ptr(pts), len(pts), float(blend_radius_m), _ptr(out), cap)
+    if n <= 0:
+        raise RuntimeError(f"fulcrum_blend_corners failed ({n}) for {len(pts)} waypoints")
+    return list(out[:n])
 
 
 class QuinticSlerpProfiler:
-    """Evaluates `(p_ref(step), v_ff(step), R_ref(step))` along a blended 3D polyline."""
+    """Precomputed `(pos, vel, rot)` reference per control step for an already-blended polyline."""
 
     def __init__(
         self,
@@ -98,46 +74,24 @@ class QuinticSlerpProfiler:
         rot_end: np.ndarray,
         *,
         nominal_speed_m_s: float = 0.42,
-        control_freq_hz: float = 20.0,
         payload_mass_kg: float = 0.0,
     ) -> None:
-        pts = [np.asarray(p, dtype=np.float64).copy() for p in polyline]
-        if len(pts) < 2:
-            pts = [pts[0], pts[0].copy()]
-        self._pts = pts
-        self._r0 = rot_start.copy()
-        self._r1 = rot_end.copy()
-
-        seg_lens = [float(np.linalg.norm(pts[i + 1] - pts[i])) for i in range(len(pts) - 1)]
-        self._cum = np.concatenate([[0.0], np.cumsum(seg_lens)])
-        self._total_len = float(self._cum[-1])
-
-        ang_rad = float(np.linalg.norm(so3_rot_error(self._r1, self._r0)))
-        scale = payload_duration_scale(payload_mass_kg)
-        t_trans = self._total_len / max(0.05, float(nominal_speed_m_s))
-        t_rot = ang_rad / 1.9
-        duration_s = max(0.30, max(t_trans, t_rot) * scale)
-        self.horizon_steps = max(6, int(math.ceil(duration_s * float(control_freq_hz))))
-        self._dt = 1.0 / float(control_freq_hz)
-        self._duration_s = self.horizon_steps * self._dt
+        pts = _packed(polyline)
+        r0 = np.ascontiguousarray(rot_start, dtype=np.float64)
+        r1 = np.ascontiguousarray(rot_end, dtype=np.float64)
+        args = (_ptr(pts), len(pts), _ptr(r0), _ptr(r1), float(nominal_speed_m_s), CONTROL_FREQ_HZ,
+                float(payload_mass_kg), PAYLOAD_REF_MASS_KG, 0.0)  # fmt: skip
+        need = -_lib().fulcrum_plan_motion(*args, None, None, None, 0)
+        if need <= 0:
+            raise RuntimeError(f"fulcrum_plan_motion rejected input ({-need})")
+        self._pos = np.zeros((need, 3), dtype=np.float64)
+        self._vel = np.zeros((need, 3), dtype=np.float64)
+        self._rot = np.zeros((need, 3, 3), dtype=np.float64)
+        n = _lib().fulcrum_plan_motion(*args, _ptr(self._pos), _ptr(self._vel), _ptr(self._rot), need)
+        if n != need:
+            raise RuntimeError(f"fulcrum_plan_motion wrote {n} of {need} steps")
+        self.horizon_steps = int(need)
 
     def sample(self, step_idx: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return `(pos_ref, vel_ref_m_s, rot_ref)` at `step_idx` (`>= horizon_steps` clamps to goal)."""
-        tau = min(1.0, max(0.0, (int(step_idx) + 1) / float(self.horizon_steps)))
-        s, ds_dtau = quintic_min_jerk(tau)
-        r_ref = slerp_rot(self._r0, self._r1, s)
-
-        if self._total_len < 1e-6:
-            return self._pts[-1], np.zeros(3, dtype=np.float64), r_ref
-
-        arc_s = s * self._total_len
-        idx = int(np.searchsorted(self._cum, arc_s, side="right")) - 1
-        idx = max(0, min(len(self._pts) - 2, idx))
-        seg_len = max(1e-6, float(self._cum[idx + 1] - self._cum[idx]))
-        local_u = float(np.clip((arc_s - float(self._cum[idx])) / seg_len, 0.0, 1.0))
-        seg_vec = self._pts[idx + 1] - self._pts[idx]
-        p_ref = self._pts[idx] + local_u * seg_vec
-        tangent = seg_vec / seg_len
-        speed_m_s = (self._total_len * ds_dtau) / max(1e-4, self._duration_s)
-        v_ref = tangent * speed_m_s
-        return p_ref, v_ref, r_ref
+        k = min(max(int(step_idx), 0), self.horizon_steps - 1)
+        return self._pos[k], self._vel[k], self._rot[k]

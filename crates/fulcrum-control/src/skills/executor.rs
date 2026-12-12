@@ -223,9 +223,14 @@ impl<'a> SkillContext<'a> {
             let mut tgt_pos = fk_wp.ee_pos;
             let tgt_rot = fk_wp.ee_rot;
             let is_last = wp_idx + 1 == path.len();
-            let pos_tol = if is_last { final_pos_tol } else { blend_pos_tol };
+            let pos_tol = if is_last {
+                final_pos_tol
+            } else {
+                blend_pos_tol
+            };
             let rot_tol = if is_last { 0.12 } else { 0.25 };
-            let seg_bound = segment_motion_bound_m(&self.cfg.robot, &path[wp_idx - 1], q_wp, self.held);
+            let seg_bound =
+                segment_motion_bound_m(&self.cfg.robot, &path[wp_idx - 1], q_wp, self.held);
             let hard_tick_cap = ((seg_bound / motion_cfg.fabric_max_speed_m_s.max(0.05)) * 4.0 / dt)
                 .ceil() as usize
                 + 4 * stall_window;
@@ -269,7 +274,7 @@ impl<'a> SkillContext<'a> {
                                 let cur_ee = backend.forward_kinematics(&backend.state().q).ee_pos;
                                 let lead_s = ((base_pos - cur_ee).norm()
                                     / motion_cfg.fabric_max_speed_m_s.max(0.25))
-                                    .clamp(0.0, 0.25);
+                                .clamp(0.0, 0.25);
                                 let mut shift = vel * lead_s;
                                 if shift.norm() > 0.14 {
                                     shift = shift.normalize() * 0.14;

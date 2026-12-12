@@ -97,17 +97,20 @@ class _RgbdClusterC(ctypes.Structure):
     ]
 
 
-def _default_memory_lib_path() -> Path:
+def native_lib_path(crate: str) -> Path:
+    """Path of a built Fulcrum Rust `cdylib` (e.g. `fulcrum_memory`, `fulcrum_control`)."""
     repo_root = Path(__file__).resolve().parent.parent.parent
     ext = {"Darwin": "dylib", "Windows": "dll"}.get(platform.system(), "so")
     prefix = "" if platform.system() == "Windows" else "lib"
     for profile in ("release", "debug"):
-        cand = repo_root / "target" / profile / f"{prefix}fulcrum_memory.{ext}"
+        cand = repo_root / "target" / profile / f"{prefix}{crate}.{ext}"
         if cand.is_file():
             return cand
-    raise FileNotFoundError(
-        f"Missing {prefix}fulcrum_memory.{ext}. Build with `cargo build --release` in {repo_root}."
-    )
+    raise FileNotFoundError(f"Missing {prefix}{crate}.{ext}. Build with `cargo build --release` in {repo_root}.")
+
+
+def _default_memory_lib_path() -> Path:
+    return native_lib_path("fulcrum_memory")
 
 
 class NativeRgbdPerception:

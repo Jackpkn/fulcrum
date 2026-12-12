@@ -18,14 +18,14 @@ pub fn validate_stack_geometry(
     if top_key == base_key {
         return Err(SafetyFault::invalid_target(top_key));
     }
-    let top = *ctx
-        .mem
-        .objects
-        .require_tracked(top_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?;
-    let base = *ctx
-        .mem
-        .objects
-        .require_tracked(base_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?;
+    let top =
+        *ctx.mem
+            .objects
+            .require_tracked(top_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?;
+    let base =
+        *ctx.mem
+            .objects
+            .require_tracked(base_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?;
 
     // 1. Base top face must be level within `stack_max_surface_tilt_rad`.
     let nz = base.top_normal_world[2].clamp(-1.0, 1.0);
@@ -42,7 +42,8 @@ pub fn validate_stack_geometry(
     // 2. Top object footprint must fit inside base support radius with CoM stability margin.
     let base_support_r = base.half_extents[0].min(base.half_extents[1]);
     let top_foot_r = top.half_extents[0].min(top.half_extents[1]);
-    let max_allowed_top_r = base_support_r / (1.0 - ctx.cfg.safety.stack_com_margin_ratio as f32).max(0.1);
+    let max_allowed_top_r =
+        base_support_r / (1.0 - ctx.cfg.safety.stack_com_margin_ratio as f32).max(0.1);
     if base_support_r <= 0.0 || top_foot_r > max_allowed_top_r {
         return Err(SafetyFault::unstable_stack(
             top_key,

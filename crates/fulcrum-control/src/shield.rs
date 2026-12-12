@@ -449,7 +449,10 @@ mod tests {
                                 saturated = true;
                             }
                         }
-                        assert!(saturated, "max_brake_rate must be tight against at least one limit");
+                        assert!(
+                            saturated,
+                            "max_brake_rate must be tight against at least one limit"
+                        );
                     }
                 }
             }

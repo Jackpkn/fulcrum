@@ -1,8 +1,10 @@
 pub mod backend;
 pub mod bimanual;
 pub mod blocker;
+pub mod c_abi;
 pub mod fabric;
 pub mod kernel;
+pub mod motion;
 pub mod observer;
 pub mod planner;
 pub mod shield;

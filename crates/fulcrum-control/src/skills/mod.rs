@@ -99,8 +99,7 @@ impl TraceRecorder {
             tr.tick_avg_us = (sum / self.tick_us_samples.len() as u64) as u32;
             self.tick_us_samples.sort_unstable();
             let p99_idx = ((self.tick_us_samples.len() as f64) * 0.99) as usize;
-            tr.tick_p99_us =
-                self.tick_us_samples[p99_idx.min(self.tick_us_samples.len() - 1)];
+            tr.tick_p99_us = self.tick_us_samples[p99_idx.min(self.tick_us_samples.len() - 1)];
             tr.tick_max_us = *self.tick_us_samples.last().unwrap_or(&0);
         }
         for (i, s) in self.stages.iter().take(MAX_TRACE_STAGES).enumerate() {
@@ -148,7 +147,12 @@ impl<'a> SkillContext<'a> {
             q: copy_slice_to_fixed(&st.q),
             qdot: copy_slice_to_fixed(&st.qdot),
             ee_pos: [fk.ee_pos.x as f32, fk.ee_pos.y as f32, fk.ee_pos.z as f32],
-            ee_quat: [q_rot.w as f32, q_rot.i as f32, q_rot.j as f32, q_rot.k as f32],
+            ee_quat: [
+                q_rot.w as f32,
+                q_rot.i as f32,
+                q_rot.j as f32,
+                q_rot.k as f32,
+            ],
             jaw_width_m: st.jaw_width_m as f32,
             ext_force_world: [f_ext.x as f32, f_ext.y as f32, f_ext.z as f32],
             estimated_payload_n: (-f_ext.z).max(0.0) as f32,

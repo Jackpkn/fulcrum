@@ -46,8 +46,8 @@ impl GeometricFabricController {
 
         let r_err = target_rot * fk.ee_rot.transpose();
         let e_rot = rotation_error_vec(&r_err);
-        let f_rot =
-            e_rot * motion.fabric_kp_rot - Vector3::new(w_ee[0], w_ee[1], w_ee[2]) * motion.fabric_kd_rot;
+        let f_rot = e_rot * motion.fabric_kp_rot
+            - Vector3::new(w_ee[0], w_ee[1], w_ee[2]) * motion.fabric_kd_rot;
 
         let mut f_task = DVector::<f64>::zeros(6);
         f_task[0] = f_pos.x;
@@ -77,12 +77,14 @@ impl GeometricFabricController {
             let mut tau_null_des = DVector::<f64>::zeros(dof);
             if let Some(qg) = q_guide {
                 for i in 0..dof {
-                    tau_null_des[i] += motion.fabric_nullspace_gain * (qg[i] - q[i]) - 2.0 * qdot[i];
+                    tau_null_des[i] +=
+                        motion.fabric_nullspace_gain * (qg[i] - q[i]) - 2.0 * qdot[i];
                 }
             } else {
                 for i in 0..dof {
                     let q_mid = 0.5 * (spec.q_min[i] + spec.q_max[i]);
-                    tau_null_des[i] += 0.5 * motion.fabric_nullspace_gain * (q_mid - q[i]) - 2.0 * qdot[i];
+                    tau_null_des[i] +=
+                        0.5 * motion.fabric_nullspace_gain * (q_mid - q[i]) - 2.0 * qdot[i];
                 }
             }
 
