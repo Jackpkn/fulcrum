@@ -65,6 +65,8 @@ REPOSTURE_DQ_PER_STEP = 0.05  # rad per control step (1 rad/s at 20 Hz) while re
 class LiberoAdapter(PlatformAdapter):
     """LIBERO-Long / LIBERO-100 single-arm Franka Panda Platform Adapter (`Omega_libero`)."""
 
+    VIDEO_TAG = "LIBERO-Long"  # suite name stamped on recorded frames
+
     def __init__(
         self,
         suite_name: str = "libero_10",
@@ -269,7 +271,7 @@ class LiberoAdapter(PlatformAdapter):
         wr = self._render_rgb_only("robot0_eye_in_hand", rsize)
         frame = compose_side_by_side(ov, wr)
         ok = self.check_success()
-        suite_tag = "YCB-Real-16k" if getattr(self._suite, "name", "") == "ycb_real_16k" else "LIBERO-Long"
+        suite_tag = "YCB-Real-16k" if getattr(self._suite, "name", "") == "ycb_real_16k" else self.VIDEO_TAG
         title = f"{suite_tag} | {self.task_language}"
         ee = self._ee_pos()
         sim_s = self._total_steps / 20.0

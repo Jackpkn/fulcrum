@@ -164,6 +164,12 @@ def run_episode(
         adapter = YcbRealAdapter(
             task_name=str(task_id), seed=init_state_idx, record_video_path=rec_path, live_preview_path=live_preview_path
         )
+    elif suite == "robocasa":
+        from agent.platforms.robocasa_adapter import RoboCasaAdapter
+
+        adapter = RoboCasaAdapter(
+            task_name=str(task_id), seed=init_state_idx, record_video_path=rec_path, live_preview_path=live_preview_path
+        )
     elif via_mcp:
         adapter = McpLiberoAdapter(
             suite_name=suite,

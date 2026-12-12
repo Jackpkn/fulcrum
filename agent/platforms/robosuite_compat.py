@@ -133,8 +133,13 @@ def discover_mujoco_robot_profile(
     grip_site_id: int,
     profile_name: str,
     ee_pos: np.ndarray,
+    reach_ceiling: bool = False,
 ) -> tuple[RobotProfile, list[int]]:
-    """Read exact DOF, base pose, kinematic reach, cameras, and finger limits from `sim.model`."""
+    """Read exact DOF, base pose, kinematic reach, cameras, and finger limits from `sim.model`.
+
+    The workspace ceiling is the start EE height (tabletop scenes), or with `reach_ceiling` the top of the
+    arm's kinematic envelope (arm root + reach), for scenes with overhead fixtures such as wall cabinets.
+    """
     import mujoco
 
     m = sim.model
@@ -200,7 +205,7 @@ def discover_mujoco_robot_profile(
         workspace_max_m=(
             float(base_pos[0] + 1.05 * reach),
             float(base_pos[1] + 0.52 * reach),
-            float(ee_pos[2] - 0.02),
+            float(base_pos[2] + reach) if reach_ceiling else float(ee_pos[2] - 0.02),
         ),
         cameras=cams,
         depth_source="robosuite_opengl_depth",

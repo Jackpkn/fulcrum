@@ -22,13 +22,18 @@ from agent.platforms.base import NativeRgbdPerception, RgbdFrame, RobotProfile
 from agent.platforms.contact_auditor import PerStepContactAuditor
 from agent.platforms.fk_swept_guard import FkSweptClearanceGuard
 from agent.platforms.libero_adapter import LiberoAdapter
-from agent.platforms.robosuite_compat import disable_offscreen_camera_observables, discover_scene_object_root_bodies
+from agent.platforms.robosuite_compat import (
+    disable_offscreen_camera_observables,
+    discover_mujoco_robot_profile,
+    discover_scene_object_root_bodies,
+)
 from agent.video_recorder import StreamingMp4Recorder
 
 # Logical camera names used across the harness -> RoboCasa cameras on the robot.
 ROBOCASA_CAMERAS = {"agentview": "robot0_agentview_center", "robot0_eye_in_hand": "robot0_eye_in_hand"}
 GRIP_SITE = "gripper0_right_grip_site"
 SETTLE_STEPS = 20  # same settle as LIBERO's reset
+EVAL_SPLIT = "target"  # RoboCasa365's held-out evaluation scenes (layouts/styles 1-10), where its baselines are scored
 
 
 def _yaw_frame(xpos: np.ndarray, xmat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -156,6 +161,8 @@ class _Meta:
 class RoboCasaAdapter(LiberoAdapter):
     """A RoboCasa kitchen task (e.g. `OpenMicrowave`, `PnPCounterToMicrowave`) driven by the Fulcrum harness."""
 
+    VIDEO_TAG = "RoboCasa365"
+
     def __init__(
         self,
         task_name: str,
@@ -180,6 +187,7 @@ class RoboCasaAdapter(LiberoAdapter):
             camera_heights=camera_size,
             camera_depths=True,
             seed=seed,
+            split=EVAL_SPLIT,
         )
         self._suite = _Meta("robocasa")
         self._task = _Meta(task_name)
@@ -230,6 +238,19 @@ class RoboCasaAdapter(LiberoAdapter):
 
     def _ee_pos(self) -> np.ndarray:
         return np.asarray(self._env.env.sim.data.site_xpos[self._grip_site_id], dtype=np.float64)
+
+    def _discover_robot_profile(self, suite_name: str) -> RobotProfile:
+        # Kitchens put targets on wall cabinets above the start pose: the ceiling is what the arm can reach.
+        prof, adrs = discover_mujoco_robot_profile(
+            self._env.env.sim,
+            self._env.env.robots,
+            self._grip_site_id,
+            f"{suite_name}_panda_omron:{self._task.name}",
+            self._ee_pos(),
+            reach_ceiling=True,
+        )
+        self._finger_qpos_adrs = adrs
+        return prof
 
     def reset(self) -> dict[str, Any]:
         self._last_obs = self._env.reset()
