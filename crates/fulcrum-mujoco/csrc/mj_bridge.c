@@ -329,13 +329,20 @@ static FulcrumMj* fulcrum_mj_init_model(mjModel* m, const char* ee_site_name, ch
     }
     ctx->n_chain_bodies = n_rev;
 
-    // 2. Discover arm hinge joints (any DOF 1..=8) and their actuators along the chain.
-    for (int i = 0; i < ctx->n_chain_bodies && ctx->dof < MAX_ARM_DOF; ++i) {
+    // 2. Discover arm hinge joints (any DOF 1..=8) and their actuators along the chain. The arm is the run
+    //    of limited hinges after the last platform joint: a mobile base / torso (prismatic joints or an
+    //    unlimited yaw hinge) carries the arm but is not part of it, so meeting one restarts the run.
+    for (int i = 0; i < ctx->n_chain_bodies; ++i) {
         int bid = ctx->chain_body_id[i];
         int jstart = m->body_jntadr[bid];
         int jnum = m->body_jntnum[bid];
-        for (int j = jstart; j < jstart + jnum && ctx->dof < MAX_ARM_DOF; ++j) {
-            if (m->jnt_type[j] == mjJNT_HINGE) {
+        for (int j = jstart; j < jstart + jnum; ++j) {
+            int platform = m->jnt_type[j] != mjJNT_HINGE || !m->jnt_limited[j];
+            if (platform) {
+                ctx->dof = 0;
+                continue;
+            }
+            if (ctx->dof < MAX_ARM_DOF) {
                 int idx = ctx->dof++;
                 ctx->jnt_id[idx] = j;
                 ctx->qpos_adr[idx] = m->jnt_qposadr[j];
@@ -755,6 +762,15 @@ int fulcrum_mj_layout(const FulcrumMj* ctx, int32_t* arm_qpos_adr, int32_t* fing
     for (int i = 0; i < ctx->dof; ++i) arm_qpos_adr[i] = ctx->qpos_adr[i];
     for (int f = 0; f < ctx->n_fingers; ++f) finger_qpos_adr[f] = ctx->finger_qpos[f];
     return ctx->n_fingers;
+}
+
+/* Copy the full live joint state (e.g. a mobile base / torso pose that places the arm, and objects) into the
+   mirror. Arm entries are overwritten per FK query; this fixes everything the arm rides on. -1 on nq mismatch. */
+int fulcrum_mj_sync_qpos(FulcrumMj* ctx, const double* qpos, int nq) {
+    if (nq != ctx->m->nq) return -1;
+    memcpy(ctx->d->qpos, qpos, (size_t)nq * sizeof(double));
+    memcpy(ctx->dyn_d->qpos, qpos, (size_t)nq * sizeof(double));
+    return 0;
 }
 
 /* Set the finger slide positions used by subsequent `fulcrum_mj_fk_capsules` calls. */

@@ -69,6 +69,54 @@ def patch_robosuite_mujoco3_compat() -> None:
                 orig_full_m(m, a2, a3)
 
         mujoco.mj_fullM = _compat_mj_fullM
+    _patch_arm_mass_block()
+
+
+# Above this many DOFs (a deformable's flex vertices add 3 each) the full nv x nv mass matrix robosuite
+# builds every control tick is gigabytes; below it the original path is kept bit-for-bit.
+_FULL_MASS_MATRIX_MAX_NV = 512
+
+
+def _patch_arm_mass_block() -> None:
+    """robosuite's controllers densify the whole mass matrix each tick only to keep the arm's block.
+    With a cloth in the scene compute just that block: column j of M is `M e_j` (`mj_mulM`, exact)."""
+    import mujoco
+    from robosuite.controllers.base_controller import Controller  # type: ignore[import-not-found]
+
+    if getattr(Controller, "_fulcrum_arm_mass_block", False):
+        return
+    original_update = Controller.update
+
+    def update(self: Any, force: bool = False) -> None:
+        model = self.sim.model._model
+        if model.nv <= _FULL_MASS_MATRIX_MAX_NV or not (self.new_update or force):
+            original_update(self, force)
+            return
+        self.sim.forward()
+        data = self.sim.data
+        sid = self.sim.model.site_name2id(self.eef_name)
+        self.ee_pos = np.array(data.site_xpos[sid])
+        self.ee_ori_mat = np.array(data.site_xmat[sid].reshape([3, 3]))
+        self.ee_pos_vel = np.array(data.get_site_xvelp(self.eef_name))
+        self.ee_ori_vel = np.array(data.get_site_xvelr(self.eef_name))
+        self.joint_pos = np.array(data.qpos[self.qpos_index])
+        self.joint_vel = np.array(data.qvel[self.qvel_index])
+        self.J_pos = np.array(data.get_site_jacp(self.eef_name).reshape((3, -1))[:, self.qvel_index])
+        self.J_ori = np.array(data.get_site_jacr(self.eef_name).reshape((3, -1))[:, self.qvel_index])
+        self.J_full = np.array(np.vstack([self.J_pos, self.J_ori]))
+        idx = np.asarray(self.qvel_index)
+        probe, col = np.zeros(model.nv), np.zeros(model.nv)
+        block = np.zeros((len(idx), len(idx)))
+        for j, dof in enumerate(idx):
+            probe[dof] = 1.0
+            mujoco.mj_mulM(model, data._data, col, probe)
+            probe[dof] = 0.0
+            block[:, j] = col[idx]
+        self.mass_matrix = block
+        self.new_update = False
+
+    Controller.update = update
+    Controller._fulcrum_arm_mass_block = True
 
 
 def disable_offscreen_camera_observables(rs_env: Any) -> None:
@@ -108,21 +156,24 @@ def discover_mujoco_robot_profile(
     if not finger_qpos_adrs or jaw_max <= 1e-4:
         raise RuntimeError("Could not discover sliding gripper finger joints from MuJoCo model")
 
+    # The arm starts at the body carrying its first joint; anything above it (a fixed mount, or a mobile
+    # base and torso) only places the arm and is not part of its reach.
+    arm_root = int(m.body_parentid[int(m.jnt_bodyid[m.joint_name2id(robots[0].robot_joints[0])])])
     ee_body = int(m.site_bodyid[grip_site_id])
     chain: list[int] = []
     cur = ee_body
     while cur > 0:
         chain.append(cur)
+        if cur == arm_root:
+            break
         cur = int(m.body_parentid[cur])
     chain.reverse()
-    if not chain:
-        raise RuntimeError("Could not trace kinematic arm chain from gripper0_grip_site")
+    if not chain or chain[0] != arm_root:
+        raise RuntimeError("Could not trace the kinematic arm chain from the gripper site to the arm root")
 
     base_pos = tuple(float(v) for v in d.xpos[chain[0]])
-    start_i = 1 if len(chain) >= 3 else 0
     reach = sum(
-        float(np.linalg.norm(d.xpos[chain[i + 1]] - d.xpos[chain[i]]))
-        for i in range(start_i, len(chain) - 1)
+        float(np.linalg.norm(d.xpos[chain[i + 1]] - d.xpos[chain[i]])) for i in range(len(chain) - 1)
     ) + float(np.linalg.norm(d.site_xpos[grip_site_id] - d.xpos[chain[-1]]))
     if reach <= 0.10:
         raise RuntimeError(f"Invalid kinematic reach {reach:.4f}m discovered from MuJoCo model")

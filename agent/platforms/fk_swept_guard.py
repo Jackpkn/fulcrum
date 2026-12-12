@@ -83,7 +83,10 @@ class RustArmMirror:
     KIND_PROXIMAL, KIND_DISTAL, KIND_HAND, KIND_FINGER = 0, 1, 2, 3
     _MAX_CAPS = 64
 
-    def __init__(self, model_xml: str, ee_site: str) -> None:
+    def __init__(self, model_xml: str, ee_site: str, frame: tuple[np.ndarray, np.ndarray] | None = None) -> None:
+        # `frame` = (R, t): world <- adapter frame. The mirror works in MuJoCo world coordinates; poses cross
+        # into / out of the adapter's frame here so callers never see the difference.
+        self._frame = frame
         self._lib = _arm_lib()
         err = ctypes.create_string_buffer(512)
         self._h = self._lib.fulcrum_arm_create(model_xml.encode(), ee_site.encode(), err, len(err))
@@ -112,6 +115,18 @@ class RustArmMirror:
             self._lib.fulcrum_arm_destroy(self._h)
             self._h = None
 
+    def _pos_in(self, p: np.ndarray) -> np.ndarray:
+        return p if self._frame is None else self._frame[0] @ p + self._frame[1]
+
+    def _rot_in(self, r: np.ndarray) -> np.ndarray:
+        return r if self._frame is None else self._frame[0] @ r
+
+    def _pos_out(self, p: np.ndarray) -> np.ndarray:
+        return p if self._frame is None else (p - self._frame[1]) @ self._frame[0]
+
+    def _rot_out(self, r: np.ndarray) -> np.ndarray:
+        return r if self._frame is None else self._frame[0].T @ r
+
     def capsules(self, q: np.ndarray, finger_q: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """World capsules `(N, 7)` plus end-effector `(pos, rot)` at arm joints `q`."""
         qa = np.ascontiguousarray(q, dtype=np.float64)
@@ -124,12 +139,22 @@ class RustArmMirror:
         )  # fmt: skip
         if n < 0:
             raise RuntimeError("fulcrum_arm_capsules failed")
-        return self._caps[:n].copy(), pos, rot
+        caps = self._caps[:n].copy()
+        if self._frame is not None:
+            caps[:, 0:3] = self._pos_out(caps[:, 0:3].astype(np.float64))
+            caps[:, 3:6] = self._pos_out(caps[:, 3:6].astype(np.float64))
+        return caps, self._pos_out(pos), self._rot_out(rot)
+
+    def sync_qpos(self, qpos: np.ndarray) -> None:
+        """Full live joint state, so the arm sits on its real platform pose (mobile base, torso)."""
+        q = np.ascontiguousarray(qpos, dtype=np.float64)
+        if self._lib.fulcrum_arm_sync_qpos(self._h, _f64(q), q.size) != 0:
+            raise RuntimeError(f"fulcrum_arm_sync_qpos rejected a qpos of length {q.size}")
 
     def ik(self, q_seed: np.ndarray, pos: np.ndarray, rot: np.ndarray, max_iters: int) -> np.ndarray:
         seed = np.ascontiguousarray(q_seed, dtype=np.float64)
-        p = np.ascontiguousarray(pos, dtype=np.float64)
-        r = np.ascontiguousarray(rot, dtype=np.float64)
+        p = np.ascontiguousarray(self._pos_in(np.asarray(pos, dtype=np.float64)), dtype=np.float64)
+        r = np.ascontiguousarray(self._rot_in(np.asarray(rot, dtype=np.float64)), dtype=np.float64)
         out = np.zeros(self.dof, dtype=np.float64)
         if self._lib.fulcrum_arm_ik(self._h, _f64(seed), _f64(p), _f64(r), int(max_iters), _f64(out)) < 0.0:
             raise RuntimeError("fulcrum_arm_ik rejected its input")
@@ -139,14 +164,16 @@ class RustArmMirror:
         self, q_now: np.ndarray, q_nominal: np.ndarray, pos: np.ndarray, rot: np.ndarray, max_dq_per_step: float
     ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Joint-space recovery path `[(q, ee_pos, ee_rot)]` into the IK solution for `(pos, rot)`; `[]` if none."""
-        args = [np.ascontiguousarray(v, dtype=np.float64) for v in (q_now, q_nominal, pos, rot)]
+        world_pos = self._pos_in(np.asarray(pos, dtype=np.float64))
+        world_rot = self._rot_in(np.asarray(rot, dtype=np.float64))
+        args = [np.ascontiguousarray(v, dtype=np.float64) for v in (q_now, q_nominal, world_pos, world_rot)]
         cap = 64
         while True:
             oq, op, orot = np.zeros((cap, self.dof)), np.zeros((cap, 3)), np.zeros((cap, 3, 3))
             n = self._lib.fulcrum_arm_reposture(self._h, *(_f64(a) for a in args), float(max_dq_per_step),
                                                 _f64(oq), _f64(op), _f64(orot), cap)  # fmt: skip
             if n >= 0:
-                return [(oq[k], op[k], orot[k]) for k in range(n)]
+                return [(oq[k], self._pos_out(op[k]), self._rot_out(orot[k])) for k in range(n)]
             cap = -n
 
 
@@ -174,6 +201,8 @@ def _arm_lib() -> ctypes.CDLL:
     lib.fulcrum_arm_capsules.restype = ctypes.c_int32
     lib.fulcrum_arm_ik.argtypes = [ctypes.c_void_p, _F64P, _F64P, _F64P, ctypes.c_uint32, _F64P]
     lib.fulcrum_arm_ik.restype = ctypes.c_double
+    lib.fulcrum_arm_sync_qpos.argtypes = [ctypes.c_void_p, _F64P, ctypes.c_uint32]
+    lib.fulcrum_arm_sync_qpos.restype = ctypes.c_int32
     lib.fulcrum_arm_reposture.argtypes = [ctypes.c_void_p, _F64P, _F64P, _F64P, _F64P, ctypes.c_double,
                                           _F64P, _F64P, _F64P, ctypes.c_uint32]  # fmt: skip
     lib.fulcrum_arm_reposture.restype = ctypes.c_int32
@@ -186,11 +215,12 @@ class FkSweptClearanceGuard:
     def __init__(self, sim: Any, grip_site_id: int) -> None:
         self._sim = sim
         site = sim.model.site_id2name(int(grip_site_id))
-        self.mirror = RustArmMirror(sim.model.get_xml(), str(site))
+        self.mirror = RustArmMirror(sim.model.get_xml(), str(site), getattr(sim, "frame", None))
         self._swept = self.mirror.kinds != RustArmMirror.KIND_PROXIMAL
 
     def _live_q(self) -> tuple[np.ndarray, np.ndarray]:
         qpos = np.asarray(self._sim.data.qpos, dtype=np.float64)
+        self.mirror.sync_qpos(qpos)
         return qpos[self.mirror.arm_qpos_adr], qpos[self.mirror.finger_qpos_adr]
 
     def live_capsules(self, *, include_fingers: bool = False) -> tuple[np.ndarray, list[str], np.ndarray]:

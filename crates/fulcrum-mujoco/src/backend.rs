@@ -226,6 +226,7 @@ unsafe extern "C" {
         finger_qpos_adr: *mut i32,
     ) -> i32;
     fn fulcrum_mj_set_fingers(ctx: *mut FulcrumMj, finger_q: *const f64);
+    fn fulcrum_mj_sync_qpos(ctx: *mut FulcrumMj, qpos: *const f64, nq: i32) -> i32;
     fn fulcrum_mj_dynamics(
         ctx: *mut FulcrumMj,
         q: *const f64,
@@ -441,6 +442,12 @@ impl MujocoBackend {
             *d = v;
         }
         unsafe { fulcrum_mj_set_fingers(self.ptr, buf.as_ptr()) };
+    }
+
+    /// Full live joint state (platform the arm rides on, objects); `false` if its length is not the model's nq.
+    pub fn sync_qpos(&mut self, qpos: &[f64]) -> bool {
+        let n = i32::try_from(qpos.len()).unwrap_or(-1);
+        unsafe { fulcrum_mj_sync_qpos(self.ptr, qpos.as_ptr(), n) == 0 }
     }
 
     fn from_xml_str(name: &str, xml: &str, ee_site: &str, home_q: &[f64]) -> Result<Self, String> {

@@ -271,6 +271,27 @@ pub unsafe extern "C" fn fulcrum_arm_ik(
     pos_err
 }
 
+/// Sync the full live `qpos` (length `nq`) into the mirror so the arm sits on its actual platform pose
+/// (mobile base, torso). Returns 0, or -1 on a null handle / length mismatch.
+///
+/// # Safety
+/// `qpos` holds `nq` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_arm_sync_qpos(
+    h: *mut ArmMirror,
+    qpos: *const f64,
+    nq: u32,
+) -> i32 {
+    let Some(m) = (unsafe { h.as_mut() }) else {
+        return -1;
+    };
+    if qpos.is_null() {
+        return -1;
+    }
+    let q = unsafe { std::slice::from_raw_parts(qpos, nq as usize) };
+    if m.backend.sync_qpos(q) { 0 } else { -1 }
+}
+
 /// Joint-space recovery path into the IK solution for `(pos, rot)` seeded from `q_nominal` (see
 /// `fulcrum_control::plan_reposture`). Writes up to `max_n` samples: `out_q[n * dof]`, `out_pos[n * 3]`,
 /// `out_rot[n * 9]` (row-major). Returns samples written, `-(samples needed)` if `max_n` is too small,
