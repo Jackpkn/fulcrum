@@ -516,7 +516,10 @@ impl PickProgram {
                 xyz: [self.p[0], self.p[1], self.grasp_z],
                 wrist: self.wrist(true),
                 allow_contact_stall: true,
-                limits: MotionLimits::default(),
+                limits: MotionLimits {
+                    tol_m: Some(0.003),
+                    ..Default::default()
+                },
             },
         ]
     }
