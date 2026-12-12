@@ -6,21 +6,44 @@ resolves the target and executes their primitives on LIBERO.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
+
+import numpy as np
 
 from agent.platforms.libero_pick_skill import _object_view, _pick_scene
+from agent.platforms.rgbd_geometry import handle_bar_point
 from agent.platforms.skill_runner import run_skill_program
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
 
 
-def _run_contact(adapter: LiberoAdapter, name: str, args: dict[str, Any], label_key: str = "label") -> dict[str, Any]:
+def _handle_bar(adapter: LiberoAdapter, p: np.ndarray, label: str | None, args: dict[str, Any]) -> np.ndarray:
+    """Grasp point on the handle bar standing proud of the drawer front (falls back to the tag centre)."""
+    box = adapter._tag_boxes.get(label or "")
+    hint = args.get("pull_axis_hint")
+    ax = None if hint is None else adapter._unit_vec(hint, 3)
+    if box is None or ax is None:
+        return p
+    frame = adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
+    bar = handle_bar_point(frame, box, ax)
+    return p if bar is None else bar
+
+
+def _run_contact(
+    adapter: LiberoAdapter,
+    name: str,
+    args: dict[str, Any],
+    label_key: str = "label",
+    refine: Callable[[LiberoAdapter, np.ndarray, str | None, dict[str, Any]], np.ndarray] | None = None,
+) -> dict[str, Any]:
     resolved = adapter._resolve_point(args, label_key)
     if resolved is None:
         return {"ok": False, "fault": {"kind": "TrackingLost"}}
     p, obj = resolved
     label = str(args[label_key]) if args.get(label_key) is not None else None
+    if refine is not None:
+        p = refine(adapter, p, label, args)
     step = run_skill_program(
         adapter,
         name,
@@ -45,4 +68,4 @@ def execute_twist(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any
 
 
 def execute_pull_articulated(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
-    return _run_contact(adapter, "pull_articulated", args, "handle_label")
+    return _run_contact(adapter, "pull_articulated", args, "handle_label", refine=_handle_bar)

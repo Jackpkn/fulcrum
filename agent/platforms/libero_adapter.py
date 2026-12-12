@@ -113,6 +113,7 @@ class LiberoAdapter(PlatformAdapter):
         self._fuse_wrist_depth = bool(fuse_wrist_depth)
         self._wrist_servo = bool(wrist_servo)
         self._tags: dict[str, dict[str, Any]] = {}
+        self._tag_boxes: dict[str, tuple[int, int, int, int]] = {}  # pixel box each tag was built from
         self._last_clusters: list[dict[str, Any]] = []
         self._last_obs: dict[str, Any] = {}
         self._last_ov_frame: RgbdFrame | None = None
@@ -880,7 +881,10 @@ class LiberoAdapter(PlatformAdapter):
             return {"ok": False, "fault": {"kind": "HorizonExceeded"}, "steps": self._total_steps}
         self._active_skill = name
         if name == "tag_object":
-            return execute_tag_object(self, args)
+            result = execute_tag_object(self, args)
+            if args.get("box_uv") is not None and result.get("ok"):
+                self._tag_boxes[str(args.get("label", ""))] = tuple(int(round(float(v))) for v in args["box_uv"])
+            return result
         if name == "pick":
             return execute_pick(self, args)
         if name == "place":

@@ -246,3 +246,34 @@ def measure_receptacle_floor_z(
     if zs.size < 20:
         return None
     return float(np.percentile(zs, floor_percentile))
+
+
+def handle_bar_point(
+    frame: RgbdFrame,
+    box_uv: tuple[int, int, int, int],
+    pull_dir: np.ndarray,
+    *,
+    proud_min_m: float = 0.008,
+    min_points: int = 12,
+) -> np.ndarray | None:
+    """Centroid of the handle bar inside a tagged pixel box: the points standing proud of the front plane.
+
+    Depth points in the box are projected on the pull direction. Their median is the drawer front plane
+    (most of a front is flat); points more than `proud_min_m` beyond it are the handle. None when too few.
+    """
+    u0, v0, u1, v1 = box_uv
+    depth = np.asarray(frame.depth_m, dtype=np.float64)
+    h, w = depth.shape[:2]
+    vv, uu = np.mgrid[0:h, 0:w]
+    keep = (uu >= u0) & (uu < u1) & (vv >= v0) & (vv < v1) & (depth > 0.05) & (depth < 5.0) & np.isfinite(depth)
+    d = depth[keep]
+    cam = np.stack(
+        [(uu[keep] - frame.cx) / frame.fx * d, (frame.cy - vv[keep]) / frame.fy * d, frame.z_sign * d], axis=1
+    )
+    pts = cam @ np.asarray(frame.cam_rot, dtype=np.float64).reshape(3, 3).T + np.asarray(frame.cam_pos, dtype=np.float64)
+    if pts.shape[0] < min_points:
+        return None
+    u = np.asarray(pull_dir, dtype=np.float64)
+    along = pts @ (u / np.linalg.norm(u))
+    proud = pts[along > float(np.median(along)) + proud_min_m]
+    return proud.mean(axis=0) if proud.shape[0] >= min_points else None

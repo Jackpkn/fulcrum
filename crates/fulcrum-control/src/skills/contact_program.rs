@@ -662,7 +662,6 @@ impl SkillProgram for Push {
 enum PullStage {
     Start,
     FaceBefore,
-    InvalidApproach,
     ApproachHigh,
     Grasped,
     Stroke,
@@ -672,6 +671,23 @@ enum PullStage {
     Finished,
 }
 
+/// Standoff in front of the handle along the pull direction, and the lift above it, for the horizontal
+/// approach (m). The hand comes in at bar height, never down from above the drawer.
+const PULL_STANDOFF_M: f64 = 0.10;
+const PULL_LIFT_M: f64 = 0.12;
+/// Stroke segment length (m). The drawer's joint damping force is damping * speed; short segments keep
+/// that below the pinch friction so the grip is not dragged off the bar.
+const PULL_SEGMENT_M: f64 = 0.02;
+
+/// Horizontal wrist for pulling along `ax`. The fingers point against the pull (into the drawer front),
+/// so the tilt direction is the direction of `-ax`. Yaw is the representative of that direction mod pi
+/// in [0, pi): the jaws then close vertically, pinching the bar across its height while the hand slides
+/// along the pull. The branch matters for reachability: the other branch stalls on the approach.
+fn pull_wrist(ax: V3) -> (f64, Tilt) {
+    let dir = (-ax[1]).atan2(-ax[0]);
+    (dir.rem_euclid(std::f64::consts::PI), tilt_pose(90.0, dir))
+}
+
 pub struct Pull {
     inp: ContactInput,
     stage: PullStage,
@@ -679,12 +695,26 @@ pub struct Pull {
     ax: V3,
     dist: f64,
     yaw: Option<f64>,
-    pre: Option<V3>,
+    tilt: Tilt,
     face_before: Option<f64>,
     jaw_closed: f64,
     grip_held: bool,
+    slipped: bool,
+    hand_start: V3,
+    last_travel: f64,
     stroke: Option<Stroke>,
     stroke_report: Value,
+}
+
+/// Stroke report in the same shape as `Stroke::report`, measured from the grasp position.
+fn pull_stroke_report(requested: f64, achieved: f64, tilt: Tilt) -> Value {
+    json!({
+        "requested_m": round4(requested),
+        "achieved_m": round4(achieved),
+        "remaining_m": round4(requested - achieved),
+        "complete": requested - achieved <= STROKE_TOL_M,
+        "final_pose": tilt_json(tilt),
+    })
 }
 
 impl Pull {
@@ -696,10 +726,13 @@ impl Pull {
             ax: [0.0; 3],
             dist: 0.0,
             yaw: None,
-            pre: None,
+            tilt: None,
             face_before: None,
             jaw_closed: 0.0,
             grip_held: false,
+            slipped: false,
+            hand_start: [0.0; 3],
+            last_travel: 0.0,
             stroke: None,
             stroke_report: Value::Null,
         }
@@ -712,6 +745,34 @@ impl Pull {
             lead_in_m: self.dist + FACE_MARGIN_M,
             reach_m: FACE_MARGIN_M,
         }
+    }
+
+    /// Next stroke segment from `ee`, at most `PULL_SEGMENT_M` further along the pull.
+    fn segment(&mut self, ee: V3) -> Primitive {
+        let travelled = dot(sub(ee, self.hand_start), self.ax);
+        let step = PULL_SEGMENT_M.min(self.dist - travelled);
+        let st = Stroke::new(
+            add(ee, scale(self.ax, step)),
+            self.ax,
+            self.yaw,
+            vec![self.tilt],
+            ee,
+        );
+        let burst = st.burst();
+        self.stroke = Some(st);
+        burst
+    }
+}
+
+impl Pull {
+    /// End the stroke at `ee`: record the report, decide whether the grip held, then release.
+    fn finish_stroke(&mut self, ee: V3, jaw_now: f64) -> Step {
+        let achieved = dot(sub(ee, self.hand_start), self.ax);
+        self.stroke_report = pull_stroke_report(self.dist, achieved, self.tilt);
+        // Fingers closing fully means the handle was never between them (or slipped out).
+        self.grip_held = self.jaw_closed > GRIP_EMPTY_WIDTH_M && jaw_now > GRIP_EMPTY_WIDTH_M;
+        self.stage = PullStage::Released;
+        self.q.act([grip(false, 12)])
     }
 }
 
@@ -737,26 +798,17 @@ impl SkillProgram for Pull {
             }
             PullStage::FaceBefore => {
                 self.face_before = measured(o);
-                self.yaw = resolve_yaw(&self.inp.args, self.inp.object.as_ref(), &s);
-                let opened = grip(false, 8);
-                let high = match self.inp.args.get("approach_dir").filter(|v| !v.is_null()) {
-                    Some(v) => {
-                        let Some(ad) = unit_json(Some(v)) else {
-                            self.stage = PullStage::InvalidApproach;
-                            return self.q.act([opened]);
-                        };
-                        let pre = sub(p, scale(ad, 0.12));
-                        self.pre = Some(pre);
-                        [pre[0], pre[1], (pre[2] + 0.12).max(s.table_z + 0.24)]
-                    }
-                    None => [p[0], p[1], p[2] + 0.14],
-                };
+                let (yaw, tilt) = pull_wrist(self.ax);
+                self.yaw = Some(yaw);
+                self.tilt = tilt;
+                let front = add(p, scale(self.ax, PULL_STANDOFF_M));
+                let high = [front[0], front[1], front[2] + PULL_LIFT_M];
                 self.stage = PullStage::ApproachHigh;
-                let yaw = self.yaw;
-                self.q
-                    .act([opened, mv(high, yaw, None, false, MotionLimits::default())])
+                self.q.act([
+                    grip(false, 8),
+                    mv(high, self.yaw, self.tilt, false, MotionLimits::default()),
+                ])
             }
-            PullStage::InvalidApproach => Step::fail("InvalidTarget", json!({})),
             PullStage::ApproachHigh => {
                 let Some((reached, stalled)) = motion(o) else {
                     return protocol_error("approach_high");
@@ -764,49 +816,51 @@ impl SkillProgram for Pull {
                 if !reached {
                     return motion_fault(stalled);
                 }
-                let yaw = self.yaw;
-                let mut prims: Vec<Primitive> = self
-                    .pre
-                    .map(|pre| mv(pre, yaw, None, true, MotionLimits::default()))
-                    .into_iter()
-                    .collect();
-                prims.extend([
-                    mv(p, yaw, None, true, MotionLimits::default()),
-                    grip(true, 18),
-                ]);
+                let front = add(p, scale(self.ax, PULL_STANDOFF_M));
                 self.stage = PullStage::Grasped;
-                self.q.act(prims)
+                self.q.act([
+                    mv(front, self.yaw, self.tilt, true, MotionLimits::default()),
+                    mv(p, self.yaw, self.tilt, true, MotionLimits::default()),
+                    grip(true, 18),
+                ])
             }
             PullStage::Grasped => {
                 let a = arm(o);
                 self.jaw_closed = a.jaw_width_m;
-                let st = Stroke::new(
-                    add(a.ee_pos, scale(self.ax, self.dist)),
-                    self.ax,
-                    self.yaw,
-                    vec![None],
-                    a.ee_pos,
-                );
-                let burst = st.burst();
-                self.stroke = Some(st);
+                self.hand_start = a.ee_pos;
+                self.last_travel = 0.0;
+                let burst = self.segment(a.ee_pos);
                 self.stage = PullStage::Stroke;
                 self.q.act([burst])
             }
             PullStage::Stroke => {
-                let (Some((reached, _)), Some(st)) = (motion(o), self.stroke.as_mut()) else {
+                let (Some((reached, _)), true) = (motion(o), self.stroke.is_some()) else {
                     return protocol_error("stroke");
                 };
                 let a = arm(o);
-                if let Some(burst) = st.advance(a.ee_pos, reached) {
+                // Open-loop slip check: a jaw that closed onto nothing means the bar is no longer held.
+                if a.jaw_width_m <= GRIP_EMPTY_WIDTH_M {
+                    self.slipped = true;
+                    return self.finish_stroke(a.ee_pos, a.jaw_width_m);
+                }
+                let next = match self.stroke.as_mut() {
+                    Some(st) => st.advance(a.ee_pos, reached),
+                    None => None,
+                };
+                if let Some(burst) = next {
                     self.stage = PullStage::Stroke;
                     return self.q.act([burst]);
                 }
-                self.stroke_report = st.report(a.ee_pos);
-                // Fingers closing fully means the handle was never between them (or slipped out).
-                self.grip_held =
-                    self.jaw_closed > GRIP_EMPTY_WIDTH_M && a.jaw_width_m > GRIP_EMPTY_WIDTH_M;
-                self.stage = PullStage::Released;
-                self.q.act([grip(false, 12)])
+                let travelled = dot(sub(a.ee_pos, self.hand_start), self.ax);
+                // A segment the hand could not advance (end of travel or blocked) ends the stroke.
+                let progressed = travelled - self.last_travel > STROKE_MIN_PROGRESS_M;
+                self.last_travel = travelled;
+                if reached && progressed && self.dist - travelled > STROKE_TOL_M {
+                    let burst = self.segment(a.ee_pos);
+                    self.stage = PullStage::Stroke;
+                    return self.q.act([burst]);
+                }
+                self.finish_stroke(a.ee_pos, a.jaw_width_m)
             }
             PullStage::Released => {
                 let up = add(arm(o).ee_pos, [0.0, 0.0, 0.14]);
@@ -819,9 +873,14 @@ impl SkillProgram for Pull {
             }
             PullStage::Recorded => {
                 if !self.grip_held {
+                    let kind = if self.slipped {
+                        "GripperSlipped"
+                    } else {
+                        "GripperEmpty"
+                    };
                     return done(json!({
                         "ok": false,
-                        "fault": { "kind": "GripperEmpty", "jaw_width_m": round4(self.jaw_closed) },
+                        "fault": { "kind": kind, "jaw_width_m": round4(self.jaw_closed) },
                         "stroke": self.stroke_report,
                     }));
                 }
@@ -1075,6 +1134,41 @@ mod tests {
             .collect();
         assert_eq!(yaws.len(), 3);
         assert!((yaws[2] - 1.5).abs() < 1e-12);
+        assert!(matches!(steps.last(), Some(Step::Done { .. })));
+    }
+
+    #[test]
+    fn pull_wrist_is_horizontal_into_the_drawer_and_closes_vertically() {
+        let (yaw, tilt) = pull_wrist([0.0, 1.0, 0.0]);
+        let (deg, dir) = tilt.expect("pull wrist is tilted to horizontal");
+        assert!((deg - 90.0).abs() < 1e-12);
+        // Fingers point along -ax = -y.
+        assert!((dir + std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        // Closing vertical: yaw is the tilt direction mod pi (the branch verified in simulation).
+        assert!((yaw - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn pull_approaches_horizontally_then_strokes_along_the_axis() {
+        let args = json!({ "pull_axis_hint": [0.0, 1.0, 0.0], "distance_m": 0.1 });
+        let steps = drive(&mut Pull::new(input(args)), [Some(0.1), Some(0.0)]);
+        let moves: Vec<[f64; 3]> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Do {
+                    primitive: Primitive::MoveTo { xyz, wrist, .. },
+                } if wrist.tilt_deg.is_some() => Some(*xyz),
+                _ => None,
+            })
+            .collect();
+        // High point, then the standoff in front of the grasp point, then the grasp point.
+        let (high, front, grasp) = (moves[0], moves[1], moves[2]);
+        assert!((front[1] - grasp[1] - PULL_STANDOFF_M).abs() < 1e-9);
+        assert!((front[2] - grasp[2]).abs() < 1e-9);
+        assert!((high[2] - front[2] - PULL_LIFT_M).abs() < 1e-9);
+        // The stroke runs in segments no longer than PULL_SEGMENT_M, all along the pull.
+        let seg: Vec<f64> = moves[3..].windows(2).map(|w| w[1][1] - w[0][1]).collect();
+        assert!(!seg.is_empty() && seg.iter().all(|d| *d > 0.0 && *d <= PULL_SEGMENT_M + 1e-9));
         assert!(matches!(steps.last(), Some(Step::Done { .. })));
     }
 
