@@ -488,13 +488,14 @@ def draw_plot(plot: dict[str, Any], out_path: Path) -> None:
 # ------------------------------------------------------------------------- main
 
 
-def read_bop_scenes(root: Path, every: int, limit: int) -> list[dict[str, Any]]:
-    """BOP test scenes (root/<scene_id>/{rgb,depth,scene_camera.json,scene_gt.json}), every k-th image."""
+def read_bop_scenes(root: Path, every: int, limit: int, offset: int = 0) -> list[dict[str, Any]]:
+    """BOP test scenes (root/<scene_id>/{rgb,depth,scene_camera.json,scene_gt.json}), every k-th image
+    starting at image index `offset` (held-out frames use offset 4 with every 9)."""
     frames: list[dict[str, Any]] = []
     for scene_dir in sorted(p for p in root.iterdir() if p.is_dir() and p.name.isdigit()):
         cams = json.loads((scene_dir / "scene_camera.json").read_text())
         gts = json.loads((scene_dir / "scene_gt.json").read_text())
-        for img_id in sorted(int(k) for k in gts)[::every]:
+        for img_id in sorted(int(k) for k in gts)[offset::every]:
             frames.append(read_bop_frame(scene_dir, img_id, cams[str(img_id)], gts[str(img_id)]))
             if limit and len(frames) >= limit:
                 return frames
@@ -512,6 +513,8 @@ def main() -> None:
     ap.add_argument("--parent-lib", type=Path, default=None, help="libfulcrum_mujoco built before the rim fit (A/B)")
     ap.add_argument("--limit", type=int, default=0, help="use only the first N frames (0 = all)")
     ap.add_argument("--every", type=int, default=1, help="BOP: keep every k-th image of each scene")
+    ap.add_argument("--offset", type=int, default=0, help="BOP: first image index of the every-k selection")
+    ap.add_argument("--lib", type=Path, default=None, help="native library to evaluate (default: target/release)")
     ap.add_argument("--stride", type=int, default=STRIDE_PX, help="stride_px passed to the native extractor")
     ap.add_argument("--no-sweep", action="store_true", help="skip the depth noise / dropout sweep")
     args = ap.parse_args()
@@ -522,12 +525,12 @@ def main() -> None:
         scene_jsons = sorted(args.data.glob("scene_*/*.json"))
         frames = [read_frame(p) for p in (scene_jsons[: args.limit] if args.limit else scene_jsons)]
     else:
-        frames = read_bop_scenes(args.data, args.every, args.limit)
+        frames = read_bop_scenes(args.data, args.every, args.limit, args.offset)
         first_per_scene: dict[str, str] = {}
         for f in frames:
             first_per_scene.setdefault(f["name"].split("/")[0], f["name"])
         PLOT_FRAMES = tuple(list(first_per_scene.values())[:4])
-    rgbd = NativeRgbdPerception()
+    rgbd = NativeRgbdPerception(args.lib)
     parent = NativeRgbdPerception(args.parent_lib) if args.parent_lib else None
     cache: dict[str, dict[str, Any]] = {}
 
