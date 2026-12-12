@@ -11,6 +11,7 @@ swept-volume clearance guard, minimum-jerk SLERP trajectory profiler, and per-st
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 import math
 import xml.etree.ElementTree as ET
@@ -454,6 +455,8 @@ class YcbRealAdapter(LiberoAdapter):
         self._home_ee = self._ee_pos().copy()
         self._home_yaw = self._ee_yaw()
         self._profile = self._discover_robot_profile("ycb_real_16k")
+        if self._two_arm:
+            self._profile = self._two_arm_workspace(self._profile)
         self._fk_guard = FkSweptClearanceGuard(sim, self._grip_site_id)
         obj_roots = {sl.name: self._mj_objs[sl.name].root_body for sl in self._slots}
         self._contact_auditor = PerStepContactAuditor(sim, self._grip_site_id, obj_roots)
@@ -475,6 +478,19 @@ class YcbRealAdapter(LiberoAdapter):
         )
         self._record_current_frame(force=True)
         return obs
+
+    def _two_arm_workspace(self, profile: RobotProfile) -> RobotProfile:
+        """Opposed arms: the square reach box is centred on the table, out to the other arm's base plane.
+
+        A single arm's box is built from its base frame, which for a rotated (opposed) base does not face +x.
+        """
+        base = np.asarray(profile.arm_base_xyz, dtype=np.float64)
+        half = float(np.hypot(base[0], base[1]))
+        return dataclasses.replace(
+            profile,
+            workspace_min_m=(-half, -half, float(profile.workspace_min_m[2])),
+            workspace_max_m=(half, half, float(profile.workspace_max_m[2])),
+        )
 
     def _setup_second_arm(self, obj_roots: dict[str, Any]) -> None:
         """Two-arm scene: arm 1 gets its own grip site, fingers, guard and auditor; arm 0 keeps driving.

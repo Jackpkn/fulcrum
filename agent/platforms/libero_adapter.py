@@ -224,6 +224,7 @@ class LiberoAdapter(PlatformAdapter):
         """Two-arm scenes: record each arm's grip site, fingers, and hold pose at its home (reset) pose."""
         self._arm_slots = {}
         self._holds = {}
+        self._kp_base = {}
         for idx in indices:
             site = int(self._env.env.sim.model.site_name2id(self._grip_site_name(idx)))
             if site < 0:
@@ -249,21 +250,45 @@ class LiberoAdapter(PlatformAdapter):
             raise ValueError(f"arm {idx} is not part of this scene")
         prev = self._robot_index
         self._arm_slots[prev] = self._save_arm_state()
-        pos, rot = self._arm_site_pose(prev, self._grip_site_id)
-        self.set_hold(prev, pos, rot, self._gripper_cmd)
+        if not self._holds[prev].get("pinned"):
+            pos, rot = self._arm_site_pose(prev, self._grip_site_id)
+            self.set_hold(prev, pos, rot, self._gripper_cmd)
         slot = self._arm_slots[idx]
         self._robot_index = idx
+        for k in self._holds:
+            self._apply_arm_kp(k, None if k == idx else self._holds[k].get("kp"))
         self._grip_site_id = int(slot["grip_site_id"])
         self._finger_qpos_adrs = list(slot["finger_qpos_adrs"])
         self._fk_guard = slot["fk_guard"]
         self._contact_auditor = slot["contact_auditor"]
         self._gripper_cmd = float(slot["gripper_cmd"])
 
-    def set_hold(self, idx: int, pos: np.ndarray, rot: np.ndarray, grip: float) -> None:
-        """Fix an idle arm's target pose: every step it is driven back to this pose (P-hold)."""
+    def _apply_arm_kp(self, idx: int, kp: float | None) -> None:
+        """Set arm `idx`'s task-space stiffness (critically damped); `None` restores its controller's base gains."""
+        ctrl = self._env.env.robots[idx].controller
+        base = self._kp_base.setdefault(idx, (np.array(ctrl.kp, dtype=np.float64), np.array(ctrl.kd, dtype=np.float64)))
+        if kp is None:
+            ctrl.kp, ctrl.kd = base[0].copy(), base[1].copy()
+            return
+        scale = float(kp) / float(base[0][0])
+        ctrl.kp = np.full_like(base[0], float(kp))
+        ctrl.kd = base[1] * math.sqrt(scale)
+
+    def set_hold(self, idx: int, pos: np.ndarray, rot: np.ndarray, grip: float, *, pin: bool = False, kp: float | None = None) -> None:
+        """Fix an idle arm's target pose: every step it is driven back to this pose (P-hold).
+
+        A `pin`ned hold (e.g. a grasp pose) is kept when the arm is later released; an unpinned hold is
+        refreshed to wherever the arm stands when it stops being driven.
+        """
         if self._holds is None or idx not in self._holds:
             raise ValueError(f"arm {idx} has no hold slot")
-        self._holds[idx] = {"pos": np.asarray(pos, dtype=np.float64).copy(), "rot": np.asarray(rot, dtype=np.float64).copy(), "grip": float(grip)}
+        self._holds[idx] = {
+            "pos": np.asarray(pos, dtype=np.float64).copy(),
+            "rot": np.asarray(rot, dtype=np.float64).copy(),
+            "grip": float(grip),
+            "pinned": bool(pin),
+            "kp": kp,
+        }
 
     def _full_action(self, action: np.ndarray) -> np.ndarray:
         """Expand the driven arm's 7-dim command to the env's action. Single-arm envs pass through unchanged."""
