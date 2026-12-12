@@ -81,6 +81,32 @@ pub fn estimate_table_z(cloud: &PointCloudSoA, bin_size_m: f32) -> Option<f32> {
     }
 }
 
+/// Table-margin multiple of the measured table noise: points within this many sigmas above the table
+/// are treated as table surface rather than an object.
+const TABLE_NOISE_SIGMAS: f32 = 3.0;
+
+/// Standard deviation of the depth noise on the table surface, measured from the frame itself as the
+/// robust spread (1.4826 x MAD) of points within 12 mm of `table_z`. A structured-light sensor's noise
+/// grows with range, so a fixed table margin is too tight for far surfaces and wasteful for near ones.
+/// Clamped to [0.5 mm, 20 mm]; returns 0 when the table has too few points to measure.
+pub fn table_noise_sigma_m(cloud: &PointCloudSoA, table_z: f32) -> f32 {
+    const BAND_M: f32 = 0.012;
+    let mut zs: Vec<f32> = cloud
+        .z
+        .iter()
+        .copied()
+        .filter(|z| (z - table_z).abs() <= BAND_M)
+        .collect();
+    if zs.len() < 16 {
+        return 0.0;
+    }
+    zs.sort_by(f32::total_cmp);
+    let med = zs[zs.len() / 2];
+    let mut dev: Vec<f32> = zs.iter().map(|z| (z - med).abs()).collect();
+    dev.sort_by(f32::total_cmp);
+    (1.4826 * dev[dev.len() / 2]).clamp(0.0005, 0.02)
+}
+
 /// Fit an oriented 3D bounding box (centroid, 2D PCA yaw quaternion, half-extents) to `pts`.
 /// Applies physically grounded tabletop completion down to `table_z` when single-view depth
 /// only sees an object's top/side surfaces.
@@ -1275,6 +1301,9 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
     let tz = caller_tz
         .or_else(|| estimate_table_z(&cloud, 0.008))
         .unwrap_or(cfg.ws_min[2]);
+    cfg.table_margin_m = cfg
+        .table_margin_m
+        .max(TABLE_NOISE_SIGMAS * table_noise_sigma_m(&cloud, tz));
     let clusters = extract_rich_clusters_c(&cloud, tz, &cfg, rgb_slice.map(|s| (s, &cam_spec)));
     if !out_table_z.is_null() {
         unsafe {
