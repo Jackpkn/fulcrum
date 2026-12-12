@@ -11,7 +11,9 @@ pub mod shield;
 pub mod skills;
 pub mod swept;
 
-pub use backend::{ArmState, KinematicsFrame, RobotBackend, solve_pose_ik};
+pub use backend::{
+    ArmState, KinematicsFrame, PostureSample, RobotBackend, plan_reposture, solve_pose_ik,
+};
 pub use bimanual::BimanualCoordinator;
 pub use blocker::{BlockerAnalyzer, BlockerDiagnosis, find_free_parking_spot};
 pub use fabric::GeometricFabricController;

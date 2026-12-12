@@ -135,6 +135,20 @@ class RustArmMirror:
             raise RuntimeError("fulcrum_arm_ik rejected its input")
         return out
 
+    def reposture_path(
+        self, q_now: np.ndarray, q_nominal: np.ndarray, pos: np.ndarray, rot: np.ndarray, max_dq_per_step: float
+    ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """Joint-space recovery path `[(q, ee_pos, ee_rot)]` into the IK solution for `(pos, rot)`; `[]` if none."""
+        args = [np.ascontiguousarray(v, dtype=np.float64) for v in (q_now, q_nominal, pos, rot)]
+        cap = 64
+        while True:
+            oq, op, orot = np.zeros((cap, self.dof)), np.zeros((cap, 3)), np.zeros((cap, 3, 3))
+            n = self._lib.fulcrum_arm_reposture(self._h, *(_f64(a) for a in args), float(max_dq_per_step),
+                                                _f64(oq), _f64(op), _f64(orot), cap)  # fmt: skip
+            if n >= 0:
+                return [(oq[k], op[k], orot[k]) for k in range(n)]
+            cap = -n
+
 
 _F64P = ctypes.POINTER(ctypes.c_double)
 
@@ -160,6 +174,9 @@ def _arm_lib() -> ctypes.CDLL:
     lib.fulcrum_arm_capsules.restype = ctypes.c_int32
     lib.fulcrum_arm_ik.argtypes = [ctypes.c_void_p, _F64P, _F64P, _F64P, ctypes.c_uint32, _F64P]
     lib.fulcrum_arm_ik.restype = ctypes.c_double
+    lib.fulcrum_arm_reposture.argtypes = [ctypes.c_void_p, _F64P, _F64P, _F64P, _F64P, ctypes.c_double,
+                                          _F64P, _F64P, _F64P, ctypes.c_uint32]  # fmt: skip
+    lib.fulcrum_arm_reposture.restype = ctypes.c_int32
     return lib
 
 

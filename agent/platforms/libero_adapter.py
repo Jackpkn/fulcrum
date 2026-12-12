@@ -58,6 +58,10 @@ _bridge_gymnasium_for_libero = bridge_gymnasium_for_libero
 _patch_robosuite_mujoco3_compat = patch_robosuite_mujoco3_compat
 
 
+JOINT_LIMIT_MARGIN_RAD = 0.01  # a joint this close to its stop counts as pinned
+REPOSTURE_DQ_PER_STEP = 0.05  # rad per control step (1 rad/s at 20 Hz) while recovering posture
+
+
 class LiberoAdapter(PlatformAdapter):
     """LIBERO-Long / LIBERO-100 single-arm Franka Panda Platform Adapter (`Omega_libero`)."""
 
@@ -460,6 +464,69 @@ class LiberoAdapter(PlatformAdapter):
         max_step_speed: float | None = None,
         check_mid_transit_slip: bool = False,
     ) -> tuple[bool, bool]:
+        """Cartesian move; if it ends short with a joint pinned at its limit, recover the posture once and retry."""
+        kw = {
+            "target_yaw_rad": target_yaw_rad, "target_tilt_deg": target_tilt_deg,
+            "target_tilt_dir_rad": target_tilt_dir_rad, "max_steps": max_steps, "tol_m": tol_m,
+            "allow_contact_stall": allow_contact_stall, "min_steps_before_stall": min_steps_before_stall,
+            "max_step_speed": max_step_speed, "check_mid_transit_slip": check_mid_transit_slip,
+        }  # fmt: skip
+        reached, stalled = self._track_cartesian(target_xyz, **kw)
+        if reached or stalled or self._env_done or not self._arm_at_joint_limit():
+            return reached, stalled
+        if not self._reposture(target_xyz, target_yaw_rad, target_tilt_deg, target_tilt_dir_rad):
+            return reached, stalled
+        return self._track_cartesian(target_xyz, **kw)
+
+    def _arm_at_joint_limit(self) -> bool:
+        sim = self._env.env.sim
+        robot = self._env.env.robots[0]
+        q = sim.data.qpos[robot._ref_joint_pos_indexes]
+        lim = np.array([sim.model.jnt_range[sim.model.joint_name2id(j)] for j in robot.robot_joints])
+        return bool(np.any(np.minimum(q - lim[:, 0], lim[:, 1] - q) < JOINT_LIMIT_MARGIN_RAD))
+
+    def _reposture(
+        self, target_xyz: np.ndarray, yaw: float | None, tilt_deg: float | None, tilt_dir: float
+    ) -> bool:
+        """Leave a joint-limit trap: follow (Rust-planned) joint-space path into the IK solution for the
+        target seeded from the nominal posture, tracking each sample's FK pose with the controller's
+        null-space posture target moved along the same path."""
+        guard = self._get_fk_guard()
+        controller = self._env.env.robots[0].controller
+        nominal = np.array(controller.initial_joint, dtype=np.float64)
+        q_now, _ = guard._live_q()
+        use_yaw = yaw if yaw is not None else self._ee_yaw()
+        rot = build_ee_rot(use_yaw, float(tilt_deg or 0.0), float(tilt_dir))
+        path = guard.mirror.reposture_path(q_now, nominal, np.asarray(target_xyz, dtype=np.float64), rot, REPOSTURE_DQ_PER_STEP)
+        if not path:
+            return False
+        try:
+            for q_k, p_k, r_k in path:
+                controller.initial_joint = q_k
+                raw_d = (p_k - self._ee_pos()) * 10.5
+                n_d = float(np.linalg.norm(raw_d))
+                delta = raw_d * (0.92 / n_d) if n_d > 0.92 else raw_d
+                drot = np.clip(so3_rot_error(r_k, self._ee_rot()) * 2.6, -0.72, 0.72)
+                if not self._step_env(np.array([*delta, *drot, self._gripper_cmd], dtype=np.float64)):
+                    return False
+        finally:
+            controller.initial_joint = nominal
+        return not self._arm_at_joint_limit()
+
+    def _track_cartesian(
+        self,
+        target_xyz: np.ndarray,
+        *,
+        target_yaw_rad: float | None,
+        target_tilt_deg: float | None,
+        target_tilt_dir_rad: float,
+        max_steps: int,
+        tol_m: float,
+        allow_contact_stall: bool,
+        min_steps_before_stall: int,
+        max_step_speed: float | None,
+        check_mid_transit_slip: bool,
+    ) -> tuple[bool, bool]:
         prof = self.profile
         ws_min = np.asarray(prof.workspace_min_m, dtype=np.float64) - np.array([0.10, 0.10, 0.06])
         ws_max = np.asarray(prof.workspace_max_m, dtype=np.float64) + np.array([0.12, 0.12, 0.40])
@@ -475,7 +542,9 @@ class LiberoAdapter(PlatformAdapter):
         pscale = payload_duration_scale(self._held_payload_mass_kg)
         ramp_steps = max(4, int(round(5.0 * pscale)))
         rot_slerp_steps = max(8, int(round(14.0 * pscale)))
-        eff_steps = max(max_steps, int(round(145 * min(pscale, 1.25)))) if r_des is not None else max_steps
+        slow = min(pscale, 1.25)  # the speed caps below divide by this; the step budget must grow with it
+        budget = int(round(max_steps * slow))
+        eff_steps = max(budget, int(round(145 * slow))) if r_des is not None else budget
 
         prev_pos = self._ee_pos()
         prev_rot = start_rot
@@ -531,7 +600,7 @@ class LiberoAdapter(PlatformAdapter):
                 n_d = float(np.linalg.norm(raw_d))
                 delta = (raw_d * (spd / n_d)) if n_d > spd else raw_d
             else:
-                cap = (0.92 / min(pscale, 1.25)) * s_ramp
+                cap = (0.92 / slow) * s_ramp
                 raw_d = err * 10.5
                 n_d = float(np.linalg.norm(raw_d))
                 delta = (raw_d * (cap / n_d)) if n_d > cap else raw_d

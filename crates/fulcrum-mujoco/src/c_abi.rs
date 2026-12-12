@@ -3,7 +3,7 @@
 //! Matrices are row-major `[f64; 9]`; capsules are packed `[ax, ay, az, bx, by, bz, radius]`.
 
 use crate::backend::MujocoBackend;
-use fulcrum_control::{RobotBackend, solve_pose_ik};
+use fulcrum_control::{RobotBackend, plan_reposture, solve_pose_ik};
 use fulcrum_simd::CapsuleSetSoA;
 use nalgebra::{Matrix3, Vector3};
 use std::ffi::CStr;
@@ -269,4 +269,71 @@ pub unsafe extern "C" fn fulcrum_arm_ik(
     );
     unsafe { std::slice::from_raw_parts_mut(out_q, dof) }.copy_from_slice(&q);
     pos_err
+}
+
+/// Joint-space recovery path into the IK solution for `(pos, rot)` seeded from `q_nominal` (see
+/// `fulcrum_control::plan_reposture`). Writes up to `max_n` samples: `out_q[n * dof]`, `out_pos[n * 3]`,
+/// `out_rot[n * 9]` (row-major). Returns samples written, `-(samples needed)` if `max_n` is too small,
+/// or `0` if the target has no IK solution / input is invalid.
+///
+/// # Safety
+/// `q_now`/`q_nominal` hold `dof` values, `pos` 3, `rot` 9; outputs hold the documented lengths.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn fulcrum_arm_reposture(
+    h: *const ArmMirror,
+    q_now: *const f64,
+    q_nominal: *const f64,
+    pos: *const f64,
+    rot: *const f64,
+    max_dq_per_step: f64,
+    out_q: *mut f64,
+    out_pos: *mut f64,
+    out_rot: *mut f64,
+    max_n: u32,
+) -> i32 {
+    let Some(m) = (unsafe { h.as_ref() }) else {
+        return 0;
+    };
+    if [q_now, q_nominal, pos, rot].iter().any(|p| p.is_null())
+        || out_q.is_null()
+        || out_pos.is_null()
+        || out_rot.is_null()
+    {
+        return 0;
+    }
+    let dof = m.backend.spec().dof;
+    let (now, nominal) = unsafe {
+        (
+            std::slice::from_raw_parts(q_now, dof),
+            std::slice::from_raw_parts(q_nominal, dof),
+        )
+    };
+    let p = unsafe { std::slice::from_raw_parts(pos, 3) };
+    let Some(path) = plan_reposture(
+        &m.backend,
+        now,
+        nominal,
+        &Vector3::new(p[0], p[1], p[2]),
+        &mat_from_row_major(rot),
+        max_dq_per_step,
+    ) else {
+        return 0;
+    };
+    if path.len() > max_n as usize {
+        return -(path.len() as i32);
+    }
+    let (oq, op, or) = unsafe {
+        (
+            std::slice::from_raw_parts_mut(out_q, path.len() * dof),
+            std::slice::from_raw_parts_mut(out_pos, path.len() * 3),
+            std::slice::from_raw_parts_mut(out_rot, path.len() * 9),
+        )
+    };
+    for (k, smp) in path.iter().enumerate() {
+        oq[k * dof..(k + 1) * dof].copy_from_slice(&smp.q);
+        op[k * 3..k * 3 + 3].copy_from_slice(smp.ee_pos.as_slice());
+        or[k * 9..k * 9 + 9].copy_from_slice(smp.ee_rot.transpose().as_slice()); // column-major -> row-major
+    }
+    path.len() as i32
 }

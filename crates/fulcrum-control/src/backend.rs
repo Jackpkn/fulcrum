@@ -125,3 +125,56 @@ pub fn solve_pose_ik(
     }
     (q, ep, er)
 }
+
+/// One sample of a joint-space path with its end-effector pose.
+pub struct PostureSample {
+    pub q: Vec<f64>,
+    pub ee_pos: Vector3<f64>,
+    pub ee_rot: Matrix3<f64>,
+}
+
+/// Joint-space path out of a bad posture (e.g. a wrist pinned at its joint limit, where Cartesian
+/// control cannot escape) into the IK solution for `target` seeded from the nominal posture `q_nominal`.
+/// Min-jerk in joint space, at most `max_dq_per_step` rad per joint per sample; each sample carries its
+/// forward-kinematics pose so a Cartesian controller can track it. `None` if the target has no IK solution.
+pub fn plan_reposture(
+    backend: &dyn RobotBackend,
+    q_now: &[f64],
+    q_nominal: &[f64],
+    target_pos: &Vector3<f64>,
+    target_rot: &Matrix3<f64>,
+    max_dq_per_step: f64,
+) -> Option<Vec<PostureSample>> {
+    const IK_ITERS: usize = 200;
+    const POS_TOL_M: f64 = 0.002;
+    const ROT_TOL_RAD: f64 = 0.03;
+    let (q_goal, ep, er) = solve_pose_ik(backend, q_nominal, target_pos, target_rot, IK_ITERS);
+    if ep > POS_TOL_M || er > ROT_TOL_RAD || max_dq_per_step <= 0.0 {
+        return None;
+    }
+    let span = q_goal
+        .iter()
+        .zip(q_now)
+        .map(|(g, c)| (g - c).abs())
+        .fold(0.0, f64::max);
+    // Min-jerk peak speed is 1.875x the mean, so size the sample count for the peak.
+    let n = ((1.875 * span / max_dq_per_step).ceil() as usize).max(1);
+    Some(
+        (1..=n)
+            .map(|k| {
+                let (s, _) = crate::motion::quintic_min_jerk(k as f64 / n as f64);
+                let q: Vec<f64> = q_now
+                    .iter()
+                    .zip(&q_goal)
+                    .map(|(c, g)| c + (g - c) * s)
+                    .collect();
+                let fk = backend.forward_kinematics(&q);
+                PostureSample {
+                    q,
+                    ee_pos: fk.ee_pos,
+                    ee_rot: fk.ee_rot,
+                }
+            })
+            .collect(),
+    )
+}
