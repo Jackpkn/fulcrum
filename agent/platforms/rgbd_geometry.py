@@ -182,3 +182,67 @@ def draw_som_overlay(
             }
         )
     return img, projected
+
+
+def frame_points_world(frame: RgbdFrame) -> np.ndarray:
+    """Unproject every valid depth pixel into an (N, 3) world point cloud."""
+    depth = np.asarray(frame.depth_m, dtype=np.float64)
+    h, w = depth.shape[:2]
+    vv, uu = np.mgrid[0:h, 0:w]
+    valid = (depth > 0.05) & (depth < 5.0) & np.isfinite(depth)
+    d = depth[valid]
+    pts_cam = np.stack(
+        [(uu[valid] - frame.cx) / frame.fx * d, (frame.cy - vv[valid]) / frame.fy * d, frame.z_sign * d], axis=1
+    )
+    cam_mat = np.asarray(frame.cam_rot, dtype=np.float64).reshape(3, 3)
+    return pts_cam @ cam_mat.T + np.asarray(frame.cam_pos, dtype=np.float64)
+
+
+def leading_face_offset(
+    frame: RgbdFrame,
+    anchor_xyz: np.ndarray,
+    march_dir: np.ndarray,
+    *,
+    lead_in_m: float,
+    reach_m: float,
+    tube_radius_m: float = 0.015,
+) -> float | None:
+    """Signed offset (along `march_dir`, relative to `anchor_xyz`) of the first observed surface met when
+    marching from `anchor - march_dir * lead_in_m`; None when the tube is empty (face not observed)."""
+    pts = frame_points_world(frame)
+    origin = np.asarray(anchor_xyz, dtype=np.float64) - march_dir * lead_in_m
+    rel = pts - origin
+    t = rel @ march_dir
+    perp = np.linalg.norm(rel - np.outer(t, march_dir), axis=1)
+    hit = (t >= 0.0) & (t <= lead_in_m + reach_m) & (perp <= tube_radius_m)
+    if int(hit.sum()) < 3:
+        return None
+    return float(np.percentile(t[hit], 5.0)) - lead_in_m
+
+
+def measure_receptacle_floor_z(
+    frame: RgbdFrame,
+    center_xyz: list[float],
+    half_extents: list[float],
+    yaw_rad: float,
+    table_z: float,
+    *,
+    wall_frac: float = 0.25,
+    floor_percentile: float = 50.0,
+) -> float | None:
+    """Measure the inner support surface of an open receptacle from depth (walls excluded by `wall_frac`)."""
+    pts = frame_points_world(frame)
+    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+    rel = pts[:, :2] - np.asarray(center_xyz[:2], dtype=np.float64)
+    loc_x = rel[:, 0] * c + rel[:, 1] * s
+    loc_y = -rel[:, 0] * s + rel[:, 1] * c
+    # Inscribed ellipse: inside both round (bowl/plate) and rectangular (drawer/box) footprints.
+    ax_x = max(1e-4, float(half_extents[0]) * (1.0 - wall_frac))
+    ax_y = max(1e-4, float(half_extents[1]) * (1.0 - wall_frac))
+    inner = (loc_x / ax_x) ** 2 + (loc_y / ax_y) ** 2 <= 1.0
+    top_z = float(center_xyz[2]) + float(half_extents[2])
+    zs = pts[inner, 2]
+    zs = zs[(zs >= table_z - 0.01) & (zs <= top_z)]
+    if zs.size < 20:
+        return None
+    return float(np.percentile(zs, floor_percentile))

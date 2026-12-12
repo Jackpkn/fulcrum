@@ -229,6 +229,14 @@ class FkSweptClearanceGuard:
             self._scratch.qpos[self._q_adrs] = np.clip(q_cur + dq, self._q_lo, self._q_hi)
         mujoco.mj_kinematics(self._m, self._scratch)
 
+    def capsules_at_pose(self, pos: np.ndarray, rot: np.ndarray) -> tuple[np.ndarray, list[str]]:
+        """Robot link capsules `(N, 7)` after IK to the EE pose `(pos, rot)`, seeded from the live joints."""
+        raw_d = getattr(self._sim.data, "_data", self._sim.data)
+        self._scratch.qpos[:] = raw_d.qpos[:]
+        self._solve_fk_at_pose(np.asarray(pos, dtype=np.float64), np.asarray(rot, dtype=np.float64), max_iters=25)
+        caps, names = self._extract_scratch_capsules(None)
+        return np.asarray(caps, dtype=np.float64).reshape(-1, 7), names
+
     def check_so3_trajectory(
         self,
         rgbd: NativeRgbdPerception,

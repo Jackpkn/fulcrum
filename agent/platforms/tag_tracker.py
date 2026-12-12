@@ -72,6 +72,32 @@ def _ref_signature(meta: dict[str, Any]) -> np.ndarray:
     )
 
 
+SIZE_RATIO_RANGE = (0.55, 1.8)  # largest-extent ratio a re-lock may accept (sorted dims: topple-invariant)
+ENCLOSE_MARGIN_M = 0.01
+
+
+def _yaw_of(quat: list[float]) -> float:
+    return 2.0 * float(np.arctan2(float(quat[3]), float(quat[0])))
+
+
+def _encloses(cluster: dict[str, Any], pt: list[float]) -> bool:
+    """True when world point `pt` lies inside the cluster's oriented box (plus a small margin)."""
+    c = np.asarray(cluster["centroid"], dtype=np.float64)
+    he = np.asarray(cluster["half_extents"], dtype=np.float64) + ENCLOSE_MARGIN_M
+    yaw = _yaw_of(cluster.get("quat_world", [1.0, 0.0, 0.0, 0.0]))
+    d = np.asarray(pt, dtype=np.float64) - c
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    local = np.array([d[0] * cy + d[1] * sy, -d[0] * sy + d[1] * cy, d[2]])
+    return bool(np.all(np.abs(local) <= he))
+
+
+def _size_consistent(meta: dict[str, Any], cluster: dict[str, Any]) -> bool:
+    ref = max(float(v) for v in meta["half_extents"])
+    obs = max(float(v) for v in cluster["half_extents"])
+    ratio = obs / max(ref, 1e-4)
+    return SIZE_RATIO_RANGE[0] <= ratio <= SIZE_RATIO_RANGE[1]
+
+
 def reconcile_tracked_tags(
     tags: dict[str, dict[str, Any]],
     clusters: list[dict[str, Any]],
@@ -87,9 +113,19 @@ def reconcile_tracked_tags(
     used_cl = [False] * len(clusters)
     matched_labels: set[str] = set()
     unmatched_labels: list[str] = []
+    # A cluster enclosing 2+ tracked objects (e.g. a bowl resting inside a drawer) is a composite:
+    # re-fitting any member to it would corrupt that member's geometry, so members keep their last pose.
+    merged_labels: set[str] = set()
+    for i, c in enumerate(clusters):
+        inside = [lbl for lbl, meta in tags.items() if lbl != held_label and _encloses(c, meta["pos_world"])]
+        if len(inside) >= 2:
+            used_cl[i] = True
+            merged_labels.update(inside)
 
     # Pass 1: Local spatial + visual-signature re-lock (< 10 cm; tighter for box_uv region anchors).
     for label, meta in tags.items():
+        if label in merged_labels:
+            continue
         ref_pos = np.asarray(meta["pos_world"], dtype=np.float64)
         ref_sig = _ref_signature(meta)
         is_region = bool(meta.get("region_anchor", False))
@@ -106,6 +142,8 @@ def reconcile_tracked_tags(
                 c_max_xy = max(0.01, float(c["half_extents"][0]), float(c["half_extents"][1]))
                 if c_max_xy > 1.8 * ref_max_xy or c_max_xy < 0.45 * ref_max_xy:
                     continue
+            if not _size_consistent(meta, c):
+                continue
             sig_err = float(np.linalg.norm(ref_sig - cl_sigs[i]))
             if sig_err > 0.065:
                 continue
@@ -152,6 +190,8 @@ def reconcile_tracked_tags(
         if label == held_label and jaw_width_m > 0.002:
             entry["visibility"] = "HeldByGripper"
             matched_labels.add(label)
+        elif label in merged_labels:
+            entry["visibility"] = "Merged"
         elif label not in matched_labels:
             entry["visibility"] = "Occluded"
         else:

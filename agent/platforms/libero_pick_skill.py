@@ -531,6 +531,9 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
     adapter._set_gripper(True, 18)
     adapter._held_payload_mass_kg = estimate_payload_mass_kg(he, is_thin_plate=False)
     adapter._held_half_extents = list(he)
+    # Measured at grasp: how far the payload's bottom hangs below the EE, so placement can seat it on a surface.
+    obj_center_z = float(obj["pos_world"][2]) if obj is not None else float(p[2])
+    adapter._held_bottom_below_ee = float(adapter._ee_pos()[2]) - (obj_center_z - float(he[2]))
     adapter._set_audit_context(active_target=req_lbl, phase="carry")
     adapter._move_cartesian(
         np.array([p[0], p[1], hover_z + 0.06]),

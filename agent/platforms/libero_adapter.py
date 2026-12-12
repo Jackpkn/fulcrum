@@ -123,6 +123,7 @@ class LiberoAdapter(PlatformAdapter):
         self._held_payload_mass_kg = 0.0
         self._held_half_extents: list[float] | None = None
         self._held_initial_jaw_w = 0.0
+        self._held_bottom_below_ee: float | None = None
         self._mid_transit_slip = False
         self._active_support_labels: set[str] = set()
         self._held_audit_phys_target: str | None = None
@@ -189,6 +190,7 @@ class LiberoAdapter(PlatformAdapter):
         self._held_payload_mass_kg = 0.0
         self._held_half_extents = None
         self._held_initial_jaw_w = 0.0
+        self._held_bottom_below_ee = None
         self._mid_transit_slip = False
 
     def _jaw_width_m(self) -> float:

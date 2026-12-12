@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -10,11 +11,37 @@ from agent.platforms.affordance_grasps import compute_held_plate_hover_correctio
 from agent.platforms.arm_collision import extract_mujoco_arm_capsules
 from agent.platforms.base import RobotProfile
 from agent.platforms.fk_swept_guard import build_held_payload_local_capsules
-from agent.platforms.rgbd_geometry import build_ee_rot
+from agent.platforms.rgbd_geometry import build_ee_rot, frame_points_world, measure_receptacle_floor_z
 from agent.platforms.wrist_servo import spiral_insertion_offsets
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
+
+
+SEAT_CLEARANCE_M = 0.008  # release gap above the measured floor
+
+
+def _corridor_top_z(adapter: LiberoAdapter, start: np.ndarray, end: np.ndarray, ad: np.ndarray) -> float | None:
+    """Highest observed surface below the EE path inside the corridor the held payload sweeps (start -> end)."""
+    he = adapter._held_half_extents
+    if he is None:
+        return None
+    radius = max(float(he[0]), float(he[1]))
+    horiz = np.array([ad[0], ad[1], 0.0], dtype=np.float64)
+    length = float(np.linalg.norm(horiz))
+    if length < 1e-6:
+        return None
+    horiz /= length
+    span = float(np.dot(end - start, horiz))
+    pts = frame_points_world(adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size))
+    rel = pts - start
+    along = rel @ horiz
+    lateral = np.abs(rel @ np.array([-horiz[1], horiz[0], 0.0]))
+    in_corr = (along >= 0.0) & (along <= span + radius) & (lateral <= radius)
+    in_corr &= (pts[:, 2] > adapter._table_z + 0.005) & (pts[:, 2] < float(end[2]))
+    if int(in_corr.sum()) < 10:
+        return None
+    return float(np.percentile(pts[in_corr, 2], 98.0))
 
 
 def _execute_directional_place(
@@ -30,6 +57,13 @@ def _execute_directional_place(
     if ad is None:
         return {"ok": False, "fault": {"kind": "InvalidTarget"}}
     retract_m = float(args.get("retract_m", 0.18))
+    dst_floor_z = float(dst[2])
+    # Travel high enough that the payload's bottom clears the highest surface it will sweep over
+    # (e.g. a microwave's entry lip), then lower onto the support only once inside.
+    lip_z = _corridor_top_z(adapter, dst - ad * retract_m, dst, ad)
+    if lip_z is not None and adapter._held_bottom_below_ee is not None:
+        dst = dst.copy()
+        dst[2] = max(dst_floor_z, lip_z + adapter._held_bottom_below_ee + SEAT_CLEARANCE_M)
     entry = dst - ad * retract_m
     high_entry = np.array([entry[0], entry[1], max(entry[2] + 0.14, adapter._table_z + 0.26)])
     reached, stalled = adapter._move_cartesian(
@@ -50,6 +84,17 @@ def _execute_directional_place(
         max_steps=90,
         allow_contact_stall=True,
     )
+    if float(dst[2]) > dst_floor_z:
+        here = adapter._ee_pos()
+        adapter._move_cartesian(
+            np.array([here[0], here[1], dst_floor_z]),
+            target_yaw_rad=yaw,
+            target_tilt_deg=tilt_deg,
+            target_tilt_dir_rad=tilt_dir,
+            max_steps=60,
+            allow_contact_stall=True,
+            max_step_speed=0.28,
+        )
     ee_rel = adapter._ee_pos()
     release_xyz = [
         float(ee_rel[0] - adapter._held_rim_offset_xy[0]),
@@ -540,6 +585,15 @@ def _resolve_relative_target_xyz(
     return [float(dp[0] + vec[0] * dist), float(dp[1] + vec[1] * dist), float(drop_z)]
 
 
+def _measure_floor(adapter: LiberoAdapter, dst_obj: dict[str, Any]) -> float | None:
+    q = dst_obj.get("quat_world") or [1.0, 0.0, 0.0, 0.0]
+    yaw = 2.0 * math.atan2(float(q[3]), float(q[0]))
+    frame = adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
+    return measure_receptacle_floor_z(
+        frame, list(dst_obj["pos_world"]), list(dst_obj["half_extents"]), yaw, adapter._table_z
+    )
+
+
 def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, Any]) -> dict[str, Any]:
     src_label = args.get("label") or args.get("source_label")
     dst_label = args.get("target_label") or args.get("receptacle_label")
@@ -551,6 +605,7 @@ def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, A
     src_is_rolling = is_rolling_spheroid(src_he) if src_obj is not None else False
     relation = str(args["relation"]).strip() if args.get("relation") is not None else ""
     gentle_touchdown = False
+    receptacle_floor_z: float | None = None
 
     if dst_label and dst_label in adapter._tags:
         dst_obj = adapter._tags[str(dst_label)]
@@ -582,6 +637,13 @@ def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, A
             else:
                 drop_z = float(dp[2]) + float(dhe[2]) + (0.045 if name == "insert" or dst_obj.get("is_container") else 0.030)
             dst_xyz = [tx, ty, drop_z]
+            if dst_obj.get("is_container") and not src_is_plate and not src_is_rolling:
+                floor_z = _measure_floor(adapter, dst_obj)
+                rim_z = float(dp[2]) + float(dhe[2])
+                # Only deep receptacles (walls taller than the payload) need seating; on shallow ones
+                # the rim release is already a short drop and lowering further risks the hand on the rim.
+                if floor_z is not None and rim_z - floor_z > 2.0 * float(src_he[2]):
+                    receptacle_floor_z = floor_z
     elif args.get("target_xyz") is not None:
         dst_xyz = [float(v) for v in args["target_xyz"]]
         gentle_touchdown = True
@@ -622,6 +684,13 @@ def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, A
     if not r_pick.get("ok"):
         adapter._active_support_labels = set()
         return r_pick
+    bottom_below_ee = adapter._held_bottom_below_ee
+    if receptacle_floor_z is not None and bottom_below_ee is not None:
+        # Seat the payload on the measured floor instead of dropping it from the rim; the contact
+        # stall in the touchdown move stops the descent if the floor is reached earlier.
+        seat_z = receptacle_floor_z + bottom_below_ee + SEAT_CLEARANCE_M
+        dst_xyz = [dst_xyz[0], dst_xyz[1], min(float(dst_xyz[2]), seat_z)]
+        gentle_touchdown = True
     place_args: dict[str, Any] = {
         "xyz": dst_xyz,
         "yaw_rad": args.get("place_yaw_rad", args.get("yaw_rad")),

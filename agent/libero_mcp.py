@@ -78,7 +78,7 @@ LIBERO_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "libero_act",
-        "description": "Execute a verified Fulcrum skill (`carry`, `insert`, `pick`, `place`, `push`, `pull_articulated`, `press`, `twist`, `execute_plan`, or `save_video`) in the active LIBERO environment and return official `env.check_success()` + live 3D `containment`.",
+        "description": "Execute a verified Fulcrum skill (`carry`, `insert`, `pick`, `place`, `push`, `pull_articulated`, `press`, `twist`, `execute_plan`, or `save_video`) in the active LIBERO environment and return official `env.check_success()` + live 3D `containment`. `push`/`pull_articulated` are judged by the depth-measured displacement of the object face (`object_moved_m`), not EE travel; `push` accepts `tilt_deg` (fingers lead along the push) when a structure sits just above the pushed face, e.g. closing a lower drawer.",
         "inputSchema": {
             "type": "object",
             "properties": {
