@@ -172,22 +172,92 @@ pub fn fit_oriented_cluster(pts: &[[f32; 3]], table_z: f32) -> Option<ObservedCl
 /// Sampling scale of a point set: the median nearest-neighbour spacing (the depth/voxel resolution the
 /// points were quantized to). Used as the noise scale for the rim band, the boundary bins and the fit gate.
 fn sampling_scale_m(pts: &[[f32; 3]]) -> f32 {
-    let mut nn: Vec<f32> = pts
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            pts.iter()
-                .enumerate()
-                .filter(|(j, _)| *j != i)
-                .map(|(_, b)| {
-                    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-                    (dx * dx + dy * dy + dz * dz).sqrt()
-                })
-                .fold(f32::MAX, f32::min)
-        })
-        .collect();
+    let mut nn = nearest_neighbour_dists(pts);
     nn.sort_by(f32::total_cmp);
     nn.get(nn.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Exact nearest-neighbour distance of every point (to any other point), via a uniform hash grid.
+/// The cell size is the spacing of a surface sampled at this density (sqrt of the two largest extents
+/// over the point count), so a ring search of a few cells usually finds the nearest point. A point whose
+/// search needs more than `MAX_RING` rings falls back to a full scan, so the result is always exact.
+fn nearest_neighbour_dists(pts: &[[f32; 3]]) -> Vec<f32> {
+    const MAX_RING: i32 = 6;
+    let n = pts.len();
+    if n < 2 {
+        return vec![0.0; n];
+    }
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for p in pts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let mut ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    ext.sort_by(f32::total_cmp);
+    let (e1, e2) = (ext[2], ext[1]);
+    let mut h = (e1 * e2 / n as f32).sqrt();
+    if !(h > 1e-6) {
+        h = (e1 / n as f32).max(1e-6);
+    }
+    let inv = 1.0 / h;
+    let key = |p: &[f32; 3]| {
+        (
+            (p[0] * inv).floor() as i32,
+            (p[1] * inv).floor() as i32,
+            (p[2] * inv).floor() as i32,
+        )
+    };
+    let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+    for (i, p) in pts.iter().enumerate() {
+        grid.entry(key(p)).or_default().push(i);
+    }
+    let dist = |a: &[f32; 3], b: &[f32; 3]| {
+        let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    };
+    pts.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let (kx, ky, kz) = key(a);
+            let mut best = f32::MAX;
+            let mut exact = false;
+            for r in 0..=MAX_RING {
+                for dx in -r..=r {
+                    for dy in -r..=r {
+                        for dz in -r..=r {
+                            if dx.abs().max(dy.abs()).max(dz.abs()) != r {
+                                continue;
+                            }
+                            if let Some(cell) = grid.get(&(kx + dx, ky + dy, kz + dz)) {
+                                for &j in cell {
+                                    if j != i {
+                                        best = best.min(dist(a, &pts[j]));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Points outside ring r are at least r cells away from `a`.
+                if best <= r as f32 * h {
+                    exact = true;
+                    break;
+                }
+            }
+            if !exact {
+                best = pts
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, b)| dist(a, b))
+                    .fold(f32::MAX, f32::min);
+            }
+            best
+        })
+        .collect()
 }
 
 /// Solve a 3x3 linear system by Cramer's rule.
@@ -1714,5 +1784,32 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn grid_nearest_neighbour_matches_brute_force() {
+        // Deterministic pseudo-random points: a noisy 2.5D surface plus a few far outliers.
+        let mut state = 12345u32;
+        let mut rnd = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut pts: Vec<[f32; 3]> = (0..600)
+            .map(|_| [rnd() * 0.3, rnd() * 0.2, 0.9 + 0.01 * rnd()])
+            .collect();
+        pts.extend([[2.0, 2.0, 2.0], [-1.5, 0.0, 0.4]]);
+        let fast = nearest_neighbour_dists(&pts);
+        for (i, a) in pts.iter().enumerate() {
+            let brute = pts
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, b)| {
+                    let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+                    (dx * dx + dy * dy + dz * dz).sqrt()
+                })
+                .fold(f32::MAX, f32::min);
+            assert_eq!(fast[i], brute, "point {i}");
+        }
     }
 }
