@@ -424,15 +424,23 @@ def test_harness_skips_ops_that_would_move_an_already_verified_object() -> None:
     assert any(r.startswith("SKIPPED carry|a|bin") for r in res["reports"]), res["reports"]
 
 
-def test_harness_refuses_reusing_a_tracked_label_for_a_different_object() -> None:
+def test_harness_refuses_relabelling_a_finished_object_but_allows_corrections() -> None:
+    adapter = _LedgerAdapter()
+    goal = [{"subject": "a", "relation": "INSIDE", "target": "bin"}]
+    retag = {"tags": [{"cluster_id": 7, "label": "a"}], "plan": [], "done": False}
+    # While a's goal is unmet, re-pointing its label is a tracker correction and goes through.
+    planner, _ = _ledger_planner([{"goal": goal, "plan": [], "done": False}, retag, {"plan": [], "done": True}])
+    EventDrivenAsyncOrchestrator(adapter, planner, goal="put a in the bin", mode="sync", pose_tolerance_m=0.01).run()
+    assert "tag:a" in adapter.executed_skills
+    # Once a is verified inside the bin, relabelling another object as `a` is refused.
     adapter = _LedgerAdapter()
     planner, _ = _ledger_planner(
         [
-            {"tags": [{"cluster_id": 7, "label": "a"}], "plan": [], "done": False},
+            {"goal": goal, "plan": [{"skill": "carry", "args": {"label": "a", "target_label": "bin"}}], "done": False},
+            retag,
             {"plan": [], "done": True},
         ]
     )
-    res = EventDrivenAsyncOrchestrator(adapter, planner, goal="tidy", mode="sync", pose_tolerance_m=0.01).run()
+    res = EventDrivenAsyncOrchestrator(adapter, planner, goal="put a in the bin", mode="sync", pose_tolerance_m=0.01).run()
     assert "tag:a" not in adapter.executed_skills
     assert any(r.startswith("TAG_REFUSED a") for r in res["reports"]), res["reports"]
-

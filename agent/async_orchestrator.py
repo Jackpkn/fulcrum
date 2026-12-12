@@ -221,9 +221,14 @@ class EventDrivenAsyncOrchestrator:
         self._faulted_labels: set[str] = set()
 
     def _tag_conflict(self, item: dict[str, Any]) -> str | None:
-        """A tracked label may only be re-pointed at the same physical object, unless its last op faulted."""
+        """Re-pointing a label at a different physical object is refused only for a finished object (all
+        of its goal relations verified): that is relabel-and-rehandle. While its goal is unmet, or after its
+        op faulted, a re-tag is the planner correcting the tracker and is allowed."""
         label = str(item.get("label", ""))
         if item.get("cluster_id") is None or label in self._faulted_labels:
+            return None
+        mine = [e for g, e in zip(self._goal_items, self._ledger(self._latest_world)) if g["subject"] == label]
+        if not mine or any(e["status"] != "met" for e in mine):
             return None
         tracked = next((o for o in self._latest_world.get("objects", []) if str(o.get("label")) == label), None)
         cluster = next(
@@ -231,7 +236,8 @@ class EventDrivenAsyncOrchestrator:
         )
         if tracked is None or cluster is None or _boxes_overlap(tracked, cluster):
             return None
-        return f"already tracks a different object at {[round(float(v), 3) for v in tracked['pos_world'][:3]]}"
+        where = [round(float(v), 3) for v in tracked["pos_world"][:3]]
+        return f"its goal is verified and it tracks a different object at {where}"
 
     def _apply_tags(self, tags: list[dict[str, Any]]) -> None:
         for item in tags:
