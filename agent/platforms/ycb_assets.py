@@ -54,6 +54,14 @@ YCB_CATALOG: dict[str, YcbObjectSpec] = {
         decomp_mode="single_hull",
         friction=(1.05, 0.008, 0.0020),
     ),
+    "013_apple": YcbObjectSpec("013_apple", "apple", 0.068, "single_hull", (1.0, 0.008, 0.0020)),
+    "014_lemon": YcbObjectSpec("014_lemon", "lemon", 0.029, "single_hull", (1.0, 0.008, 0.0020)),
+    "015_peach": YcbObjectSpec("015_peach", "peach", 0.033, "single_hull", (1.0, 0.008, 0.0020)),
+    "016_pear": YcbObjectSpec("016_pear", "pear", 0.049, "single_hull", (1.0, 0.008, 0.0020)),
+    "018_plum": YcbObjectSpec("018_plum", "plum", 0.025, "single_hull", (1.0, 0.008, 0.0020)),
+    "005_tomato_soup_can": YcbObjectSpec("005_tomato_soup_can", "soup_can", 0.349, "single_hull", (0.9, 0.006, 0.0005)),
+    "010_potted_meat_can": YcbObjectSpec("010_potted_meat_can", "meat_can", 0.370, "single_hull", (0.9, 0.006, 0.0005)),
+    "025_mug": YcbObjectSpec("025_mug", "mug", 0.118, "single_hull", (0.9, 0.006, 0.0005)),
     "029_plate": YcbObjectSpec(
         ycb_id="029_plate",
         short_name="plate",
@@ -79,6 +87,7 @@ class PreparedYcbAsset:
     collision_objs: tuple[Path, ...]
     aabb_min: tuple[float, float, float]
     aabb_max: tuple[float, float, float]
+    footprint_radius_m: float  # max horizontal distance of scan vertices from the AABB centre
 
 
 def _load_obj_vertices(obj_path: Path) -> np.ndarray:
@@ -220,6 +229,8 @@ def ensure_ycb_asset(ycb_id: str, cache_dir: Path = DEFAULT_YCB_CACHE_DIR) -> Pr
 
     mn = tuple(float(v) for v in verts.min(axis=0))
     mx = tuple(float(v) for v in verts.max(axis=0))
+    centre_xy = 0.5 * (verts.min(axis=0)[:2] + verts.max(axis=0)[:2])
+    footprint = float(np.linalg.norm(verts[:, :2] - centre_xy, axis=1).max())
     return PreparedYcbAsset(
         spec=spec,
         visual_obj=visual_obj,
@@ -227,6 +238,7 @@ def ensure_ycb_asset(ycb_id: str, cache_dir: Path = DEFAULT_YCB_CACHE_DIR) -> Pr
         collision_objs=tuple(col_objs),
         aabb_min=(mn[0], mn[1], mn[2]),
         aabb_max=(mx[0], mx[1], mx[2]),
+        footprint_radius_m=footprint,
     )
 
 

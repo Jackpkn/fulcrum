@@ -302,12 +302,95 @@ class GeminiStudioProvider(VLMProvider):
         raise last_exc if last_exc is not None else RuntimeError("Gemini request failed")
 
 
+def _last_result_event(stdout: str) -> dict[str, Any] | None:
+    """Final `result` event of a stream-json transcript; non-JSON lines are skipped, not fatal."""
+    found: dict[str, Any] | None = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            found = event
+    return found
+
+
+class ClaudeCliProvider(VLMProvider):
+    """Stateless `claude -p` provider: one fresh, tool-less call per decision (no history replay).
+
+    Uses the logged-in Claude Code account, so no API key is needed. Each call reports its own
+    USD cost, which the runner sums against a per-episode budget.
+    """
+
+    def __init__(self, *, model: str | None = None, output_schema: dict[str, Any] | None = None) -> None:
+        self.model = model or os.environ.get("CLAUDE_CLI_MODEL", "sonnet")
+        self.output_schema = output_schema
+        self.last_usage: dict[str, Any] = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cost_usd": 0.0}
+
+    @property
+    def name(self) -> str:
+        return f"claude-cli:{self.model}"
+
+    def decide_tool_call(
+        self,
+        system_prompt: str,
+        world_state: dict[str, Any],
+        user_goal: str,
+        images_b64: list[tuple[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        from agent.agy_provider import extract_json_object
+
+        parts: list[dict[str, Any]] = []
+        for label, b64 in images_b64 or []:
+            parts.append({"type": "text", "text": f"[Camera view: {label}]"})
+            parts.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}})
+        parts.append({"type": "text", "text": json.dumps({"goal": user_goal, "world": world_state})})
+        msg = {"type": "user", "message": {"role": "user", "content": parts}}
+        cmd = [
+            "claude", "-p", "--model", self.model,
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+            "--no-session-persistence", "--system-prompt", system_prompt,
+        ]
+        if self.output_schema is not None:
+            # Schema-constrained output: the reply is validated against the schema, never free text.
+            cmd += ["--json-schema", json.dumps(self.output_schema)]
+        last_err = ""
+        for _attempt in range(2):
+            proc = subprocess.run(cmd, input=json.dumps(msg) + "\n", capture_output=True, text=True, timeout=180)
+            result = _last_result_event(proc.stdout)
+            if result is None or result.get("is_error"):
+                last_err = f"rc={proc.returncode} stderr={proc.stderr[-300:]!r} result={str(result)[:300]}"
+                continue
+            u = result.get("usage") or {}
+            in_t = sum(int(u.get(k, 0)) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+            out_t = int(u.get("output_tokens", 0))
+            self.last_usage = {
+                "input_tokens": in_t,
+                "output_tokens": out_t,
+                "total_tokens": in_t + out_t,
+                "cost_usd": float(result.get("total_cost_usd") or 0.0),
+            }
+            structured = result.get("structured_output")
+            if isinstance(structured, dict):
+                return structured
+            try:
+                return extract_json_object(str(result.get("result", "")))
+            except ValueError as exc:
+                last_err = f"unparseable reply: {exc}"
+        raise RuntimeError(f"claude CLI gave no usable reply after 2 attempts: {last_err}")
+
+
 def create_provider(backend: str, *, model: str | None = None, base_url: str | None = None) -> VLMProvider:
     key = backend.strip().lower()
     if key in ("openai", "gpt", "local"):
         return OpenAICompatProvider(model=model, base_url=base_url)
     if key in ("anthropic", "claude"):
         return AnthropicProvider(model=model)
+    if key in ("claude-cli", "claude_cli"):
+        from agent.benchmark_runner import PLAN_SCHEMA
+
+        return ClaudeCliProvider(model=model, output_schema=PLAN_SCHEMA)
     if key in ("gemini", "google"):
         return GeminiStudioProvider(model=model)
     if key in ("agy", "antigravity"):

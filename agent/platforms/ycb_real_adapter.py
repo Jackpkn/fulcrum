@@ -31,12 +31,7 @@ from agent.platforms.robosuite_compat import (
 from agent.platforms.ycb_assets import PreparedYcbAsset, ensure_ycb_asset, write_robosuite_ycb_xml
 from agent.video_recorder import StreamingMp4Recorder
 
-YcbTaskName = Literal[
-    "plate_stack",
-    "banana_to_plate",
-    "orange_to_plate",
-    "stack_plates_and_pack_fruit",
-]
+YcbTaskName = str
 
 TASK_DESCRIPTIONS: dict[str, str] = {
     "plate_stack": "Stack the second ceramic plate concentrically onto the base plate.",
@@ -53,7 +48,52 @@ TASK_DESCRIPTIONS: dict[str, str] = {
 class _SpawnSlot:
     name: str
     ycb_id: str
-    anchor_xy_rad: tuple[float, float, float]
+    anchor_xy_rad: tuple[float, float, float] | None  # None: uniform random spawn, radius from the scan
+
+
+@dataclass(frozen=True)
+class YcbSceneTask:
+    """Data-driven real-object task: which scans to spawn and which `item` must rest on which `support`."""
+
+    language: str
+    objects: tuple[tuple[str, str], ...]  # (instance name, ycb_id)
+    goals: tuple[tuple[str, str], ...]  # (item, support)
+
+
+SCENE_TASKS: dict[str, YcbSceneTask] = {
+    "fruit_to_bowl": YcbSceneTask(
+        "Put the apple, the lemon and the banana into the bowl.",
+        (("bowl", "024_bowl"), ("apple", "013_apple"), ("lemon", "014_lemon"), ("banana", "011_banana")),
+        (("apple", "bowl"), ("lemon", "bowl"), ("banana", "bowl")),
+    ),
+    "fruit_to_plate": YcbSceneTask(
+        "Put the pear, the peach and the plum onto the plate.",
+        (("plate", "029_plate"), ("pear", "016_pear"), ("peach", "015_peach"), ("plum", "018_plum")),
+        (("pear", "plate"), ("peach", "plate"), ("plum", "plate")),
+    ),
+    "cans_to_plate": YcbSceneTask(
+        "Put the tomato soup can and the potted meat can onto the plate.",
+        (("plate", "029_plate"), ("soup_can", "005_tomato_soup_can"), ("meat_can", "010_potted_meat_can")),
+        (("soup_can", "plate"), ("meat_can", "plate")),
+    ),
+    "mug_to_plate": YcbSceneTask(
+        "Put the mug onto the plate.",
+        (("plate", "029_plate"), ("mug", "025_mug")),
+        (("mug", "plate"),),
+    ),
+    "sort_fruit_and_can": YcbSceneTask(
+        "Put the orange and the apple into the bowl and the soup can onto the plate.",
+        (
+            ("bowl", "024_bowl"),
+            ("plate", "029_plate"),
+            ("orange", "017_orange"),
+            ("apple", "013_apple"),
+            ("soup_can", "005_tomato_soup_can"),
+        ),
+        (("orange", "bowl"), ("apple", "bowl"), ("soup_can", "plate")),
+    ),
+}
+ALL_YCB_TASKS: tuple[str, ...] = tuple(TASK_DESCRIPTIONS) + tuple(SCENE_TASKS)
 
 
 TASK_SLOTS: tuple[_SpawnSlot, ...] = (
@@ -91,6 +131,8 @@ class _SuiteMeta:
 
 
 def _slots_for_task(task_name: YcbTaskName) -> list[_SpawnSlot]:
+    if task_name in SCENE_TASKS:
+        return [_SpawnSlot(name, yid, None) for name, yid in SCENE_TASKS[task_name].objects]
     needed = {"plate_1"}
     if task_name in ("plate_stack", "stack_plates_and_pack_fruit"):
         needed.add("plate_2")
@@ -185,14 +227,15 @@ class YcbRealAdapter(LiberoAdapter):
         strict_zero_contact_grade: bool = True,
         horizon: int = 2200,
     ) -> None:
-        if task_name not in TASK_DESCRIPTIONS:
-            raise ValueError(f"Unknown YcbTaskName {task_name!r}; valid: {sorted(TASK_DESCRIPTIONS)}")
+        if task_name not in ALL_YCB_TASKS:
+            raise ValueError(f"Unknown YcbTaskName {task_name!r}; valid: {sorted(ALL_YCB_TASKS)}")
         self._ycb_task_name: YcbTaskName = task_name
         self._seed = int(seed)
         self._strict_zero_contact_grade = bool(strict_zero_contact_grade)
         self._cam_size = int(camera_size)
         self._suite = _SuiteMeta()
-        self._task = _TaskMeta(task_name, TASK_DESCRIPTIONS[task_name])
+        scene = SCENE_TASKS.get(task_name)
+        self._task = _TaskMeta(task_name, scene.language if scene else TASK_DESCRIPTIONS[task_name])
 
         self._slots = _slots_for_task(task_name)
         self._assets = {sl.ycb_id: ensure_ycb_asset(sl.ycb_id) for sl in self._slots}
@@ -239,13 +282,22 @@ class YcbRealAdapter(LiberoAdapter):
     def _sample_layout(self, rng: np.random.Generator) -> dict[str, tuple[float, float, float]]:
         placed: list[tuple[float, float, float]] = []
         out: dict[str, tuple[float, float, float]] = {}
-        for sl in self._slots:
-            ax, ay, rad = sl.anchor_xy_rad
+        # Random-spawn scenes place the largest objects first so free table area is not fragmented;
+        # anchored legacy scenes keep their original order (and therefore their seeded layouts).
+        random_spawn = any(q.anchor_xy_rad is None for q in self._slots)
+        order = sorted(self._slots, key=lambda q: -self._spawn_radius(q)) if random_spawn else self._slots
+        for sl in order:
+            rad = self._spawn_radius(sl)
             chosen: tuple[float, float, float] | None = None
-            for attempt in range(80):
-                jitter = 0.014 if attempt < 40 else 0.032
-                x = float(np.clip(ax + rng.uniform(-jitter, jitter), -0.27, 0.11))
-                y = float(np.clip(ay + rng.uniform(-jitter, jitter), -0.22, 0.22))
+            for attempt in range(200):
+                if sl.anchor_xy_rad is None:
+                    x = float(rng.uniform(-0.27 + rad, 0.11 - rad * 0.5))
+                    y = float(rng.uniform(-0.24 + rad, 0.24 - rad))
+                else:
+                    ax, ay, _ = sl.anchor_xy_rad
+                    jitter = 0.014 if attempt < 40 else 0.032
+                    x = float(np.clip(ax + rng.uniform(-jitter, jitter), -0.27, 0.11))
+                    y = float(np.clip(ay + rng.uniform(-jitter, jitter), -0.22, 0.22))
                 yaw = float(rng.uniform(-math.pi, math.pi))
                 if all(math.hypot(x - px, y - py) >= (rad + pr + 0.018) for px, py, pr in placed):
                     chosen = (x, y, yaw)
@@ -255,6 +307,12 @@ class YcbRealAdapter(LiberoAdapter):
             placed.append((chosen[0], chosen[1], rad))
             out[sl.name] = chosen
         return out
+
+    def _spawn_radius(self, sl: _SpawnSlot) -> float:
+        """Anchor radius for legacy slots; otherwise the radius measured from the scan's vertices."""
+        if sl.anchor_xy_rad is not None:
+            return float(sl.anchor_xy_rad[2])
+        return self._assets[sl.ycb_id].footprint_radius_m
 
     def reset(self, seed: int | None = None) -> dict[str, Any]:
         if seed is not None:
@@ -337,8 +395,48 @@ class YcbRealAdapter(LiberoAdapter):
         lin_speed = float(np.linalg.norm(sim.data.qvel[vadr[0] : vadr[0] + 3]))
         return pos, rot, lin_speed
 
+    def _in_contact(self, a: str, b: str) -> bool:
+        """True when any collision geom of object `a` touches any geom of object `b` (MuJoCo contacts)."""
+        sim = self._env.env.sim
+        m = sim.model
+        ra = m.body_rootid[m.body_name2id(self._mj_objs[a].root_body)]
+        rb = m.body_rootid[m.body_name2id(self._mj_objs[b].root_body)]
+        for c in sim.data.contact[: sim.data.ncon]:
+            r1 = m.body_rootid[m.geom_bodyid[c.geom1]]
+            r2 = m.body_rootid[m.geom_bodyid[c.geom2]]
+            if {r1, r2} == {ra, rb}:
+                return True
+        return False
+
+    def _grade_scene_goals(self, scene: YcbSceneTask) -> dict[str, Any]:
+        """Item rests on support: touching it, at rest, and its centre above the support's centre.
+
+        No per-object size thresholds: contact comes from the simulator, rest from velocity.
+        """
+        ee_clear = self._jaw_width_m() > 0.030 and not self._held_label
+        unintended = self._contact_auditor.summary_dicts() if self._contact_auditor is not None else []
+        goals: dict[str, Any] = {}
+        all_ok = bool(ee_clear) and (not self._strict_zero_contact_grade or not unintended)
+        for item, support in scene.goals:
+            pi, _, vi = self._body_state(item)
+            ps, _, _ = self._body_state(support)
+            touching = self._in_contact(item, support)
+            ok = touching and vi < 0.03 and float(pi[2]) > float(ps[2])
+            goals[f"{item}_on_{support}"] = {"ok": ok, "touching": touching, "speed_mm_s": round(vi * 1000.0, 1)}
+            all_ok = all_ok and ok
+        return {
+            "ee_clear": ee_clear,
+            "unintended_contact_count": len(unintended),
+            "unintended_contacts": unintended,
+            "goals": goals,
+            "success": all_ok,
+        }
+
     def grade_physics(self) -> dict[str, Any]:
         """Objective 3D physical benchmark grader (concentric nesting, fruit containment, 0 collisions)."""
+        scene = SCENE_TASKS.get(self._ycb_task_name)
+        if scene is not None:
+            return self._grade_scene_goals(scene)
         active_names = {sl.name for sl in self._slots}
         p1, r1, v1 = self._body_state("plate_1")
         ee_clear = float(self._ee_pos()[2]) > 0.90 and self._jaw_width_m() > 0.030

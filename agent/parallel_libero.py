@@ -131,14 +131,14 @@ def _init_worker(backend: str, model: str | None, env_file: str) -> None:
 
 
 def _run_worker_job(job: dict[str, Any]) -> dict[str, Any]:
-    from agent.benchmark_runner import run_episode
+    from agent.benchmark_runner import run_episode, task_key
 
     assert _WORKER_PROVIDER is not None, "worker provider not initialized"
     rec_dir = Path(job["record_dir"]) if job.get("record_dir") else None
     try:
         row = run_episode(
             suite=str(job["suite"]),
-            task_id=int(job["task_id"]),
+            task_id=task_key(job["task_id"]),
             init_state_idx=int(job["init_state_idx"]),
             mode=str(job["mode"]),
             provider=_WORKER_PROVIDER,
@@ -146,13 +146,14 @@ def _run_worker_job(job: dict[str, Any]) -> dict[str, Any]:
             record_dir=rec_dir,
             pose_tolerance_m=job.get("pose_tolerance_m"),
             via_mcp=bool(job.get("via_mcp", False)),
+            max_usd=float(job.get("max_usd", 4.0)),
         )
         row["worker_pid"] = os.getpid()
         return row
     except Exception as exc:
         return {
             "suite": str(job["suite"]),
-            "task_id": int(job["task_id"]),
+            "task_id": task_key(job["task_id"]),
             "task_language": "",
             "init_state_idx": int(job["init_state_idx"]),
             "mode": str(job["mode"]),

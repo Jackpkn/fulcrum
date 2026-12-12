@@ -66,3 +66,28 @@ def test_real_ycb_pure_rgbd_plate_stack_banana_orange_and_code_rsi_consolidation
         assert g["banana_on_plate"]["ok"] is True
         assert g["orange_on_plate"]["ok"] is True
         assert g["orange_on_plate"]["speed_mm_s"] < 25.0
+
+
+def test_ycb_scene_task_grades_resting_contact_not_size_thresholds() -> None:
+    """A scene goal passes only once the item physically rests on its support (simulator contact)."""
+    from agent.platforms.ycb_real_adapter import SCENE_TASKS, YcbRealAdapter
+
+    ad = YcbRealAdapter(task_name="mug_to_plate", seed=1, fuse_wrist_depth=False, wrist_servo=False)
+    try:
+        assert ad.task_language == "Put the mug onto the plate."
+        assert not ad.grade_physics()["success"]
+
+        sim = ad._env.env.sim
+        plate_xyz, _, _ = ad._body_state("plate")
+        qadr = sim.model.get_joint_qpos_addr(ad._mj_objs["mug"].joints[0])
+        mug_lift = ad._assets["025_mug"].aabb_min[2]
+        sim.data.qpos[qadr[0] : qadr[0] + 3] = [plate_xyz[0], plate_xyz[1], plate_xyz[2] + 0.03 - mug_lift]
+        sim.forward()
+        rest = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0])
+        for _ in range(60):
+            ad._env.step(rest)
+
+        goal = ad._grade_scene_goals(SCENE_TASKS["mug_to_plate"])["goals"]
+        assert goal["mug_on_plate"]["touching"] and goal["mug_on_plate"]["ok"], goal
+    finally:
+        ad.close()

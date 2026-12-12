@@ -30,6 +30,8 @@ SUMMARY_CSV_FIELDS = [
     "mean_vlm_wall_s",
     "mean_planner_calls",
     "mean_total_tokens",
+    "mean_cost_usd",
+    "total_cost_usd",
 ]
 
 AGGREGATE_TASK_ID = "ALL"
@@ -64,6 +66,8 @@ def group_statistics(items: list[dict[str, Any]], *, confidence: float) -> dict[
         "mean_vlm_wall_s": _mean(items, "vlm_wall_s"),
         "mean_planner_calls": _mean(items, "planner_calls"),
         "mean_total_tokens": _mean(items, "total_tokens"),
+        "mean_cost_usd": round(sum(float(x.get("cost_usd") or 0.0) for x in items) / len(items), 4),
+        "total_cost_usd": round(sum(float(x.get("cost_usd") or 0.0) for x in items), 4),
     }
     if audited:
         free = BinomialTally(sum(1 for x in audited if int(x["unintended_contact_count"]) == 0), len(audited))
@@ -87,9 +91,9 @@ def summarize_episodes(rows: Iterable[dict[str, Any]], *, confidence: float) -> 
         by_mode.setdefault(str(row["mode"]), []).append(row)
     summary: dict[str, Any] = {}
     for mode, items in by_mode.items():
-        by_task: dict[int, list[dict[str, Any]]] = {}
+        by_task: dict[str, list[dict[str, Any]]] = {}
         for row in items:
-            by_task.setdefault(int(row["task_id"]), []).append(row)
+            by_task.setdefault(str(row["task_id"]), []).append(row)
         summary[mode] = {
             "aggregate": group_statistics(items, confidence=confidence),
             "per_task": {str(tid): group_statistics(t_items, confidence=confidence) for tid, t_items in sorted(by_task.items())},
