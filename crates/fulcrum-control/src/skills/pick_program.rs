@@ -3,9 +3,10 @@
 //! and requests a bounded retry. Ported from the LIBERO Python pick with identical decisions.
 
 use crate::motion::estimate_payload_mass_kg;
+use crate::skills::plate_scoop::ScoopPick;
 use crate::skills::program::{
-    HeldUpdate, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, WristPose, wrap_angle,
-    yaw_near_home,
+    HeldUpdate, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, WristPose,
+    wrap_angle, yaw_near_home,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,6 +43,8 @@ pub struct ObjectView {
     pub handle_grasp: Option<AffordancePoint>,
     pub curved_spine: Option<AffordancePoint>,
     pub deformable_ridge: Option<AffordancePoint>,
+    #[serde(default)]
+    pub plate_lip: Option<crate::skills::plate_scoop::PlateLip>,
 }
 
 fn identity_quat() -> [f64; 4] {
@@ -68,6 +71,12 @@ pub struct PickScene {
     pub wrist_servo_default: bool,
     /// Object held right now, used only to resolve `yaw_rad: "auto"` without a target object.
     pub held_object: Option<ObjectView>,
+    /// Robot base position (reach reference for scoop direction ranking).
+    #[serde(default)]
+    pub arm_base_xyz: [f64; 3],
+    /// End-effector home position (retreat target after a failed grasp).
+    #[serde(default)]
+    pub home_ee: [f64; 3],
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -506,7 +515,7 @@ impl PickProgram {
                 xyz: [self.p[0], self.p[1], self.grasp_z],
                 wrist: self.wrist(true),
                 allow_contact_stall: true,
-                max_steps: None,
+                limits: MotionLimits::default(),
             },
         ]
     }
@@ -525,6 +534,8 @@ impl PickProgram {
 pub struct QueuedPick {
     program: PickProgram,
     queue: std::collections::VecDeque<Primitive>,
+    /// Wide thin plates switch to the oblique scoop program.
+    scoop: Option<ScoopPick>,
 }
 
 impl QueuedPick {
@@ -532,6 +543,7 @@ impl QueuedPick {
         Self {
             program: PickProgram::new(input),
             queue: Default::default(),
+            scoop: None,
         }
     }
 }
@@ -547,6 +559,9 @@ fn emit(queue: &mut std::collections::VecDeque<Primitive>, prims: Vec<Primitive>
 
 impl SkillProgram for QueuedPick {
     fn next(&mut self, outcome: Option<&Outcome>) -> Step {
+        if let Some(scoop) = self.scoop.as_mut() {
+            return scoop.next(outcome);
+        }
         if let Some(p) = self.queue.pop_front() {
             return Step::act(p);
         }
@@ -556,6 +571,12 @@ impl SkillProgram for QueuedPick {
                 Ok(prims) => {
                     pg.stage = Stage::PlanTransit;
                     emit(&mut self.queue, prims)
+                }
+                Err(Step::Delegate { .. }) => {
+                    pg.stage = Stage::Finished;
+                    self.scoop
+                        .insert(ScoopPick::new(pg.input.clone()))
+                        .next(None)
                 }
                 Err(step) => {
                     pg.stage = Stage::Finished;
@@ -656,7 +677,7 @@ impl SkillProgram for QueuedPick {
                             xyz,
                             wrist,
                             allow_contact_stall: true,
-                            max_steps: Some(30),
+                            limits: MotionLimits::steps(30),
                         }],
                     );
                 }
@@ -708,7 +729,7 @@ impl SkillProgram for QueuedPick {
                             xyz,
                             wrist,
                             allow_contact_stall: true,
-                            max_steps: None,
+                            limits: MotionLimits::default(),
                         },
                     ],
                 )
@@ -833,10 +854,10 @@ mod tests {
                     Primitive::MoveTo {
                         xyz,
                         allow_contact_stall: true,
-                        max_steps: None,
+                        limits,
                         ..
                     },
-            } => Some(*xyz),
+            } if limits.max_steps.is_none() => Some(*xyz),
             _ => None,
         });
         // grasp z = max(table + 8 mm, centre + min(12 mm, 15% of half height)).
@@ -861,13 +882,36 @@ mod tests {
     }
 
     #[test]
-    fn wide_thin_plate_is_delegated() {
+    fn wide_thin_plate_switches_to_scoop() {
         let mut i = input(json!({}));
         i.object.as_mut().unwrap().half_extents = [0.12, 0.12, 0.01];
         i.object.as_mut().unwrap().is_thin_plate = true;
-        assert!(matches!(
-            QueuedPick::new(i).next(None),
-            Step::Delegate { .. }
-        ));
+        let mut pick = QueuedPick::new(i);
+        let mut ops = Vec::new();
+        let mut step = pick.next(None);
+        while let Step::Do { primitive } = &step {
+            ops.push(
+                serde_json::to_value(primitive).unwrap()["op"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+            if ops.len() > 3 {
+                break;
+            }
+            let result = match primitive {
+                Primitive::CheckPath { .. } => PrimitiveResult::PathCheck {
+                    ok: false,
+                    detail: json!({}),
+                },
+                _ => PrimitiveResult::Done,
+            };
+            step = pick.next(Some(&Outcome {
+                arm: arm(1.0, 0.0),
+                result,
+            }));
+        }
+        assert_eq!(&ops[..3], ["clear_held", "set_held", "capture_scene"]);
+        assert!(ops[3..].iter().all(|o| o == "check_path"));
     }
 }

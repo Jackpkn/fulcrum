@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from agent.platforms.base import NATIVE_LIB, native_lib_path
+from agent.platforms.rgbd_geometry import build_ee_rot
 from agent.platforms.wrist_servo import compute_wrist_servo_xy_correction
 
 if TYPE_CHECKING:
@@ -98,6 +99,34 @@ def _apply_held(adapter: LiberoAdapter, h: dict[str, Any]) -> None:
         adapter._held_bottom_below_ee = float(h["bottom_below_ee_m"])
     if "initial_jaw_width_m" in h:
         adapter._held_initial_jaw_w = float(h["initial_jaw_width_m"])
+    if "plate_scoop" in h:
+        yaw, tilt, tilt_dir, ox, oy = (float(v) for v in h["plate_scoop"])
+        adapter._held_plate_scoop = (yaw, tilt, tilt_dir, np.array([ox, oy], dtype=np.float64))
+
+
+def _wrist_rot(w: dict[str, Any]) -> np.ndarray:
+    return build_ee_rot(float(w["yaw_rad"]), float(w.get("tilt_deg") or 0.0), float(w.get("tilt_dir_rad", 0.0)))
+
+
+def _check_path(adapter: LiberoAdapter, prim: dict[str, Any]) -> dict[str, Any]:
+    wrists = prim.get("wrists")
+    res = adapter._get_fk_guard().check_so3_trajectory(
+        adapter._rgbd,
+        adapter._last_ov_frame,
+        adapter.profile,
+        table_z=adapter._table_z,
+        waypoints_pos=[np.asarray(w, dtype=np.float64) for w in prim["waypoints"]],
+        waypoints_rot=None if wrists is None else [_wrist_rot(w) for w in wrists],
+        rot_start=_wrist_rot(prim["start"]),
+        rot_end=_wrist_rot(prim["end"]),
+        tags=adapter._tags,
+        clusters=adapter._last_clusters,
+        exclude_labels=list(prim["exclude"]),
+        n_samples=int(prim["n_samples"]),
+        min_clearance_m=float(prim["min_clearance_m"]),
+    )
+    detail = json.loads(json.dumps(res, default=_json_default))
+    return {"kind": "path_check", "ok": bool(res.get("ok")), "detail": detail}
 
 
 def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | None) -> dict[str, Any]:
@@ -128,8 +157,12 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
             **_wrist_kwargs(prim["wrist"]),
         )
         return {"kind": "motion", "reached": bool(reached), "stalled": bool(stalled)}
+    elif op == "capture_scene":
+        adapter._last_ov_frame = adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
+    elif op == "check_path":
+        return _check_path(adapter, prim)
     elif op == "move_to":
-        extra = {} if prim.get("max_steps") is None else {"max_steps": int(prim["max_steps"])}
+        extra = {k: v for k, v in prim.get("limits", {}).items() if v is not None}
         reached, stalled = adapter._move_cartesian(
             np.asarray(prim["xyz"], dtype=np.float64),
             allow_contact_stall=bool(prim["allow_contact_stall"]),

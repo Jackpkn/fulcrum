@@ -34,6 +34,45 @@ pub struct HeldUpdate {
     pub bottom_below_ee_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_jaw_width_m: Option<f64>,
+    /// Oblique plate-scoop hold: `[yaw, tilt_deg, tilt_dir, outward_x, outward_y]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plate_scoop: Option<[f64; 5]>,
+}
+
+/// Optional motion tuning (platform defaults when `None`).
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+pub struct MotionLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tol_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_steps_before_stall: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_step_speed: Option<f64>,
+}
+
+impl MotionLimits {
+    pub fn steps(max_steps: u32) -> Self {
+        Self {
+            max_steps: Some(max_steps),
+            ..Default::default()
+        }
+    }
+
+    pub fn full(
+        max_steps: Option<u32>,
+        tol_m: f64,
+        min_steps_before_stall: u32,
+        max_step_speed: Option<f64>,
+    ) -> Self {
+        Self {
+            max_steps,
+            tol_m: Some(tol_m),
+            min_steps_before_stall: Some(min_steps_before_stall),
+            max_step_speed,
+        }
+    }
 }
 
 /// Wrist orientation request: yaw (None = keep current) and optional tilt.
@@ -74,12 +113,25 @@ pub enum Primitive {
         xyz: [f64; 3],
         wrist: WristPose,
         allow_contact_stall: bool,
-        max_steps: Option<u32>,
+        limits: MotionLimits,
     },
     /// Wrist-camera centring correction around the expected grasp point.
     WristServo {
         expected_xyz: [f64; 3],
         use_rim: bool,
+    },
+    /// Refresh the main depth image used by clearance checks.
+    CaptureScene,
+    /// Collision-check a wrist path without moving. `wrists` (one per waypoint) set the orientation
+    /// per waypoint; otherwise it is interpolated from `start` to `end`.
+    CheckPath {
+        waypoints: Vec<[f64; 3]>,
+        wrists: Option<Vec<WristPose>>,
+        start: WristPose,
+        end: WristPose,
+        exclude: Vec<String>,
+        n_samples: u32,
+        min_clearance_m: f64,
     },
 }
 
@@ -101,6 +153,10 @@ pub enum PrimitiveResult {
         applied: bool,
         correction_xy: [f64; 2],
         info: Value,
+    },
+    PathCheck {
+        ok: bool,
+        detail: Value,
     },
 }
 

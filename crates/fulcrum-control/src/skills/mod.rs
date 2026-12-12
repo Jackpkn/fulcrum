@@ -5,6 +5,7 @@ pub mod flip;
 pub mod pick;
 pub mod pick_program;
 pub mod place;
+pub mod plate_scoop;
 pub mod pour;
 pub mod program;
 pub mod pull;
