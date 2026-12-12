@@ -25,6 +25,7 @@ from agent.platforms.libero_contact_skills import (
     execute_pull_articulated,
     execute_push,
     execute_twist,
+    execute_unscrew,
 )
 from agent.platforms.libero_pick_skill import execute_pick, execute_tag_object
 from agent.platforms.libero_place_skill import execute_carry_or_insert, execute_place
@@ -908,6 +909,8 @@ class LiberoAdapter(PlatformAdapter):
             return execute_twist(self, args)
         if name == "pull_articulated":
             return execute_pull_articulated(self, args)
+        if name == "unscrew":
+            return execute_unscrew(self, args)
         raise ValueError(f"Unsupported LIBERO adapter skill: {name!r}")
 
     def check_success(self) -> bool:

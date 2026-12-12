@@ -277,3 +277,48 @@ def handle_bar_point(
     along = pts @ (u / np.linalg.norm(u))
     proud = pts[along > float(np.median(along)) + proud_min_m]
     return proud.mean(axis=0) if proud.shape[0] >= min_points else None
+
+
+CAP_TOP_BAND_M = 0.014  # two cluster voxels (7 mm each): the rim band of a cap seen from above
+CAP_TOP_PERCENTILE = 99.5  # the cap's top disc is a small share of its points; a high percentile reads it
+
+
+def drop_capsule_points(points: np.ndarray, caps: np.ndarray, pad_m: float) -> np.ndarray:
+    """Points not inside any robot capsule `[ax, ay, az, bx, by, bz, radius]` (plus `pad_m`)."""
+    keep = np.ones(len(points), dtype=bool)
+    for cap in np.asarray(caps, dtype=np.float64).reshape(-1, 7):
+        a, b, r = cap[:3], cap[3:6], float(cap[6]) + pad_m
+        ab = b - a
+        t = np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0.0, 1.0)
+        keep &= np.linalg.norm(points - (a + t[:, None] * ab), axis=1) > r
+    return points[keep]
+
+
+def cap_profile(points: np.ndarray, center_xy: np.ndarray, search_radius_m: float, table_z: float) -> dict[str, Any]:
+    """Cap of a bottle standing on the table, from world points near `center_xy` (no ground truth).
+
+    The top is the highest surface; the cap's centre and radius come from the points in its top band (a
+    disc seen from above); the body radius from the lower half of the object, which holds the body.
+    """
+    xy = points[:, :2] - np.asarray(center_xy, dtype=np.float64)
+    near = (np.hypot(xy[:, 0], xy[:, 1]) <= search_radius_m) & (points[:, 2] > table_z + 0.005)
+    pts = points[near]
+    empty: dict[str, Any] = {"top_z": None, "center": None, "radius_m": None, "body_radius_m": None}
+    if len(pts) < 40:
+        return empty
+    top = float(np.percentile(pts[:, 2], CAP_TOP_PERCENTILE))
+    band = pts[pts[:, 2] >= top - CAP_TOP_BAND_M]
+    if len(band) < 10:
+        return empty
+    centre = band[:, :2].mean(axis=0)
+    cap_r = float(np.percentile(np.hypot(*(band[:, :2] - centre).T), 95.0))
+    lower = pts[pts[:, 2] <= table_z + 0.5 * (top - table_z)]
+    body_r = None
+    if len(lower) >= 10:
+        body_r = float(np.percentile(np.hypot(*(lower[:, :2] - centre).T), 95.0))
+    return {
+        "top_z": top,
+        "center": [float(centre[0]), float(centre[1])],
+        "radius_m": cap_r,
+        "body_radius_m": body_r,
+    }

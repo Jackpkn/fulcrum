@@ -20,6 +20,8 @@ from agent.platforms.base import NATIVE_LIB, native_lib_path
 from agent.platforms.fk_swept_guard import build_held_payload_local_capsules
 from agent.platforms.rgbd_geometry import (
     build_ee_rot,
+    cap_profile,
+    drop_capsule_points,
     frame_points_world,
     leading_face_offset,
     measure_receptacle_floor_z,
@@ -30,6 +32,7 @@ if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
 
 MAX_PRIMITIVES = 200
+CAP_ROBOT_PAD_M = 0.003  # depth points this close to a robot capsule surface are the robot's
 _LIMIT_KWARGS = {"check_slip": "check_mid_transit_slip"}  # hard stop against a program that never terminates
 _OUT_CAP = 1 << 16
 
@@ -83,6 +86,7 @@ def _arm(adapter: LiberoAdapter) -> dict[str, Any]:
         "ee_yaw": float(adapter._ee_yaw()),
         "jaw_width_m": float(adapter._jaw_width_m()),
         "slip": bool(adapter._mid_transit_slip),
+        "grip_site_m": [float(v) for v in adapter._env.env.sim.data.site_xpos[adapter._grip_site_id]],
     }
 
 
@@ -232,6 +236,16 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
         return {"kind": "capsules", "caps": np.asarray(caps, dtype=np.float64).tolist(), "names": list(names)}
     elif op == "measure_payload":
         return _external_joint_torques(adapter)
+    elif op == "measure_cap":
+        # The robot's own points (hand, fingers, held cap) are not the bottle: drop the arm capsules first.
+        robot_caps, _, _ = adapter._get_fk_guard().live_capsules(include_fingers=True)
+        cap = cap_profile(
+            drop_capsule_points(frame_points_world(_capture(adapter)), robot_caps, CAP_ROBOT_PAD_M),
+            np.asarray(prim["center_xy"], dtype=np.float64),
+            float(prim["search_radius_m"]),
+            adapter._table_z,
+        )
+        return {"kind": "cap", **cap}
     elif op == "move_to":
         extra = {_LIMIT_KWARGS.get(k, k): v for k, v in prim.get("limits", {}).items() if v is not None}
         reached, stalled = adapter._move_cartesian(
