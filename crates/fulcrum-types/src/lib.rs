@@ -4,7 +4,10 @@ pub mod hash;
 pub mod state;
 pub mod trace;
 
-pub use config::{KernelConfig, LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
+pub use config::{
+    KernelConfig, LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, MotionConfig, RobotSpec, SafetyConfig,
+    SpatialConfig,
+};
 pub use fault::{FaultKind, SafetyFault};
 pub use hash::{ObjectKey, class_hash};
 pub use state::{
@@ -12,7 +15,9 @@ pub use state::{
     DeltaEventKind, GraspMode, MAX_CLUSTERS, MAX_OBJECT_SLOTS, MAX_SKILL_ENTRIES, MaterialClass,
     ObjectSlot, RobotTelemetry, SkillEntry, UnlabeledCluster, VisibilityState,
 };
-pub use trace::{CommandTrace, MAX_TRACE_STAGES, StageTiming, TRACE_RING_CAPACITY, TraceSummaryJson};
+pub use trace::{
+    CommandTrace, MAX_TRACE_STAGES, StageTiming, TRACE_RING_CAPACITY, TraceSummaryJson,
+};
 
 #[cfg(test)]
 mod tests {
@@ -27,8 +32,10 @@ mod tests {
 
     #[test]
     fn spatial_config_derives_from_sensor_without_hardcoding() {
-        let fine = SpatialConfig::derive_from_sensor(0.002, 0.001, 0.002, 0.025, 250_000_000).unwrap();
-        let coarse = SpatialConfig::derive_from_sensor(0.008, 0.003, 0.004, 0.050, 250_000_000).unwrap();
+        let fine =
+            SpatialConfig::derive_from_sensor(0.002, 0.001, 0.002, 0.025, 250_000_000).unwrap();
+        let coarse =
+            SpatialConfig::derive_from_sensor(0.008, 0.003, 0.004, 0.050, 250_000_000).unwrap();
         assert!(fine.voxel_size_m < coarse.voxel_size_m);
         assert!(fine.safety_clearance_m < coarse.safety_clearance_m);
         assert!(SpatialConfig::derive_from_sensor(0.0, 0.001, 0.002, 0.02, 100).is_err());

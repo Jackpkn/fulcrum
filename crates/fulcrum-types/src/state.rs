@@ -104,7 +104,11 @@ impl ObjectSlot {
     }
 
     pub fn label_str(&self) -> &str {
-        let len = self.label.iter().position(|&b| b == 0).unwrap_or(self.label.len());
+        let len = self
+            .label
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.label.len());
         std::str::from_utf8(&self.label[..len]).unwrap_or("")
     }
 

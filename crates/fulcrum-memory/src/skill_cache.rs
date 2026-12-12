@@ -80,7 +80,12 @@ impl SkillCache {
     }
 
     /// Adapt object-local grip force upward cleanly after a physical slip event, bounded by max force.
-    pub fn record_slip(&mut self, class_hash: u64, max_grip_force_n: f32, default_clearance_m: f32) {
+    pub fn record_slip(
+        &mut self,
+        class_hash: u64,
+        max_grip_force_n: f32,
+        default_clearance_m: f32,
+    ) {
         let entry = self.get_or_init(class_hash, 0.5 * max_grip_force_n, default_clearance_m);
         entry.slips = entry.slips.saturating_add(1);
         entry.learned_grip_force_n = (entry.learned_grip_force_n * 1.25).min(max_grip_force_n);
@@ -108,8 +113,7 @@ impl SkillCache {
         entry.jams = entry.jams.saturating_add(1);
         entry.last_fault_kind = fault_kind as u32;
         if step_m > 0.0 && max_clearance_m > default_clearance_m {
-            entry.approach_clearance_m =
-                (entry.approach_clearance_m + step_m).min(max_clearance_m);
+            entry.approach_clearance_m = (entry.approach_clearance_m + step_m).min(max_clearance_m);
         }
     }
 

@@ -100,8 +100,11 @@ impl ObjectRegistry {
     /// Attach calibrated RGB appearance (`[0..1]`) to an existing slot's `visual_sig[8]`.
     pub fn set_visual_rgb(&mut self, key: ObjectKey, rgb: [f32; 3]) {
         if let Some(slot) = self.get_mut(key) {
-            slot.visual_sig =
-                crate::tracker::compute_visual_signature(slot.pos_world, slot.half_extents, Some(rgb));
+            slot.visual_sig = crate::tracker::compute_visual_signature(
+                slot.pos_world,
+                slot.half_extents,
+                Some(rgb),
+            );
         }
     }
 
@@ -112,7 +115,9 @@ impl ObjectRegistry {
         now_ns: u64,
         max_age_ns: u64,
     ) -> Result<&ObjectSlot, SafetyFault> {
-        let slot = self.get(key).ok_or_else(|| SafetyFault::invalid_target(key))?;
+        let slot = self
+            .get(key)
+            .ok_or_else(|| SafetyFault::invalid_target(key))?;
         if slot.visibility == VisibilityState::TrackingLost as u8 {
             let age_ms = now_ns.saturating_sub(slot.last_seen_ns) as f32 / 1e6;
             return Err(SafetyFault::tracking_lost(key, age_ms));

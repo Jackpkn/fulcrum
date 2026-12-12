@@ -58,7 +58,9 @@ pub extern "C" fn fulcrum_shm_read_objects(
         return -1;
     }
     let snap = unsafe { &*handle }.read_objects();
-    let count = (snap.count as usize).min(MAX_OBJECT_SLOTS).min(max_slots as usize);
+    let count = (snap.count as usize)
+        .min(MAX_OBJECT_SLOTS)
+        .min(max_slots as usize);
     unsafe {
         std::ptr::copy_nonoverlapping(snap.slots.as_ptr(), out_slots, count);
     }
@@ -75,7 +77,9 @@ pub extern "C" fn fulcrum_shm_read_skills(
         return -1;
     }
     let snap = unsafe { &*handle }.read_skills();
-    let count = (snap.count as usize).min(MAX_SKILL_ENTRIES).min(max_entries as usize);
+    let count = (snap.count as usize)
+        .min(MAX_SKILL_ENTRIES)
+        .min(max_entries as usize);
     unsafe {
         std::ptr::copy_nonoverlapping(snap.entries.as_ptr(), out_entries, count);
     }
@@ -119,10 +123,7 @@ pub extern "C" fn fulcrum_shm_push_command(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn fulcrum_shm_pop_receipt(
-    handle: *const ShmBus,
-    out: *mut CommandReceipt,
-) -> i32 {
+pub extern "C" fn fulcrum_shm_pop_receipt(handle: *const ShmBus, out: *mut CommandReceipt) -> i32 {
     if handle.is_null() || out.is_null() {
         return -1;
     }
@@ -171,7 +172,9 @@ pub extern "C" fn fulcrum_shm_read_clusters(
         return -1;
     }
     let snap = unsafe { &*handle }.read_clusters();
-    let count = (snap.count as usize).min(MAX_CLUSTERS).min(max_clusters as usize);
+    let count = (snap.count as usize)
+        .min(MAX_CLUSTERS)
+        .min(max_clusters as usize);
     unsafe {
         std::ptr::copy_nonoverlapping(snap.clusters.as_ptr(), out_clusters, count);
     }

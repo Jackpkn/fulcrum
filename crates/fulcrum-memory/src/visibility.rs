@@ -120,7 +120,11 @@ impl VisibilityGrid {
                 let mut s = 1usize;
                 loop {
                     let dist = s as f32 * step;
-                    let q = [p[0] + dist * dir[0], p[1] + dist * dir[1], p[2] + dist * dir[2]];
+                    let q = [
+                        p[0] + dist * dir[0],
+                        p[1] + dist * dir[1],
+                        p[2] + dist * dir[2],
+                    ];
                     if q[2] < min_z || !self.in_workspace(q) {
                         break;
                     }
@@ -139,10 +143,9 @@ impl VisibilityGrid {
                     }
                     let center = esdf.cell_center_of(cell);
 
-                    if frames
-                        .iter()
-                        .any(|&(d_other, c_other)| camera_sees_through(center, d_other, &c_other, half_diag, carve_pad))
-                    {
+                    if frames.iter().any(|&(d_other, c_other)| {
+                        camera_sees_through(center, d_other, &c_other, half_diag, carve_pad)
+                    }) {
                         self.known_free_until
                             .entry(cell)
                             .and_modify(|t| *t = (*t).max(until))
@@ -150,7 +153,11 @@ impl VisibilityGrid {
                         free_this_tick.insert(cell);
                         continue;
                     }
-                    if self.known_free_until.get(&cell).is_some_and(|&t| t > now_ns) {
+                    if self
+                        .known_free_until
+                        .get(&cell)
+                        .is_some_and(|&t| t > now_ns)
+                    {
                         free_this_tick.insert(cell);
                         continue;
                     }
@@ -214,7 +221,11 @@ fn project_point(p: [f32; 3], cam: &DepthCameraSpec) -> Option<(f32, f32, f32)> 
     if w <= 0 || h <= 0 || cam.fx <= 1e-6 || cam.fy <= 1e-6 {
         return None;
     }
-    let d = [p[0] - cam.cam_pos[0], p[1] - cam.cam_pos[1], p[2] - cam.cam_pos[2]];
+    let d = [
+        p[0] - cam.cam_pos[0],
+        p[1] - cam.cam_pos[1],
+        p[2] - cam.cam_pos[2],
+    ];
     let r = cam.cam_rot;
     let xc = r[0] * d[0] + r[3] * d[1] + r[6] * d[2];
     let yc = r[1] * d[0] + r[4] * d[1] + r[7] * d[2];
@@ -234,7 +245,12 @@ fn project_point(p: [f32; 3], cam: &DepthCameraSpec) -> Option<(f32, f32, f32)> 
 
 /// True when `cam` directly measures a surface at `p` (within `tol_m` of projected depth).
 #[inline]
-fn surface_visible_to_camera(p: [f32; 3], depth_m: &[f32], cam: &DepthCameraSpec, tol_m: f32) -> bool {
+fn surface_visible_to_camera(
+    p: [f32; 3],
+    depth_m: &[f32],
+    cam: &DepthCameraSpec,
+    tol_m: f32,
+) -> bool {
     let Some((u, v, depth)) = project_point(p, cam) else {
         return false;
     };
@@ -384,14 +400,35 @@ mod tests {
             }
         }
 
-        let mut vis = VisibilityGrid::new([-0.25, -0.25, 0.0], [0.25, 0.25, 0.35], cfg.voxel_size_m, 1_000).unwrap();
+        let mut vis = VisibilityGrid::new(
+            [-0.25, -0.25, 0.0],
+            [0.25, 0.25, 0.35],
+            cfg.voxel_size_m,
+            1_000,
+        )
+        .unwrap();
         let no_robot = CapsuleSetSoA::default();
 
         // Overhead view alone: interior under shelf at (0, 0, 0.08) MUST be occluded, open air beside shelf MUST NOT.
-        vis.update_shadows(&esdf, &[(&depth_top, cam_top)], &no_robot, cfg.tracking_sigma_m, 10);
-        assert!(vis.is_occluded([0.0, 0.0, 0.08], &esdf), "shelf interior must be occluded from overhead view alone");
-        assert!(!vis.is_occluded([0.18, 0.18, 0.08], &esdf), "open air outside shelf must not be occluded");
-        assert!(!vis.frontier().is_empty(), "occluded shelf interior must emit a reachable frontier");
+        vis.update_shadows(
+            &esdf,
+            &[(&depth_top, cam_top)],
+            &no_robot,
+            cfg.tracking_sigma_m,
+            10,
+        );
+        assert!(
+            vis.is_occluded([0.0, 0.0, 0.08], &esdf),
+            "shelf interior must be occluded from overhead view alone"
+        );
+        assert!(
+            !vis.is_occluded([0.18, 0.18, 0.08], &esdf),
+            "open air outside shelf must not be occluded"
+        );
+        assert!(
+            !vis.frontier().is_empty(),
+            "occluded shelf interior must emit a reachable frontier"
+        );
 
         // Front camera peering straight into the open shelf cavity (back wall far away at d = 1.5 m) carves it free!
         let cam_front = front_cam(w, h, 0.60, 0.08);
@@ -403,7 +440,10 @@ mod tests {
             cfg.tracking_sigma_m,
             20,
         );
-        assert!(!vis.is_occluded([0.0, 0.0, 0.08], &esdf), "front camera seeing through shelf must carve it free");
+        assert!(
+            !vis.is_occluded([0.0, 0.0, 0.08], &esdf),
+            "front camera seeing through shelf must carve it free"
+        );
 
         // After horizon expiry, removing front_cam makes the unseen interior occluded again; invalid NaN depth never carves.
         let depth_nan = vec![f32::NAN; (w * h) as usize];
@@ -414,6 +454,9 @@ mod tests {
             cfg.tracking_sigma_m,
             2_000,
         );
-        assert!(vis.is_occluded([0.0, 0.0, 0.08], &esdf), "expired free-space memory + invalid depth must restore occlusion");
+        assert!(
+            vis.is_occluded([0.0, 0.0, 0.08], &esdf),
+            "expired free-space memory + invalid depth must restore occlusion"
+        );
     }
 }

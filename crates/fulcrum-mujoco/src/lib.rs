@@ -163,7 +163,9 @@ mod tests {
             .unwrap();
 
         // Human slides the mug 14 cm across the table before perception tick — zero VLM calls!
-        backend.simulate_human_nudge("mug", [0.45, 0.04, 0.025]).unwrap();
+        backend
+            .simulate_human_nudge("mug", [0.45, 0.04, 0.025])
+            .unwrap();
         let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(2048);
         backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
 
@@ -246,11 +248,21 @@ mod tests {
 
         // Verify top_cube physically rests on top of base_block in MuJoCo!
         let bodies = backend.inspect_scene_bodies();
-        let top_b = bodies.iter().find(|b| b.name_str() == "obj_top_cube").unwrap();
-        let base_b = bodies.iter().find(|b| b.name_str() == "obj_base_block").unwrap();
+        let top_b = bodies
+            .iter()
+            .find(|b| b.name_str() == "obj_top_cube")
+            .unwrap();
+        let base_b = bodies
+            .iter()
+            .find(|b| b.name_str() == "obj_base_block")
+            .unwrap();
         let xy_err = (top_b.center[0] - base_b.center[0]).hypot(top_b.center[1] - base_b.center[1]);
         assert!(xy_err < 0.045, "stacked xy_err={xy_err:.4}");
-        assert!(top_b.center[2] > base_b.center[2] + 0.030, "stacked z={:.4}", top_b.center[2]);
+        assert!(
+            top_b.center[2] > base_b.center[2] + 0.030,
+            "stacked z={:.4}",
+            top_b.center[2]
+        );
 
         // 2. Real 180-degree physical flip in 1 kHz MuJoCo physics
         let flip_objs = vec![SceneObjectSpec {
@@ -298,7 +310,10 @@ mod tests {
             brick_slot.top_normal_world
         );
         let flip_bodies = f_backend.inspect_scene_bodies();
-        let brick_b = flip_bodies.iter().find(|b| b.name_str() == "obj_flip_brick").unwrap();
+        let brick_b = flip_bodies
+            .iter()
+            .find(|b| b.name_str() == "obj_flip_brick")
+            .unwrap();
         let real_top_normal = fulcrum_memory::rotate_vec_by_quat(brick_b.quat, [0.0, 0.0, 1.0]);
         assert!(
             real_top_normal[2] < -0.5,
@@ -381,14 +396,28 @@ mod tests {
         auto_cmd.cmd_id = 2;
         auto_cmd.allow_auto_clear_blocker = 1;
         let rec_auto = kernel.execute_command(&mut backend, auto_cmd, None);
-        assert_eq!(rec_auto.ok, 1, "auto-clear pick failed: {} | deltas={:?}", rec_auto.fault, kernel.mem.deltas.since(0));
+        assert_eq!(
+            rec_auto.ok,
+            1,
+            "auto-clear pick failed: {} | deltas={:?}",
+            rec_auto.fault,
+            kernel.mem.deltas.since(0)
+        );
         assert_eq!(rec_auto.auto_cleared_blocker, 1);
 
         // Verify flight-recorder trace captures real sub-millisecond 1 kHz control ticks!
         let tr = &kernel.last_trace;
         assert_eq!(tr.dof, 7);
-        assert!(tr.tick_count > 100, "expected real control ticks, got {}", tr.tick_count);
-        assert!(tr.tick_avg_us < 600, "expected <600us avg tick (1 kHz budget), got {}us", tr.tick_avg_us);
+        assert!(
+            tr.tick_count > 100,
+            "expected real control ticks, got {}",
+            tr.tick_count
+        );
+        assert!(
+            tr.tick_avg_us < 600,
+            "expected <600us avg tick (1 kHz budget), got {}us",
+            tr.tick_avg_us
+        );
         assert!(tr.ccd_checks > 0 && tr.plan_us > 0 && tr.stage_count >= 3);
         println!(
             "[PANDA TRACE] wall={}ms sim={}ms plan={}us blk={}us tick(avg/p99/max)={}/{}/{}us ccd={} stages={}",
@@ -409,13 +438,34 @@ mod tests {
         let backend = MujocoBackend::new_with_preset(RobotPreset::FrankaPanda, &[], 0.001).unwrap();
         let spec = backend.spec();
         assert_eq!(spec.dof, 7);
-        assert!(spec.link_capsules.len() >= 12, "expected multi-geom Panda capsules, got {}", spec.link_capsules.len());
-        assert!(spec.wrist_length_m > 0.16 && spec.wrist_length_m < 0.28, "wrist_length={}", spec.wrist_length_m);
-        assert!(spec.palm_half_width_m > 0.08, "expected real wide Panda hand (>8cm half-width), got {}", spec.palm_half_width_m);
+        assert!(
+            spec.link_capsules.len() >= 12,
+            "expected multi-geom Panda capsules, got {}",
+            spec.link_capsules.len()
+        );
+        assert!(
+            spec.wrist_length_m > 0.16 && spec.wrist_length_m < 0.28,
+            "wrist_length={}",
+            spec.wrist_length_m
+        );
+        assert!(
+            spec.palm_half_width_m > 0.08,
+            "expected real wide Panda hand (>8cm half-width), got {}",
+            spec.palm_half_width_m
+        );
         let names: Vec<&str> = spec.link_capsules.iter().map(|c| c.name_str()).collect();
-        assert!(names.contains(&"wrist_upper_link7"), "missing upper wrist capsule: {names:?}");
-        assert!(names.contains(&"hand_palm_housing"), "missing wide palm capsule: {names:?}");
-        assert!(names.contains(&"left_finger_pad") && names.contains(&"right_finger_pad"), "missing live finger capsules: {names:?}");
+        assert!(
+            names.contains(&"wrist_upper_link7"),
+            "missing upper wrist capsule: {names:?}"
+        );
+        assert!(
+            names.contains(&"hand_palm_housing"),
+            "missing wide palm capsule: {names:?}"
+        );
+        assert!(
+            names.contains(&"left_finger_pad") && names.contains(&"right_finger_pad"),
+            "missing live finger capsules: {names:?}"
+        );
         println!(
             "[SELF-GEOM] robot={} dof={} capsules={} wrist={:.3}m palm_hw={:.3}m finger_len={:.3}m overhang={:.3}m names={:?}",
             spec.name,
@@ -438,7 +488,8 @@ mod tests {
             mass_kg: 0.12,
             rgba: [0.85, 0.30, 0.20, 1.0],
         }];
-        let mut backend = MujocoBackend::new_with_preset(RobotPreset::Ur6Dof, &objs, 0.001).unwrap();
+        let mut backend =
+            MujocoBackend::new_with_preset(RobotPreset::Ur6Dof, &objs, 0.001).unwrap();
         assert_eq!(backend.spec().dof, 6, "expected auto-discovered 6-DoF arm");
         let cfg = default_kernel_config(backend.spec().clone()).unwrap();
         let mut kernel = ManipulationKernel::new(cfg, 77).unwrap();
@@ -470,7 +521,10 @@ mod tests {
         let place_rec = kernel.execute_command(&mut backend, place_cmd, None);
         assert_eq!(place_rec.ok, 1, "6-DoF place failed: {}", place_rec.fault);
         let bodies = backend.inspect_scene_bodies();
-        let b = bodies.iter().find(|b| b.name_str() == "obj_bolt_box").unwrap();
+        let b = bodies
+            .iter()
+            .find(|b| b.name_str() == "obj_bolt_box")
+            .unwrap();
         let xy_err = (b.center[0] - 0.46).hypot(b.center[1] - 0.12);
         assert!(xy_err < 0.04, "6-DoF placed xy_err={xy_err:.4}");
     }
@@ -529,10 +583,21 @@ mod tests {
         // Pick immediately (ZERO VLM re-tag!): System 2 tracks new pose + yaw & pick aligns jaws!
         let k_bar = ObjectKey::from_label("red_bar", 1);
         let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, k_bar), None);
-        assert_eq!(pick_rec.ok, 1, "oriented disturbance pick failed: {}", pick_rec.fault);
+        assert_eq!(
+            pick_rec.ok, 1,
+            "oriented disturbance pick failed: {}",
+            pick_rec.fault
+        );
         let bodies = backend.inspect_scene_bodies();
-        let bar = bodies.iter().find(|b| b.name_str() == "obj_mystery_bar").unwrap();
-        assert!(bar.center[2] > 0.06, "expected lifted rotated bar, z={:.4}", bar.center[2]);
+        let bar = bodies
+            .iter()
+            .find(|b| b.name_str() == "obj_mystery_bar")
+            .unwrap();
+        assert!(
+            bar.center[2] > 0.06,
+            "expected lifted rotated bar, z={:.4}",
+            bar.center[2]
+        );
     }
 
     #[test]
@@ -561,7 +626,8 @@ mod tests {
         let k_crate = ObjectKey::from_label("crate", 1);
 
         // Pick MUST refuse (wider than gripper, zero fallback!).
-        let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, k_crate), None);
+        let pick_rec =
+            kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, k_crate), None);
         assert_eq!(pick_rec.ok, 0);
         assert_eq!(pick_rec.fault.kind, FaultKind::UnreachablePose);
 
@@ -572,7 +638,10 @@ mod tests {
         let push_rec = kernel.execute_command(&mut backend, push_cmd, None);
         assert_eq!(push_rec.ok, 1, "push failed: {}", push_rec.fault);
         let bodies = backend.inspect_scene_bodies();
-        let crate_b = bodies.iter().find(|b| b.name_str() == "obj_wide_crate").unwrap();
+        let crate_b = bodies
+            .iter()
+            .find(|b| b.name_str() == "obj_wide_crate")
+            .unwrap();
         assert!(
             crate_b.center[1] > -0.01,
             "expected crate slid toward +Y, got pos={:?}",
@@ -591,14 +660,9 @@ mod tests {
             }),
             pour: None,
         };
-        let mut backend = MujocoBackend::new_benchmark(
-            RobotPreset::FrankaPanda,
-            &[],
-            &[],
-            &extras,
-            0.001,
-        )
-        .unwrap();
+        let mut backend =
+            MujocoBackend::new_benchmark(RobotPreset::FrankaPanda, &[], &[], &extras, 0.001)
+                .unwrap();
         let cfg = default_kernel_config(backend.spec().clone()).unwrap();
         let mut kernel = ManipulationKernel::new(cfg, 103).unwrap();
         let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(2048);
@@ -608,14 +672,20 @@ mod tests {
         kernel.execute_command(&mut backend, tag_cmd(cid, "drawer_handle", false), None);
 
         // Pass an approximate 0-deg hint [0, -1, 0]; online adaptation handles the real +18 deg rail!
-        let mut pull_cmd = make_cmd(CommandOp::PullArticulated, ObjectKey::from_label("drawer_handle", 1));
+        let mut pull_cmd = make_cmd(
+            CommandOp::PullArticulated,
+            ObjectKey::from_label("drawer_handle", 1),
+        );
         pull_cmd.cmd_id = 2;
         pull_cmd.target_axis = [0.0, -1.0, 0.0];
         pull_cmd.angle_rad = 0.11;
         let pull_rec = kernel.execute_command(&mut backend, pull_cmd, None);
         assert_eq!(pull_rec.ok, 1, "drawer pull failed: {}", pull_rec.fault);
         let slide = backend.joint_qpos("drawer_slide");
-        assert!(slide > 0.06, "expected drawer physically pulled open (>6cm), got {slide:.4}m");
+        assert!(
+            slide > 0.06,
+            "expected drawer physically pulled open (>6cm), got {slide:.4}m"
+        );
     }
 
     #[test]
@@ -628,14 +698,9 @@ mod tests {
                 n_beads: 8,
             }),
         };
-        let mut backend = MujocoBackend::new_benchmark(
-            RobotPreset::FrankaPanda,
-            &[],
-            &[],
-            &extras,
-            0.001,
-        )
-        .unwrap();
+        let mut backend =
+            MujocoBackend::new_benchmark(RobotPreset::FrankaPanda, &[], &[], &extras, 0.001)
+                .unwrap();
         let cfg = default_kernel_config(backend.spec().clone()).unwrap();
         let mut kernel = ManipulationKernel::new(cfg, 104).unwrap();
         let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(4096);
@@ -761,26 +826,40 @@ mod tests {
             bar_cl.centroid
         );
 
-        let tag_rec = kernel.execute_command(&mut backend, tag_cmd(bar_cl.cluster_id, "mystery_bar", false), None);
+        let tag_rec = kernel.execute_command(
+            &mut backend,
+            tag_cmd(bar_cl.cluster_id, "mystery_bar", false),
+            None,
+        );
         assert_eq!(tag_rec.ok, 1, "tag_cluster failed: {}", tag_rec.fault);
 
         // Human slides AND rotates the bar from +34 deg to -25 deg; pure depth re-locks it!
         backend
-            .simulate_human_nudge_pose("unknown_rotated_bar", [0.49, -0.09, 0.024], -25.0_f64.to_radians())
+            .simulate_human_nudge_pose(
+                "unknown_rotated_bar",
+                [0.49, -0.09, 0.024],
+                -25.0_f64.to_radians(),
+            )
             .unwrap();
         backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
 
         let bar_key = ObjectKey::from_label("mystery_bar", 1);
         let tracked = kernel.mem.objects.get(bar_key).unwrap();
         assert!(
-            (tracked.pos_world[0] - 0.49).abs() < 0.03 && (tracked.pos_world[1] + 0.09).abs() < 0.03,
+            (tracked.pos_world[0] - 0.49).abs() < 0.03
+                && (tracked.pos_world[1] + 0.09).abs() < 0.03,
             "depth tracker failed to re-lock moved bar: {:?}",
             tracked.pos_world
         );
 
         // Execute orientation-aware 1 kHz pick using ONLY depth-recovered pose & PCA yaw!
-        let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, bar_key), None);
-        assert_eq!(pick_rec.ok, 1, "depth-only rotated pick failed: {}", pick_rec.fault);
+        let pick_rec =
+            kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, bar_key), None);
+        assert_eq!(
+            pick_rec.ok, 1,
+            "depth-only rotated pick failed: {}",
+            pick_rec.fault
+        );
         let actual = backend
             .inspect_scene_bodies()
             .into_iter()
@@ -833,9 +912,27 @@ mod tests {
         backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
 
         // Tag peg, button, and catching bowl from live unlabeled clusters.
-        let peg_cl = kernel.mem.clusters.iter().find(|c| (c.centroid[1] + 0.14).abs() < 0.04).unwrap().cluster_id;
-        let btn_cl = kernel.mem.clusters.iter().find(|c| (c.centroid[1] - 0.02).abs() < 0.04).unwrap().cluster_id;
-        let bowl_cl = kernel.mem.clusters.iter().find(|c| (c.centroid[1] - 0.16).abs() < 0.04).unwrap().cluster_id;
+        let peg_cl = kernel
+            .mem
+            .clusters
+            .iter()
+            .find(|c| (c.centroid[1] + 0.14).abs() < 0.04)
+            .unwrap()
+            .cluster_id;
+        let btn_cl = kernel
+            .mem
+            .clusters
+            .iter()
+            .find(|c| (c.centroid[1] - 0.02).abs() < 0.04)
+            .unwrap()
+            .cluster_id;
+        let bowl_cl = kernel
+            .mem
+            .clusters
+            .iter()
+            .find(|c| (c.centroid[1] - 0.16).abs() < 0.04)
+            .unwrap()
+            .cluster_id;
         kernel.execute_command(&mut backend, tag_cmd(peg_cl, "red_peg", false), None);
         kernel.execute_command(&mut backend, tag_cmd(btn_cl, "button_pad", false), None);
         kernel.execute_command(&mut backend, tag_cmd(bowl_cl, "yellow_bowl", true), None);
@@ -850,7 +947,10 @@ mod tests {
         let bad_rec = kernel.execute_command(&mut backend, bad_carry, None);
         assert_eq!(bad_rec.ok, 0, "unreachable carry must refuse before motion");
         assert_eq!(bad_rec.fault.kind, FaultKind::UnreachablePose);
-        assert_eq!(kernel.last_trace.tick_count, 0, "dry-run refusal must send ZERO 1 kHz torques!");
+        assert_eq!(
+            kernel.last_trace.tick_count, 0,
+            "dry-run refusal must send ZERO 1 kHz torques!"
+        );
 
         // 2. Torque-sensed compliant `press` on button_pad.
         let mut press_cmd = make_cmd(CommandOp::Press, btn_key);
@@ -942,11 +1042,22 @@ mod tests {
             .objects
             .require_tracked(key, backend.state().timestamp_ns, max_age_ns)
             .expect("global visual_sig re-ID must preserve tracking across 40cm jump");
-        assert_eq!(slot.track_id, orig_track, "track_id must persist across relocation");
-        assert!((slot.pos_world[1] - 0.20).abs() < 0.025, "re-locked wrong pos: {:?}", slot.pos_world);
+        assert_eq!(
+            slot.track_id, orig_track,
+            "track_id must persist across relocation"
+        );
+        assert!(
+            (slot.pos_world[1] - 0.20).abs() < 0.025,
+            "re-locked wrong pos: {:?}",
+            slot.pos_world
+        );
 
         // Pick at the NEW relocated + rotated pose with ZERO VLM calls!
         let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, key), None);
-        assert_eq!(pick_rec.ok, 1, "pick after 40cm global re-ID failed: {}", pick_rec.fault);
+        assert_eq!(
+            pick_rec.ok, 1,
+            "pick after 40cm global re-ID failed: {}",
+            pick_rec.fault
+        );
     }
 }

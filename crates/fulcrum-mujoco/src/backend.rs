@@ -10,8 +10,8 @@ use crate::scene::{
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
 use fulcrum_memory::{
-    DepthPerceptionConfig, ObservedCluster, VisibilityGrid, WorldMemory, perceive_from_depth_frames,
-    rotate_vec_by_quat,
+    DepthPerceptionConfig, ObservedCluster, VisibilityGrid, WorldMemory,
+    perceive_from_depth_frames, rotate_vec_by_quat,
 };
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec};
@@ -389,12 +389,9 @@ impl MujocoBackend {
     }
 
     /// Load ANY external MuJoCo MJCF file on disk (auto-discovers DOF, links, wrist & fingers!).
-    pub fn from_xml_path(
-        xml_path: &Path,
-        ee_site: &str,
-        home_q: &[f64],
-    ) -> Result<Self, String> {
-        let c_path = CString::new(xml_path.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+    pub fn from_xml_path(xml_path: &Path, ee_site: &str, home_q: &[f64]) -> Result<Self, String> {
+        let c_path =
+            CString::new(xml_path.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
         let c_site = CString::new(ee_site).map_err(|e| e.to_string())?;
         let mut err_buf = [0 as c_char; 512];
         let ptr = unsafe {

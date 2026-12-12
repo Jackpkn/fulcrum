@@ -21,7 +21,9 @@ fn locate_mujoco_dir() -> PathBuf {
             return cand;
         }
     }
-    panic!("Could not locate MuJoCo C headers/dylib. Set MUJOCO_DIR to your mujoco package directory.");
+    panic!(
+        "Could not locate MuJoCo C headers/dylib. Set MUJOCO_DIR to your mujoco package directory."
+    );
 }
 
 fn main() {

@@ -52,7 +52,11 @@ pub fn analyze_cluster_affordance(pts: &[[f32; 3]], table_z: f32) -> ClusterAffo
         z_min = z_min.min(p[2]);
         z_max = z_max.max(p[2]);
     }
-    let base_z = if (z_min - table_z) < 0.055 { table_z } else { z_min };
+    let base_z = if (z_min - table_z) < 0.055 {
+        table_z
+    } else {
+        z_min
+    };
     let height = (z_max - base_z).max(1e-4);
     let span_x = (x_max - x_min).max(1e-4);
     let span_y = (y_max - y_min).max(1e-4);
@@ -305,7 +309,10 @@ pub fn analyze_cluster_affordance(pts: &[[f32; 3]], table_z: f32) -> ClusterAffo
         let mut col_z: HashMap<(i32, i32), (f32, [f32; 3])> = HashMap::new();
         let c_step = 0.012f32;
         for &p in pts {
-            let k = ((p[0] / c_step).floor() as i32, (p[1] / c_step).floor() as i32);
+            let k = (
+                (p[0] / c_step).floor() as i32,
+                (p[1] / c_step).floor() as i32,
+            );
             let e = col_z.entry(k).or_insert((f32::MIN, p));
             if p[2] > e.0 {
                 *e = (p[2], p);
@@ -342,7 +349,11 @@ pub fn analyze_cluster_affordance(pts: &[[f32; 3]], table_z: f32) -> ClusterAffo
                 }
                 let ridge_tangent = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
                 out.is_deformable_ridge = 1;
-                out.ridge_xyz = [best_p[0], best_p[1], (best_p[2] - 0.005).max(table_z + 0.008)];
+                out.ridge_xyz = [
+                    best_p[0],
+                    best_p[1],
+                    (best_p[2] - 0.005).max(table_z + 0.008),
+                ];
                 out.ridge_yaw_rad = ridge_tangent + std::f32::consts::FRAC_PI_2;
             }
         }
@@ -387,7 +398,11 @@ mod tests {
         for k in 0..48 {
             let ang = (k as f32) * std::f32::consts::TAU / 48.0;
             for iz in 1..=10 {
-                mug.push([0.040 * ang.cos(), 0.040 * ang.sin(), table_z + iz as f32 * 0.010]);
+                mug.push([
+                    0.040 * ang.cos(),
+                    0.040 * ang.sin(),
+                    table_z + iz as f32 * 0.010,
+                ]);
             }
         }
         // Add protruding handle along +Y (`y = 0.045..0.072`, `x = -0.006..0.006`).
@@ -397,8 +412,14 @@ mod tests {
             }
         }
         let aff_mug = analyze_cluster_affordance(&mug, table_z);
-        assert_eq!(aff_mug.is_hollow_open, 1, "open mug should be detected hollow: {aff_mug:?}");
-        assert_eq!(aff_mug.has_side_handle, 1, "mug C-handle should be detected: {aff_mug:?}");
+        assert_eq!(
+            aff_mug.is_hollow_open, 1,
+            "open mug should be detected hollow: {aff_mug:?}"
+        );
+        assert_eq!(
+            aff_mug.has_side_handle, 1,
+            "mug C-handle should be detected: {aff_mug:?}"
+        );
         assert!(aff_mug.handle_xyz[1] > 0.050);
 
         // 2. Closed solid soup can (same outer cylinder + solid flat top lid at z = table_z + 0.10).
@@ -413,7 +434,10 @@ mod tests {
             }
         }
         let aff_can = analyze_cluster_affordance(&can, table_z);
-        assert_eq!(aff_can.is_hollow_open, 0, "closed lid can must NOT be flagged hollow: {aff_can:?}");
+        assert_eq!(
+            aff_can.is_hollow_open, 0,
+            "closed lid can must NOT be flagged hollow: {aff_can:?}"
+        );
         assert_eq!(aff_can.has_side_handle, 0);
 
         // 3. Crumpled deformable towel (16 cm x 14 cm sheet with a 2.6 cm central wrinkle ridge along X).
@@ -427,7 +451,10 @@ mod tests {
             }
         }
         let aff_cloth = analyze_cluster_affordance(&cloth, table_z);
-        assert_eq!(aff_cloth.is_deformable_ridge, 1, "wrinkled cloth ridge must be detected: {aff_cloth:?}");
+        assert_eq!(
+            aff_cloth.is_deformable_ridge, 1,
+            "wrinkled cloth ridge must be detected: {aff_cloth:?}"
+        );
         assert!(aff_cloth.ridge_xyz[1].abs() < 0.015);
 
         // 4. Curved C-arc banana (`18 cm` chord, `4 cm` waist thickness, `3.2 cm` concave arch offset).
@@ -443,7 +470,10 @@ mod tests {
             }
         }
         let aff_banana = analyze_cluster_affordance(&banana, table_z);
-        assert_eq!(aff_banana.has_curved_spine, 1, "C-curved banana spine must be detected: {aff_banana:?}");
+        assert_eq!(
+            aff_banana.has_curved_spine, 1,
+            "C-curved banana spine must be detected: {aff_banana:?}"
+        );
         assert!(
             (aff_banana.spine_xyz[0] + 0.022).abs() < 0.008,
             "spine_xyz must land on true waist (-0.022), NOT empty-air OBB center: {aff_banana:?}"
@@ -466,8 +496,14 @@ mod tests {
             }
         }
         let aff_plate = analyze_cluster_affordance(&plate, table_z);
-        assert_eq!(aff_plate.is_thin_plate, 1, "flared-lip plate must be detected: {aff_plate:?}");
-        assert_eq!(aff_plate.is_deformable_ridge, 0, "plate must not be misclassified as wrinkled cloth");
+        assert_eq!(
+            aff_plate.is_thin_plate, 1,
+            "flared-lip plate must be detected: {aff_plate:?}"
+        );
+        assert_eq!(
+            aff_plate.is_deformable_ridge, 0,
+            "plate must not be misclassified as wrinkled cloth"
+        );
         assert!(aff_plate.plate_tilt_rad >= 0.36 && aff_plate.plate_tilt_rad <= 0.52);
     }
 }

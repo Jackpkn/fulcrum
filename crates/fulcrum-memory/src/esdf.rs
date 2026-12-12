@@ -92,12 +92,7 @@ impl SparseEsdf {
 
     /// Rebuild sparse occupied voxels from a live 3D point cloud, tagging each voxel with its
     /// owning `ObjectSlot` (if it lies inside an active object OBB) or `ObjectKey::EMPTY` (scene clutter).
-    pub fn update_from_cloud(
-        &mut self,
-        cloud: &PointCloudSoA,
-        slots: &[ObjectSlot],
-        now_ns: u64,
-    ) {
+    pub fn update_from_cloud(&mut self, cloud: &PointCloudSoA, slots: &[ObjectSlot], now_ns: u64) {
         self.occupied.clear();
         for i in 0..cloud.len() {
             let p = [cloud.x[i], cloud.y[i], cloud.z[i]];
@@ -202,7 +197,13 @@ impl SparseEsdf {
     /// (plus the ownership pad) to `owner`. Called at grasp time with the attached payload volume:
     /// unowned measurements inside the payload are the payload itself (partial-view OBB misfit).
     /// Voxels owned by other tracked objects are never reassigned.
-    pub fn claim_unowned_within_capsule(&mut self, a: [f32; 3], b: [f32; 3], radius_m: f32, owner: ObjectKey) -> usize {
+    pub fn claim_unowned_within_capsule(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        radius_m: f32,
+        owner: ObjectKey,
+    ) -> usize {
         let r = radius_m + self.ownership_pad;
         let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
@@ -242,11 +243,7 @@ impl SparseEsdf {
     ///   - 3-sigma measurement inflation `3 * sigma * (1/conf - 1)` when `confidence < 1`,
     ///   - one voxel of occlusion uncertainty while `Occluded` or `MovedUnconfirmed`.
     /// Returns `0.0` for a fresh, stationary, high-confidence visible object.
-    pub fn object_uncertainty_margin_m(
-        slot: &ObjectSlot,
-        now_ns: u64,
-        cfg: &SpatialConfig,
-    ) -> f32 {
+    pub fn object_uncertainty_margin_m(slot: &ObjectSlot, now_ns: u64, cfg: &SpatialConfig) -> f32 {
         let dt_s = now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9;
         let speed = (slot.vel_world[0] * slot.vel_world[0]
             + slot.vel_world[1] * slot.vel_world[1]

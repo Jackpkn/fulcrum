@@ -26,8 +26,16 @@ fn conservative_swept_verifier_catches_thin_obstacle_without_tunneling() {
     obs.strict
         .push([ee_mid.x as f32, ee_mid.y as f32, ee_mid.z as f32]);
 
-    assert!(verifier.check_config(&backend, &q_a, &obs, None, &cfg.spatial).is_ok());
-    assert!(verifier.check_config(&backend, &q_b, &obs, None, &cfg.spatial).is_ok());
+    assert!(
+        verifier
+            .check_config(&backend, &q_a, &obs, None, &cfg.spatial)
+            .is_ok()
+    );
+    assert!(
+        verifier
+            .check_config(&backend, &q_b, &obs, None, &cfg.spatial)
+            .is_ok()
+    );
 
     let err = verifier
         .verify_segment(&backend, &q_a, &q_b, &obs, None, &cfg.spatial)
@@ -88,7 +96,13 @@ fn safety_shield_brakes_before_surprise_obstacle_and_uncertainty_inflates_margin
     // Surprise obstacle directly ahead of gripper palm: shield must brake before contact.
     cloud.clear();
     mem.esdf.update_from_cloud(&cloud, &[], st0.timestamp_ns);
-    let mut shield = SafetyShield::arm(&mem, ObstacleScope::default(), None, &backend, &mut verifier);
+    let mut shield = SafetyShield::arm(
+        &mem,
+        ObstacleScope::default(),
+        None,
+        &backend,
+        &mut verifier,
+    );
     cloud.push([
         (fk0.ee_pos.x + 0.065) as f32,
         fk0.ee_pos.y as f32,
@@ -134,7 +148,10 @@ fn safety_shield_brakes_before_surprise_obstacle_and_uncertainty_inflates_margin
         backend.step_torque(&tau, cfg.robot.gripper_max_width_m);
     }
     assert!(intervened && shield.interventions > 0);
-    assert!(min_dist_m > 0.0, "arm penetrated surprise obstacle: min_dist={min_dist_m:.4}m");
+    assert!(
+        min_dist_m > 0.0,
+        "arm penetrated surprise obstacle: min_dist={min_dist_m:.4}m"
+    );
 
     let base_c = cfg.spatial.safety_clearance_m;
     mem.skills.record_contact_fault(

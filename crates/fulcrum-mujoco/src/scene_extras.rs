@@ -91,8 +91,24 @@ pub fn build_extras_xml(extras: &SceneExtras) -> String {
     }
 
     if let Some(p) = extras.pour {
-        let pitcher_walls = hollow_staves_xml("pitcher", 0.022, 0.003, 0.062, 0.006, 12, [0.14, 0.44, 0.92, 1.0]);
-        let bowl_walls = hollow_staves_xml("bowl", 0.064, 0.004, 0.044, 0.006, 14, [0.95, 0.80, 0.14, 1.0]);
+        let pitcher_walls = hollow_staves_xml(
+            "pitcher",
+            0.022,
+            0.003,
+            0.062,
+            0.006,
+            12,
+            [0.14, 0.44, 0.92, 1.0],
+        );
+        let bowl_walls = hollow_staves_xml(
+            "bowl",
+            0.064,
+            0.004,
+            0.044,
+            0.006,
+            14,
+            [0.95, 0.80, 0.14, 1.0],
+        );
         xml.push_str(&format!(
             r#"    <body name="obj_blue_pitcher" pos="{px:.4} {py:.4} 0.0005">
       <freejoint name="free_blue_pitcher"/>
@@ -109,7 +125,12 @@ pub fn build_extras_xml(extras: &SceneExtras) -> String {
             bx = p.bowl_pos[0],
             by = p.bowl_pos[1],
         ));
-        let offsets = [(-0.007, -0.007), (0.007, -0.007), (-0.007, 0.007), (0.007, 0.007)];
+        let offsets = [
+            (-0.007, -0.007),
+            (0.007, -0.007),
+            (-0.007, 0.007),
+            (0.007, 0.007),
+        ];
         for k in 0..p.n_beads {
             let layer = k / 4;
             let (ox, oy) = offsets[k % 4];

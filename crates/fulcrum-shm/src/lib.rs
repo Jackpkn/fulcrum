@@ -16,7 +16,8 @@ mod tests {
 
     #[test]
     fn shm_seqlock_and_ring_sub_microsecond_roundtrip() {
-        let path = std::env::temp_dir().join(format!("fulcrum_shm_test_{}.bin", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("fulcrum_shm_test_{}.bin", std::process::id()));
         let server = ShmBus::create(&path, true).expect("create shm");
         let client = ShmBus::attach(&path).expect("attach shm");
 
@@ -57,6 +58,9 @@ mod tests {
         assert_eq!(tsnap.write_seq, 1);
         assert_eq!(tsnap.traces[0].cmd_id, 99);
         assert_eq!(tsnap.traces[0].fault_link_str(), "hand");
-        assert!(avg_ns < 5_000, "expected sub-5us roundtrip, got {avg_ns} ns");
+        assert!(
+            avg_ns < 5_000,
+            "expected sub-5us roundtrip, got {avg_ns} ns"
+        );
     }
 }

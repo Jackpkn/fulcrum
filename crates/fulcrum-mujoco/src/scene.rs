@@ -73,7 +73,13 @@ fn build_objects_xml(objects: &[SceneObjectSpec], yaws_rad: &[f64]) -> String {
 }
 
 pub fn build_workcell_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
-    build_workcell_xml_full(RobotPreset::FrankaPanda, objects, &[], &SceneExtras::default(), dt_s)
+    build_workcell_xml_full(
+        RobotPreset::FrankaPanda,
+        objects,
+        &[],
+        &SceneExtras::default(),
+        dt_s,
+    )
 }
 
 pub fn build_workcell_xml_for(

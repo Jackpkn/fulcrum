@@ -217,8 +217,16 @@ fn seg_seg_dist_sq(a0: [f32; 3], a1: [f32; 3], b0: [f32; 3], b1: [f32; 3]) -> f3
         }
     }
 
-    let sc = if sn.abs() < 1e-8 || sd.abs() < 1e-8 { 0.0 } else { sn / sd };
-    let tc = if tn.abs() < 1e-8 || td.abs() < 1e-8 { 0.0 } else { tn / td };
+    let sc = if sn.abs() < 1e-8 || sd.abs() < 1e-8 {
+        0.0
+    } else {
+        sn / sd
+    };
+    let tc = if tn.abs() < 1e-8 || td.abs() < 1e-8 {
+        0.0
+    } else {
+        tn / td
+    };
     let dx = w[0] + sc * u[0] - tc * v[0];
     let dy = w[1] + sc * u[1] - tc * v[1];
     let dz = w[2] + sc * u[2] - tc * v[2];
@@ -429,7 +437,8 @@ mod tests {
             cloud.push([0.80, -0.30 + k as f32 * 0.01, 0.05]);
         }
         let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-        let (count, centroid) = count_points_in_obb(&cloud, [0.41, 0.10, 0.05], eye, [0.03, 0.03, 0.03]);
+        let (count, centroid) =
+            count_points_in_obb(&cloud, [0.41, 0.10, 0.05], eye, [0.03, 0.03, 0.03]);
         assert_eq!(count, 10);
         assert!((centroid[0] - 0.409).abs() < 1e-3);
     }

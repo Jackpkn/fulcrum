@@ -5,8 +5,8 @@
 use clap::Parser;
 use fulcrum_control::{ManipulationKernel, RobotBackend};
 use fulcrum_mujoco::{
-    DrawerSpec, MujocoBackend, PerceptionMode, PourSpec, RobotPreset, SceneExtras,
-    SceneObjectSpec, default_kernel_config,
+    DrawerSpec, MujocoBackend, PerceptionMode, PourSpec, RobotPreset, SceneExtras, SceneObjectSpec,
+    default_kernel_config,
 };
 use fulcrum_shm::ShmBus;
 use fulcrum_types::{MaterialClass, TraceSummaryJson};
@@ -17,7 +17,10 @@ use std::thread;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "fulcrum_daemon", about = "Fulcrum 1 kHz Robotics Kernel over Zero-Copy Shared Memory")]
+#[command(
+    name = "fulcrum_daemon",
+    about = "Fulcrum 1 kHz Robotics Kernel over Zero-Copy Shared Memory"
+)]
 struct Args {
     /// Path to POSIX memory-mapped Blackboard file.
     #[arg(long, default_value = "/tmp/fulcrum_bus.shm")]
@@ -168,7 +171,9 @@ fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, 
     if seed != 0 {
         let mut s = seed;
         let mut next_f = || {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((s >> 33) as f64) / ((1u64 << 31) as f64) - 0.5
         };
         for i in 0..objs.len() {
@@ -205,7 +210,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.perception.to_ascii_lowercase().as_str() {
         "rgbd" | "depth" => backend.set_perception_mode(PerceptionMode::DepthRaycast),
         "oracle" => backend.set_perception_mode(PerceptionMode::SimOracle),
-        other => return Err(format!("unknown --perception mode '{other}' (expected 'rgbd' or 'oracle')").into()),
+        other => {
+            return Err(format!(
+                "unknown --perception mode '{other}' (expected 'rgbd' or 'oracle')"
+            )
+            .into());
+        }
     }
     backend.set_realtime_scale(args.realtime_scale);
     std::fs::write(&args.export_xml, backend.model_xml())?;

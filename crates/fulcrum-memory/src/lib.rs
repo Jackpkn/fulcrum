@@ -19,13 +19,15 @@ pub use perception::{
     fulcrum_rgbd_extract_multiview, localize_from_masks, perceive_from_depth_frames,
     sample_cluster_rgb, sample_cluster_rgb_stats,
 };
-pub use registry::{ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat};
+pub use registry::{
+    ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat,
+};
 pub use skill_cache::SkillCache;
-pub use visibility::VisibilityGrid;
 pub use tracker::{
     LiveDisturbanceTracker, ObservedCluster, compute_shape_signature, compute_visual_signature,
     compute_visual_signature_with_contrast, signature_l2, sort3_extents_desc,
 };
+pub use visibility::VisibilityGrid;
 
 use fulcrum_shm::{ClusterTableSnapshot, ShmBus};
 use fulcrum_simd::PointCloudSoA;
@@ -130,7 +132,8 @@ impl WorldMemory {
                 let size_err = (obs.half_extents[0] - pc.half_extents[0]).abs()
                     + (obs.half_extents[1] - pc.half_extents[1]).abs()
                     + (obs.half_extents[2] - pc.half_extents[2]).abs();
-                let scale = (pc.half_extents[0] + pc.half_extents[1] + pc.half_extents[2]).max(1e-3);
+                let scale =
+                    (pc.half_extents[0] + pc.half_extents[1] + pc.half_extents[2]).max(1e-3);
                 if size_err > 1.0 * scale {
                     continue;
                 }
@@ -244,7 +247,8 @@ mod tests {
 
     #[test]
     fn system2_reacquires_human_moved_and_rotated_object_without_waking_vlm() {
-        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 200_000_000).unwrap();
+        let cfg =
+            SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 200_000_000).unwrap();
         let mut mem = WorldMemory::new(cfg);
         mem.esdf.set_table_z(0.0);
 
@@ -269,7 +273,16 @@ mod tests {
 
         // VLM visually tags cluster [1] -> binds live geometry with zero hardcoded coordinates!
         let key = mem
-            .tag_cluster(1, "ceramic_mug", 1, MaterialClass::Ceramic, 0.7, true, false, 10_000_000)
+            .tag_cluster(
+                1,
+                "ceramic_mug",
+                1,
+                MaterialClass::Ceramic,
+                0.7,
+                true,
+                false,
+                10_000_000,
+            )
             .unwrap();
         assert_eq!(mem.clusters[0].tagged_key, key);
 
@@ -293,9 +306,16 @@ mod tests {
         let relocated = mem.tick(&cloud, &clusters, 30_000_000, None);
         assert_eq!(relocated.len(), 1);
         assert_eq!(relocated[0].0, key);
-        let slot = mem.objects.require_tracked(key, 30_000_000, cfg.tracking_max_age_ns).unwrap();
+        let slot = mem
+            .objects
+            .require_tracked(key, 30_000_000, cfg.tracking_max_age_ns)
+            .unwrap();
         assert!((slot.pos_world[1] - 0.14).abs() < 1e-4);
-        assert!((slot.quat_world[3] - q45[3]).abs() < 1e-3, "orientation not updated: {:?}", slot.quat_world);
+        assert!(
+            (slot.quat_world[3] - q45[3]).abs() < 1e-3,
+            "orientation not updated: {:?}",
+            slot.quat_world
+        );
         assert_eq!(slot.visibility, VisibilityState::Visible as u8);
         assert_eq!(mem.clusters[0].cluster_id, 1);
         assert_eq!(mem.clusters[0].tagged_key, key);
@@ -303,7 +323,8 @@ mod tests {
 
     #[test]
     fn vanished_object_triggers_fail_fast_tracking_lost() {
-        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
+        let cfg =
+            SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
         let mut mem = WorldMemory::new(cfg);
         let key = mem
             .objects
@@ -332,7 +353,8 @@ mod tests {
 
     #[test]
     fn global_visual_sig_reidentifies_45cm_workspace_jump_without_vlm() {
-        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
+        let cfg =
+            SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
         let mut mem = WorldMemory::new(cfg);
         let key = mem
             .objects
@@ -373,14 +395,18 @@ mod tests {
         let relocated = mem.tick(&cloud, &clusters, 40_000_000, None);
         assert_eq!(relocated.len(), 1);
         assert_eq!(relocated[0].0, key);
-        let slot = mem.objects.require_tracked(key, 40_000_000, cfg.tracking_max_age_ns).unwrap();
+        let slot = mem
+            .objects
+            .require_tracked(key, 40_000_000, cfg.tracking_max_age_ns)
+            .unwrap();
         assert_eq!(slot.track_id, orig_track);
         assert!((slot.pos_world[1] - 0.24).abs() < 1e-4);
     }
 
     #[test]
     fn global_signature_refuses_ambiguous_identical_clones() {
-        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
+        let cfg =
+            SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
         let mut mem = WorldMemory::new(cfg);
         let key = mem
             .objects
@@ -425,7 +451,8 @@ mod tests {
 
     #[test]
     fn rgb_visual_sig_separates_identical_size_different_color_swap_45cm() {
-        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
+        let cfg =
+            SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 100_000_000).unwrap();
         let mut mem = WorldMemory::new(cfg);
 
         // Two IDENTICALLY-SIZED cans: red soup vs blue beans.
@@ -447,13 +474,41 @@ mod tests {
             },
         ];
         mem.tick(&cloud0, &obs0, 10_000_000, None);
-        let red_id = mem.clusters.iter().find(|c| c.centroid[1] < 0.0).unwrap().cluster_id;
-        let blue_id = mem.clusters.iter().find(|c| c.centroid[1] > 0.0).unwrap().cluster_id;
+        let red_id = mem
+            .clusters
+            .iter()
+            .find(|c| c.centroid[1] < 0.0)
+            .unwrap()
+            .cluster_id;
+        let blue_id = mem
+            .clusters
+            .iter()
+            .find(|c| c.centroid[1] > 0.0)
+            .unwrap()
+            .cluster_id;
         let red_key = mem
-            .tag_cluster(red_id, "red_can", 1, MaterialClass::Metal, 0.2, false, false, 10_000_000)
+            .tag_cluster(
+                red_id,
+                "red_can",
+                1,
+                MaterialClass::Metal,
+                0.2,
+                false,
+                false,
+                10_000_000,
+            )
             .unwrap();
         let blue_key = mem
-            .tag_cluster(blue_id, "blue_can", 1, MaterialClass::Metal, 0.2, false, false, 10_000_000)
+            .tag_cluster(
+                blue_id,
+                "blue_can",
+                1,
+                MaterialClass::Metal,
+                0.2,
+                false,
+                false,
+                10_000_000,
+            )
             .unwrap();
         let red_tid = mem.objects.get(red_key).unwrap().track_id;
         let blue_tid = mem.objects.get(blue_key).unwrap().track_id;
@@ -476,11 +531,25 @@ mod tests {
             },
         ];
         mem.tick(&cloud0, &swapped, 40_000_000, None);
-        let r_slot = mem.objects.require_tracked(red_key, 40_000_000, cfg.tracking_max_age_ns).unwrap();
-        let b_slot = mem.objects.require_tracked(blue_key, 40_000_000, cfg.tracking_max_age_ns).unwrap();
+        let r_slot = mem
+            .objects
+            .require_tracked(red_key, 40_000_000, cfg.tracking_max_age_ns)
+            .unwrap();
+        let b_slot = mem
+            .objects
+            .require_tracked(blue_key, 40_000_000, cfg.tracking_max_age_ns)
+            .unwrap();
         assert_eq!(r_slot.track_id, red_tid);
         assert_eq!(b_slot.track_id, blue_tid);
-        assert!((r_slot.pos_world[1] - 0.22).abs() < 1e-4, "red_can should re-lock to +0.22, got {:?}", r_slot.pos_world);
-        assert!((b_slot.pos_world[1] + 0.22).abs() < 1e-4, "blue_can should re-lock to -0.22, got {:?}", b_slot.pos_world);
+        assert!(
+            (r_slot.pos_world[1] - 0.22).abs() < 1e-4,
+            "red_can should re-lock to +0.22, got {:?}",
+            r_slot.pos_world
+        );
+        assert!(
+            (b_slot.pos_world[1] + 0.22).abs() < 1e-4,
+            "blue_can should re-lock to -0.22, got {:?}",
+            b_slot.pos_world
+        );
     }
 }

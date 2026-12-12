@@ -113,7 +113,12 @@ pub fn signature_l2(a: &[f32; 8], b: &[f32; 8]) -> f32 {
 }
 
 #[inline]
-fn smooth_velocity(prev_vel: [f32; 3], prev_pos: [f32; 3], new_pos: [f32; 3], dt_s: f32) -> [f32; 3] {
+fn smooth_velocity(
+    prev_vel: [f32; 3],
+    prev_pos: [f32; 3],
+    new_pos: [f32; 3],
+    dt_s: f32,
+) -> [f32; 3] {
     let alpha = 0.45f32;
     let mut out = [0.0f32; 3];
     for axis in 0..3 {
@@ -198,7 +203,9 @@ impl LiveDisturbanceTracker {
                     clusters,
                     &cluster_sigs,
                     &used_cluster,
-                    cfg.disturbance_reacquire_radius_m.min(0.14).max(cfg.tracker_assoc_radius_m),
+                    cfg.disturbance_reacquire_radius_m
+                        .min(0.14)
+                        .max(cfg.tracker_assoc_radius_m),
                 ) {
                     used_cluster[ci] = true;
                     let c = clusters[ci];
@@ -419,8 +426,10 @@ mod tests {
         assert!(signature_l2(&s_up, &s_fy) < 1e-6);
 
         // Chromatic contrast distinguishes patterned vs solid object with identical mean RGB & size.
-        let s_solid = compute_visual_signature_with_contrast([0.3, 0.0, 0.08], upright, rgb, Some(0.02));
-        let s_patterned = compute_visual_signature_with_contrast([0.3, 0.0, 0.08], upright, rgb, Some(0.32));
+        let s_solid =
+            compute_visual_signature_with_contrast([0.3, 0.0, 0.08], upright, rgb, Some(0.02));
+        let s_patterned =
+            compute_visual_signature_with_contrast([0.3, 0.0, 0.08], upright, rgb, Some(0.32));
         assert!(signature_l2(&s_solid, &s_patterned) > 0.04);
     }
 }

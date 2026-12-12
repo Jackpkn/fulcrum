@@ -74,16 +74,17 @@ pub fn estimate_table_z(cloud: &PointCloudSoA, bin_size_m: f32) -> Option<f32> {
             n += 1;
         }
     }
-    if n > 0 { Some((sum / n as f64) as f32) } else { Some(lo + 0.5 * bin) }
+    if n > 0 {
+        Some((sum / n as f64) as f32)
+    } else {
+        Some(lo + 0.5 * bin)
+    }
 }
 
 /// Fit an oriented 3D bounding box (centroid, 2D PCA yaw quaternion, half-extents) to `pts`.
 /// Applies physically grounded tabletop completion down to `table_z` when single-view depth
 /// only sees an object's top/side surfaces.
-pub fn fit_oriented_cluster(
-    pts: &[[f32; 3]],
-    table_z: f32,
-) -> Option<ObservedCluster> {
+pub fn fit_oriented_cluster(pts: &[[f32; 3]], table_z: f32) -> Option<ObservedCluster> {
     if pts.len() < 4 {
         return None;
     }
@@ -225,8 +226,7 @@ pub fn sample_cluster_rgb_stats(
     let var = samples
         .iter()
         .map(|c| {
-            ((c[0] - mean[0]).powi(2) + (c[1] - mean[1]).powi(2) + (c[2] - mean[2]).powi(2))
-                as f64
+            ((c[0] - mean[0]).powi(2) + (c[1] - mean[1]).powi(2) + (c[2] - mean[2]).powi(2)) as f64
                 / 3.0
         })
         .sum::<f64>()
@@ -272,7 +272,10 @@ fn split_touching_color_plateaus(
         let Some(rgb) = sample_point_rgb(p, rgb_u8, cam) else {
             return vec![comp_pts.to_vec()];
         };
-        let key = ((p[0] * inv_col).floor() as i32, (p[1] * inv_col).floor() as i32);
+        let key = (
+            (p[0] * inv_col).floor() as i32,
+            (p[1] * inv_col).floor() as i32,
+        );
         let entry = cols.entry(key).or_insert(([0.0; 3], 0, Vec::new()));
         entry.0[0] += rgb[0];
         entry.0[1] += rgb[1];
@@ -329,7 +332,11 @@ fn split_touching_color_plateaus(
         let inv = 1.0 / (col_cnt.max(1) as f64);
         parts.push((
             pts,
-            [(rgb_acc[0] * inv) as f32, (rgb_acc[1] * inv) as f32, (rgb_acc[2] * inv) as f32],
+            [
+                (rgb_acc[0] * inv) as f32,
+                (rgb_acc[1] * inv) as f32,
+                (rgb_acc[2] * inv) as f32,
+            ],
         ));
     }
 
@@ -386,7 +393,10 @@ fn split_side_by_side_height_regimes(
     let mut cols: HashMap<(i32, i32), (f32, Vec<[f32; 3]>)> = HashMap::new();
     let mut z_peak = table_z;
     for &p in comp_pts {
-        let key = ((p[0] * inv_col).floor() as i32, (p[1] * inv_col).floor() as i32);
+        let key = (
+            (p[0] * inv_col).floor() as i32,
+            (p[1] * inv_col).floor() as i32,
+        );
         let entry = cols.entry(key).or_insert((f32::MIN, Vec::new()));
         if p[2] > entry.0 {
             entry.0 = p[2];
@@ -602,7 +612,10 @@ pub fn extract_foreground_clusters_rgb(
                 }
                 if let Some(mut cl) = fit_oriented_cluster(&sub_pts, table_z) {
                     // Reject background walls/fixtures wider than 45 cm across a single axis.
-                    if cl.half_extents[0] < 0.24 && cl.half_extents[1] < 0.24 && cl.half_extents[2] < 0.24 {
+                    if cl.half_extents[0] < 0.24
+                        && cl.half_extents[1] < 0.24
+                        && cl.half_extents[2] < 0.24
+                    {
                         if let Some((rgb_u8, cam)) = rgb_cam {
                             cl.mean_rgb = sample_cluster_rgb(&sub_pts, rgb_u8, cam);
                         }
@@ -771,8 +784,16 @@ fn extract_rich_clusters_c(
         if comp_pts.len() < cfg.min_cluster_pts as usize {
             continue;
         }
-        for h_pts in split_side_by_side_height_regimes(&comp_pts, tz, cell, cfg.min_cluster_pts as usize) {
-            for sub_pts in split_touching_color_plateaus(&h_pts, tz, cell, cfg.min_cluster_pts as usize, rgb_cam) {
+        for h_pts in
+            split_side_by_side_height_regimes(&comp_pts, tz, cell, cfg.min_cluster_pts as usize)
+        {
+            for sub_pts in split_touching_color_plateaus(
+                &h_pts,
+                tz,
+                cell,
+                cfg.min_cluster_pts as usize,
+                rgb_cam,
+            ) {
                 if sub_pts.len() < cfg.min_cluster_pts as usize {
                     continue;
                 }
@@ -876,12 +897,7 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
     let tz = caller_tz
         .or_else(|| estimate_table_z(&cloud, 0.008))
         .unwrap_or(cfg.ws_min[2]);
-    let clusters = extract_rich_clusters_c(
-        &cloud,
-        tz,
-        &cfg,
-        rgb_slice.map(|s| (s, &cam_spec)),
-    );
+    let clusters = extract_rich_clusters_c(&cloud, tz, &cfg, rgb_slice.map(|s| (s, &cam_spec)));
     if !out_table_z.is_null() {
         unsafe {
             *out_table_z = tz;
@@ -938,7 +954,11 @@ pub extern "C" fn fulcrum_rgbd_extract_multiview(
         let s = unsafe { std::slice::from_raw_parts(cur_arm_caps, (n_cur_caps as usize) * 7) };
         for i in 0..(n_cur_caps as usize) {
             let b = i * 7;
-            cur_set.push([s[b], s[b + 1], s[b + 2]], [s[b + 3], s[b + 4], s[b + 5]], s[b + 6]);
+            cur_set.push(
+                [s[b], s[b + 1], s[b + 2]],
+                [s[b + 3], s[b + 4], s[b + 5]],
+                s[b + 6],
+            );
         }
     }
 
@@ -1047,7 +1067,11 @@ pub extern "C" fn fulcrum_check_capsules_against_depth_cloud(
         let s = unsafe { std::slice::from_raw_parts(cur_arm_caps, (n_cur_caps as usize) * 7) };
         for i in 0..(n_cur_caps as usize) {
             let b = i * 7;
-            cur_set.push([s[b], s[b + 1], s[b + 2]], [s[b + 3], s[b + 4], s[b + 5]], s[b + 6]);
+            cur_set.push(
+                [s[b], s[b + 1], s[b + 2]],
+                [s[b + 3], s[b + 4], s[b + 5]],
+                s[b + 6],
+            );
         }
     }
 
@@ -1098,7 +1122,11 @@ pub extern "C" fn fulcrum_check_capsules_against_depth_cloud(
     let qs = unsafe { std::slice::from_raw_parts(query_caps, (n_query_caps as usize) * 7) };
     for i in 0..(n_query_caps as usize) {
         let b = i * 7;
-        q_set.push([qs[b], qs[b + 1], qs[b + 2]], [qs[b + 3], qs[b + 4], qs[b + 5]], qs[b + 6]);
+        q_set.push(
+            [qs[b], qs[b + 1], qs[b + 2]],
+            [qs[b + 3], qs[b + 4], qs[b + 5]],
+            qs[b + 6],
+        );
     }
     let (min_d, worst) = cloud_capsules_min_dist(&cloud, &q_set);
     if !out_worst_capsule.is_null() {
@@ -1145,7 +1173,11 @@ mod tests {
             }
         }
         let split = extract_foreground_clusters(&cloud, table_z, &cfg);
-        assert_eq!(split.len(), 2, "touching mug and plate must split into 2 clusters: {split:?}");
+        assert_eq!(
+            split.len(),
+            2,
+            "touching mug and plate must split into 2 clusters: {split:?}"
+        );
 
         // Case 2: Concentric hollow basket (16 cm outer tall rim + 11 cm flat interior floor) stays 1 cluster.
         let mut basket = PointCloudSoA::default();
@@ -1167,7 +1199,11 @@ mod tests {
             }
         }
         let basket_cl = extract_foreground_clusters(&basket, table_z, &cfg);
-        assert_eq!(basket_cl.len(), 1, "concentric hollow basket must stay 1 intact cluster: {basket_cl:?}");
+        assert_eq!(
+            basket_cl.len(),
+            1,
+            "concentric hollow basket must stay 1 intact cluster: {basket_cl:?}"
+        );
     }
 
     #[test]
@@ -1223,12 +1259,8 @@ mod tests {
                 }
             }
         }
-        let split_cans = extract_foreground_clusters_rgb(
-            &cans_cloud,
-            table_z,
-            &cfg,
-            Some((&rgb_cans, &cam)),
-        );
+        let split_cans =
+            extract_foreground_clusters_rgb(&cans_cloud, table_z, &cfg, Some((&rgb_cans, &cam)));
         assert_eq!(
             split_cans.len(),
             2,
@@ -1252,12 +1284,8 @@ mod tests {
                 mug_cloud.push([0.042 * ang.cos(), 0.042 * ang.sin(), iz as f32 * 0.008]);
             }
         }
-        let single_mug = extract_foreground_clusters_rgb(
-            &mug_cloud,
-            table_z,
-            &cfg,
-            Some((&rgb_mug, &cam)),
-        );
+        let single_mug =
+            extract_foreground_clusters_rgb(&mug_cloud, table_z, &cfg, Some((&rgb_mug, &cam)));
         assert_eq!(
             single_mug.len(),
             1,
