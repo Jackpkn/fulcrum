@@ -230,3 +230,40 @@ def test_trace_driven_microbench_and_rsi_evolution_gate(tmp_path: Path) -> None:
         f"\n[RSI] microbench carry SR={report.success_rate*100:.0f}% "
         f"(p99_tick={report.mean_tick_p99_us:.0f}us) | Eq.(1) evolution & safety gate OK"
     )
+
+
+def test_stall_at_joint_limit_recovers_posture_before_reporting_collision() -> None:
+    """A stalled Cartesian move with a joint pinned at its limit is a posture trap: recover the posture and
+    retry, and only report a stall once the retry also stalls."""
+    import numpy as np
+
+    from agent.platforms.libero_adapter import LiberoAdapter
+
+    class _Stub(LiberoAdapter):
+        def __init__(self) -> None:  # bypass the simulator setup; only the motion control flow is under test
+            self._env_done = False
+            self.tracks = 0
+            self.reposture_calls = 0
+
+        def _track_cartesian(self, target_xyz, **_kw):  # type: ignore[override]
+            self.tracks += 1
+            return (False, True) if self.tracks == 1 else (True, False)
+
+        def _arm_at_joint_limit(self) -> bool:  # type: ignore[override]
+            return True
+
+        def _reposture(self, *_args) -> bool:  # type: ignore[override]
+            self.reposture_calls += 1
+            return True
+
+    stub = _Stub()
+    reached, stalled = stub._move_cartesian(np.zeros(3), tol_m=0.012)
+    assert (reached, stalled) == (True, False)
+    assert stub.reposture_calls == 1 and stub.tracks == 2
+
+    # Not at a joint limit: the stall is reported as before, without a posture recovery.
+    stub2 = _Stub()
+    stub2.tracks = 0
+    stub2._arm_at_joint_limit = lambda: False  # type: ignore[method-assign]
+    assert stub2._move_cartesian(np.zeros(3), tol_m=0.012) == (False, True)
+    assert stub2.reposture_calls == 0

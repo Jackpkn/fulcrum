@@ -466,7 +466,11 @@ class LiberoAdapter(PlatformAdapter):
         max_step_speed: float | None = None,
         check_mid_transit_slip: bool = False,
     ) -> tuple[bool, bool]:
-        """Cartesian move; if it ends short with a joint pinned at its limit, recover the posture once and retry."""
+        """Cartesian move; if it ends short with a joint pinned at its limit, recover the posture once and retry.
+
+        A stall with a joint at its limit is a posture trap, not a contact: the hand cannot close the last few
+        centimetres without the elbow moving, so it is recovered before a stall is reported as a collision.
+        """
         kw = {
             "target_yaw_rad": target_yaw_rad, "target_tilt_deg": target_tilt_deg,
             "target_tilt_dir_rad": target_tilt_dir_rad, "max_steps": max_steps, "tol_m": tol_m,
@@ -474,7 +478,7 @@ class LiberoAdapter(PlatformAdapter):
             "max_step_speed": max_step_speed, "check_mid_transit_slip": check_mid_transit_slip,
         }  # fmt: skip
         reached, stalled = self._track_cartesian(target_xyz, **kw)
-        if reached or stalled or self._env_done or not self._arm_at_joint_limit():
+        if reached or self._env_done or not self._arm_at_joint_limit():
             return reached, stalled
         if not self._reposture(target_xyz, target_yaw_rad, target_tilt_deg, target_tilt_dir_rad):
             return reached, stalled
