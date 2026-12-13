@@ -45,6 +45,7 @@ SPHERE_CLEARANCE_M = 0.01
 LAYOUT_TRIES_PER_OBJECT = 200
 CAMERA_NAME = "agentview"
 PIVOT_BODY = "table"
+ROBOT_BASE_BODY = "robot0_base"
 
 
 @dataclass(frozen=True)
@@ -216,10 +217,30 @@ def _restore_render_base(sim: Any, base: dict[str, Any]) -> None:
         m.light_castshadow[:] = base["light_castshadow"]
 
 
-def _apply_camera(sim: Any, base: dict[str, Any], level: str) -> dict[str, Any]:
+def axis_point_nearest(pos: np.ndarray, quat: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """The point on the camera's optical axis (MuJoCo cameras look along -z) closest to `target`."""
+    fwd = -quat_to_mat(quat)[:, 2]
+    t = max(0.0, float(np.dot(np.asarray(target, dtype=np.float64) - pos, fwd)))
+    return np.asarray(pos, dtype=np.float64) + t * fwd
+
+
+def camera_pivot(sim: Any, base: dict[str, Any]) -> np.ndarray:
+    """The scene point the camera orbits: the table if the scene has one, else where the view axis passes the robot.
+
+    Floor scenes (LIBERO-Object, the living-room LIBERO-10 tasks) have no table body.
+    """
     m, d = sim.model, sim.data
+    try:
+        return np.asarray(d.xpos[m.body_name2id(PIVOT_BODY)], dtype=np.float64)
+    except ValueError:
+        robot = np.asarray(d.xpos[m.body_name2id(ROBOT_BASE_BODY)], dtype=np.float64)
+        return axis_point_nearest(base["cam_pos"], base["cam_quat"], robot)
+
+
+def _apply_camera(sim: Any, base: dict[str, Any], level: str) -> dict[str, Any]:
+    m = sim.model
     cid = m.camera_name2id(CAMERA_NAME)
-    pivot = np.asarray(d.xpos[m.body_name2id(PIVOT_BODY)], dtype=np.float64)
+    pivot = camera_pivot(sim, base)
     pos, quat = camera_pose(base["cam_pos"], base["cam_quat"], pivot, CAMERA_LEVELS[level])
     m.cam_pos[cid] = pos
     m.cam_quat[cid] = quat

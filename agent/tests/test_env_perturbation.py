@@ -101,3 +101,15 @@ def test_disjoint_offsets_is_deterministic_for_a_seed():
     a = disjoint_offsets(bodies, np.random.default_rng(7), 0.05)
     b = disjoint_offsets(bodies, np.random.default_rng(7), 0.05)
     assert a == b
+
+
+def test_axis_point_nearest_projects_onto_view_axis():
+    from agent.platforms.env_perturbation import axis_point_nearest
+
+    # Identity quat: the camera looks along world -z.
+    pos = np.array([0.0, 0.0, 2.0])
+    point = axis_point_nearest(pos, np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.3, -0.2, 0.5]))
+    assert np.allclose(point, [0.0, 0.0, 0.5])
+    # A target behind the camera clamps to the camera itself.
+    behind = axis_point_nearest(pos, np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 3.0]))
+    assert np.allclose(behind, pos)
