@@ -816,6 +816,23 @@ pub struct Carry {
     res: Value,
 }
 
+fn placement_visible(s: &TagView, d: &TagView) -> bool {
+    [s, d]
+        .iter()
+        .all(|t| t.visibility.as_deref() == Some("Visible"))
+}
+
+fn on_support(s: &TagView, d: &TagView) -> bool {
+    let bottom = s.pos_world[2] - s.half_extents[2];
+    let dz = bottom - d.pos_world[2];
+    let delta = [
+        s.pos_world[0] - d.pos_world[0],
+        s.pos_world[1] - d.pos_world[1],
+    ];
+    norm2(delta) <= d.half_extents[0].max(d.half_extents[1])
+        && dz.abs() <= d.half_extents[2] + 0.022
+}
+
 fn label_arg(args: &Value, a: &str, b: &str) -> Option<String> {
     [a, b].iter().find_map(|k| match args.get(*k) {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -1181,7 +1198,19 @@ impl SkillProgram for Carry {
                 }
                 if let (Some(floor), Some(bottom)) = (self.floor_z, held_bottom_below_ee_m) {
                     // Seat the payload on the measured floor instead of dropping it from the rim.
-                    let seat_z = floor + bottom + SEAT_CLEARANCE_M;
+                    let mut seat_z = floor + bottom + SEAT_CLEARANCE_M;
+                    // A thin plate can look deep when the payload is only a
+                    // partial depth slice. Keep the fingers above its raised lip.
+                    if let Some(plate) = self
+                        .dst
+                        .as_ref()
+                        .and_then(|d| self.inp.tags.get(d))
+                        .filter(|d| d.is_thin_plate)
+                    {
+                        if let Some((p, he)) = plate.pos_world.zip(plate.half_extents) {
+                            seat_z = seat_z.max(p[2] + he[2] + 0.012);
+                        }
+                    }
                     self.dst_xyz[2] = self.dst_xyz[2].min(seat_z);
                     self.gentle = true;
                 }
@@ -1270,21 +1299,19 @@ impl SkillProgram for Carry {
                     return protocol_error("read_src");
                 };
                 let (Some(Some(_)), Some(src)) = (tags.first(), self.src.clone()) else {
-                    return done(self.res.clone());
+                    return Step::fail("PlacementUnverified", json!({}));
                 };
-                let rel = self
+                let Some(mut xyz) = self
                     .res
                     .get("release_xyz")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let xy = [
-                    rel.first().and_then(Value::as_f64).unwrap_or(0.0),
-                    rel.get(1).and_then(Value::as_f64).unwrap_or(0.0),
-                ];
+                    .and_then(|v| serde_json::from_value::<V3>(v.clone()).ok())
+                else {
+                    return protocol_error("release_xyz");
+                };
+                xyz[2] -= self.src_he[2];
                 self.stage = CarryStage::Observed;
                 self.q.act([
-                    Primitive::SetTagXy { label: src, xy },
+                    Primitive::HintRelease { label: src, xyz },
                     Primitive::ObserveWorld,
                 ])
             }
@@ -1309,18 +1336,15 @@ impl SkillProgram for Carry {
                     return protocol_error("verify");
                 };
                 let (Some(Some(s)), Some(Some(d))) = (tags.first(), tags.get(1)) else {
-                    return done(self.res.clone());
+                    return Step::fail("PlacementUnverified", json!({}));
                 };
-                let s: &TagView = s;
-                if s.visibility.as_deref() != Some("Visible") {
-                    return done(self.res.clone());
+                if !placement_visible(s, d) {
+                    return Step::fail(
+                        "PlacementUnverified",
+                        json!({"label": self.src, "target": self.dst}),
+                    );
                 }
-                let d_rad = d.half_extents[0].max(d.half_extents[1]);
-                if norm2([
-                    s.pos_world[0] - d.pos_world[0],
-                    s.pos_world[1] - d.pos_world[1],
-                ]) > d_rad + 0.055
-                {
+                if !on_support(s, d) {
                     if self.retry < self.max_retries {
                         return self.retry_carry();
                     }
@@ -1420,6 +1444,48 @@ mod tests {
 
     fn ran(steps: &[Step], skill: &str) -> usize {
         steps.iter().filter(|s| matches!(s, Step::Do { primitive: Primitive::RunSkill { name, .. } } if name == skill)).count()
+    }
+
+    #[test]
+    fn partial_payload_depth_does_not_lower_the_hand_into_a_plate() {
+        let mut prog = Carry::new(carry_input(json!({})));
+        prog.stage = CarryStage::Picked;
+        prog.dst = Some("plate".into());
+        prog.dst_xyz = [0.2, 0., 0.865];
+        prog.floor_z = Some(0.8);
+        let step = prog.next(Some(&Outcome {
+            arm: ArmReading::default(),
+            result: PrimitiveResult::SkillOutput {
+                output: json!({"ok":true}),
+                held_bottom_below_ee_m: Some(0.008),
+            },
+        }));
+        assert!(
+            matches!(step, Step::Do { primitive: Primitive::RunSkill {name,args} }
+            if name == "place" && args["xyz"][2].as_f64().unwrap() >= 0.832)
+        );
+    }
+
+    #[test]
+    fn placement_requires_both_tracks_and_a_plausible_height() {
+        let mut src = TagView {
+            pos_world: [0., 0., 1.09],
+            half_extents: [0.05, 0.05, 0.026],
+            visibility: Some("Visible".into()),
+        };
+        let dst = TagView {
+            pos_world: [0., 0., 0.91],
+            half_extents: [0.068, 0.068, 0.01],
+            visibility: Some("Visible".into()),
+        };
+        assert!(!on_support(&src, &dst));
+        src.pos_world[2] = 0.94;
+        assert!(on_support(&src, &dst));
+        for state in ["Merged", "Occluded", "HeldByGripper"] {
+            src.visibility = Some(state.into());
+            assert!(!placement_visible(&src, &dst));
+            assert!(!placement_visible(&dst, &src));
+        }
     }
 
     #[test]

@@ -548,7 +548,8 @@ pub fn relock_tags(
 
     let mut unmatched = Vec::new();
     for (ti, tag) in tags.iter().enumerate() {
-        if out[ti].1 == RelockState::Merged {
+        // A held tag's last visible location may now contain another object.
+        if tag.flags & TAG_HELD != 0 || out[ti].1 == RelockState::Merged {
             continue;
         }
         let region = tag.flags & TAG_REGION_ANCHOR != 0;
@@ -726,6 +727,16 @@ mod relock_tests {
         assert_eq!(
             relock_tags(&[tag], &[grown]),
             vec![(-1, RelockState::Unmatched)]
+        );
+    }
+
+    #[test]
+    fn held_tag_cannot_consume_a_fresh_detection() {
+        let c = cluster([0.4, 0.0, 0.05], [0.03, 0.03, 0.05]);
+        let tags = [tag_from(&c, TAG_HELD), tag_from(&c, 0)];
+        assert_eq!(
+            relock_tags(&tags, &[c]),
+            vec![(-1, RelockState::Unmatched), (0, RelockState::Matched)]
         );
     }
 

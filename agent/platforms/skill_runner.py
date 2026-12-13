@@ -421,9 +421,9 @@ def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]
     return {"kind": "tags", "tags": [view(str(lbl)) for lbl in prim["labels"]]}
 
 
-def _set_tag_xy(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+def _hint_release(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     tag = adapter._tags[str(prim["label"])]
-    tag["pos_world"] = [float(prim["xy"][0]), float(prim["xy"][1]), float(tag["pos_world"][2])]
+    tag["_release_hint"] = prim["xyz"]
     return _done()
 
 
@@ -453,6 +453,6 @@ _CARRY_OPS = {
     "run_skill": _run_skill,
     "set_supports": _set_supports,
     "read_tags": _read_tags,
-    "set_tag_xy": _set_tag_xy,
+    "hint_release": _hint_release,
     "mark_settled": _mark_settled,
 }

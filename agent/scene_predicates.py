@@ -38,6 +38,7 @@ def enrich_object_readout(obj: dict[str, Any], table_z: float) -> dict[str, Any]
     return {
         "label": str(obj.get("label", f"cluster_{obj.get('cluster_id', 0)}")),
         "track_id": int(obj.get("track_id", 0)),
+        "visibility": obj.get("visibility", "Visible"),
         "centroid": [round(v, 4) for v in pos],
         "top_z": round(top_z, 4),
         "bottom_z": round(bottom_z, 4),
@@ -64,6 +65,8 @@ def compute_containment_relations(
             relations.append({"subject": lbl, "relation": "HELD", "target": "gripper", "text": f"{lbl} is HELD by gripper"})
             continue
 
+        if obj.get("visibility", "Visible") != "Visible":
+            continue
         raw_p = obj.get("pos_world")
         raw_he = obj.get("half_extents")
         if raw_p is None or raw_he is None or len(raw_p) < 3 or len(raw_he) < 3:
@@ -74,7 +77,7 @@ def compute_containment_relations(
         placed_rel: dict[str, Any] | None = None
 
         for j, other in enumerate(objects):
-            if i == j:
+            if i == j or other.get("visibility", "Visible") != "Visible":
                 continue
             raw_op = other.get("pos_world")
             raw_ohe = other.get("half_extents")
@@ -116,7 +119,7 @@ def compute_containment_relations(
         nearest_desc = ""
         best_d = 0.22
         for j, other in enumerate(objects):
-            if i == j or other.get("pos_world") is None:
+            if i == j or other.get("visibility", "Visible") != "Visible" or other.get("pos_world") is None:
                 continue
             op = [float(v) for v in other["pos_world"][:3]]
             dx = p[0] - op[0]
@@ -218,6 +221,10 @@ def evaluate_goal_ledger(items: list[dict[str, Any]], world: dict[str, Any]) -> 
         if subj in held:
             out.append({"text": text, "status": "unmet", "evidence": f"{subj} still held"})
             continue
+        hidden = [lbl for lbl in (subj, tgt) if objs[lbl].get("visibility", "Visible") != "Visible"]
+        if hidden:
+            out.append({"text": text, "status": "unmet", "evidence": f"{', '.join(hidden)} not visible"})
+            continue
         if rel in SUPPORT_RELATIONS:
             seen = support.get((subj, tgt))
             status = "met" if seen else "unmet"
@@ -237,6 +244,14 @@ def enrich_world_state(world: dict[str, Any]) -> dict[str, Any]:
     enriched = dict(world)
     enriched["gripper_state"] = compute_gripper_summary(world)
     enriched["containment"] = compute_containment_relations(objs, table_z=table_z)
+    # A last-seen location inside a drawer is useful for search only.
+    if any(o.get("visibility") == "Occluded" for o in objs):
+        hidden = [dict(o, visibility="Visible") for o in objs if o.get("visibility") == "Occluded"]
+        containers = [o for o in objs if o.get("is_container") and o.get("visibility", "Visible") == "Visible"]
+        enriched["remembered_containment"] = [
+            r for obj in hidden for r in compute_containment_relations([obj, *containers], table_z)
+            if r["subject"] == obj.get("label") and r["relation"] == "INSIDE"
+        ]
     enriched["readouts"] = [enrich_object_readout(o, table_z=table_z) for o in objs]
     return enriched
 
@@ -265,6 +280,9 @@ def format_stateless_snapshot(
         lines.append("TRACKED OBJECTS (volumetric 3D):")
         for r in ew["readouts"]:
             tid = f" track#{r['track_id']}" if r["track_id"] else ""
+            if r["visibility"] != "Visible":
+                lines.append(f"  - {r['label']}{tid}: {r['visibility']} (no current visual pose)")
+                continue
             lines.append(
                 f"  - {r['label']}{tid}: c={r['centroid']} top_z={r['top_z']} "
                 f"size={r['extent_major_mm']}x{r['extent_minor_mm']}x{r['height_mm']}mm "

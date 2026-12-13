@@ -548,7 +548,9 @@ fn split_touching_color_plateaus(
     let mut visited: HashMap<(i32, i32), bool> = HashMap::with_capacity(cols.len());
     let mut parts: Vec<(Vec<[f32; 3]>, [f32; 3])> = Vec::new();
     let mut q = VecDeque::new();
-    for &start in cols.keys() {
+    let mut starts: Vec<_> = cols.keys().copied().collect();
+    starts.sort_unstable();
+    for start in starts {
         if visited.contains_key(&start) {
             continue;
         }
@@ -664,7 +666,9 @@ fn split_side_by_side_height_regimes(
     let mut raw_parts: Vec<Vec<[f32; 3]>> = Vec::new();
     let mut q = VecDeque::new();
 
-    for &start in cols.keys() {
+    let mut starts: Vec<_> = cols.keys().copied().collect();
+    starts.sort_unstable();
+    for start in starts {
         if visited.contains_key(&start) {
             continue;
         }
@@ -999,7 +1003,11 @@ pub fn extract_foreground_clusters_rgb(
     let mut queue = VecDeque::new();
     let mut comp_pts: Vec<[f32; 3]> = Vec::new();
 
-    for &start_key in grid.keys() {
+    // spacing_m subsamples in traversal order. Random hash iteration changed
+    // the estimated rim height even for identical camera frames.
+    let mut starts: Vec<_> = grid.keys().copied().collect();
+    starts.sort_unstable();
+    for start_key in starts {
         if visited.contains_key(&start_key) {
             continue;
         }
@@ -1174,7 +1182,11 @@ fn extract_rich_clusters_c(
     let mut queue = VecDeque::new();
     let mut comp_pts: Vec<[f32; 3]> = Vec::new();
 
-    for &start_key in grid.keys() {
+    // spacing_m subsamples in traversal order. Random hash iteration changed
+    // the estimated rim height even for identical camera frames.
+    let mut starts: Vec<_> = grid.keys().copied().collect();
+    starts.sort_unstable();
+    for start_key in starts {
         if visited.contains_key(&start_key) {
             continue;
         }
@@ -1590,6 +1602,19 @@ mod tests {
             2,
             "touching mug and plate must split into 2 clusters: {split:?}"
         );
+
+        // Rebuilding hash grids for the same capture must not change grasp geometry.
+        let geometry = || {
+            extract_rich_clusters_c(&cloud, table_z, &cfg, None)
+                .into_iter()
+                .map(|c| (c.centroid, c.half_extents, c.quat_world))
+                .collect::<Vec<_>>()
+        };
+        let original = geometry();
+        assert!(!original.is_empty());
+        for _ in 0..8 {
+            assert_eq!(geometry(), original);
+        }
 
         // Case 2: Concentric hollow basket (16 cm outer tall rim + 11 cm flat interior floor) stays 1 cluster.
         let mut basket = PointCloudSoA::default();

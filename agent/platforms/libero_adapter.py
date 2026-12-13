@@ -431,6 +431,7 @@ class LiberoAdapter(PlatformAdapter):
             clusters,
             held_label=self._held_label,
             jaw_width_m=jaw_w,
+            frame=frame,
         )
         enriched = enrich_world_state(
             {
