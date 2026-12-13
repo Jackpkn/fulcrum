@@ -241,8 +241,9 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
         reached, stalled = wrist_roll(adapter, float(prim["delta_yaw_rad"]), float(prim["press_n"]))
         return {"kind": "motion", "reached": bool(reached), "stalled": bool(stalled)}
     elif op == "measure_cap":
-        # The robot's own points (hand, fingers, held cap) are not the bottle: drop the arm capsules first.
-        robot_caps, _, _ = adapter._get_fk_guard().live_capsules(include_fingers=True)
+        # The robot's own points (hands, fingers, held cap) are not the bottle: drop every arm's capsules first
+        # (in a two-arm scene the other arm may be holding the bottle right below the cap).
+        robot_caps = adapter._all_arm_capsules(include_fingers=True)
         cap = cap_profile(
             drop_capsule_points(frame_points_world(_capture(adapter)), robot_caps, CAP_ROBOT_PAD_M),
             np.asarray(prim["center_xy"], dtype=np.float64),

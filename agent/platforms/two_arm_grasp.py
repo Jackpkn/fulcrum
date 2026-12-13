@@ -1,9 +1,11 @@
 """Two-arm bottle hold: one arm side-grasps the bottle body and keeps it fixed while the other unscrews.
 
-The holding arm approaches horizontally (approach along +y toward the bottle, fingers closing across the
-bottle's diameter along x) at the bottle's mid-height. Every target comes from the perceived bottle tag, never
-from simulator ground truth. Motion uses the same P-control on the driven arm's pose as the idle-arm hold, and
-the grasp pose is then registered as that arm's fixed hold target.
+The arm whose base is nearer the bottle holds it, unless it cannot reach the grasp (too close to fold into it),
+in which case the other arm holds; the remaining arm turns the cap from above. The holding arm approaches nearly horizontally along the line from its own base to the bottle,
+fingers closing across the bottle's diameter perpendicular to that line, at mid-body, below the turning hand. Every target comes from the perceived bottle
+tag and the robot's own base pose, never from simulator ground truth of the object. Motion uses the same
+P-control on the driven arm's pose as the idle-arm hold, and the grasp pose is then registered as that arm's
+fixed hold target.
 """
 
 from __future__ import annotations
@@ -16,11 +18,16 @@ import numpy as np
 from agent.platforms.rgbd_geometry import build_ee_rot, so3_rot_error
 
 PREGRASP_STANDOFF_M = 0.12
+# Grasp height on the perceived body, as a share of its height from the bottom. Lower would shorten the hold's
+# lever, but at the approach tilt below the Panda reaches a third of the way up on 1 of 5 placements (probe).
+GRASP_HEIGHT_FRAC = 0.5
 # Approach tilt from straight down (90 = horizontal). The Panda's wrist reaches a low, near-horizontal side grasp
 # only at this tilt (72 deg converges; 80+ hits the forearm-roll limit). The fingers close along the grip frame's x
 # axis (the finger slide joint's world axis at home), which yaw 0 keeps along world x.
 GRASP_TILT_DEG = 72.0
 IK_ITERS = 400
+# Converts an orientation miss (rad) into an equivalent position miss: the hand's length.
+IK_LEVER_M = 0.1
 # Task-space stiffness of the holding arm while idle (the base OSC gain is far too soft to resist the thread).
 HOLD_KP = 600.0
 CLOSE_STEPS = 30
@@ -49,6 +56,19 @@ def _reach(adapter: Any, pos: np.ndarray, rot: np.ndarray, grip: float, max_step
         controller.initial_joint = nominal
 
 
+def _ik_miss(adapter: Any, points: tuple[np.ndarray, ...], rot: np.ndarray) -> float:
+    """Worst IK miss over `points` at orientation `rot`: position error (m) plus a lever-scaled rotation error."""
+    guard = adapter._get_fk_guard()
+    q, _ = guard._live_q()
+    worst = 0.0
+    for pos in points:
+        q = np.asarray(guard.mirror.ik(q, pos, rot, IK_ITERS), dtype=np.float64)
+        _, p_fk, r_fk = guard.mirror.capsules(q, None)
+        miss = float(np.linalg.norm(np.asarray(p_fk) - pos)) + IK_LEVER_M * float(np.linalg.norm(so3_rot_error(rot, np.asarray(r_fk))))
+        worst = max(worst, miss)
+    return worst
+
+
 def _servo_step(adapter: Any, pos: np.ndarray, rot: np.ndarray, grip: float) -> bool:
     """One P-control step of the driven arm toward the fixed target `(pos, rot)`. False if the episode ended."""
     cur = adapter._ee_pos()
@@ -72,20 +92,67 @@ def _move_to(adapter: Any, pos: np.ndarray, rot: np.ndarray, grip: float, max_st
     return False
 
 
+def arm_base_xy(adapter: Any, idx: int) -> np.ndarray:
+    """Horizontal position of arm `idx`'s base (the robot's own model, not a perceived object)."""
+    sim = adapter._env.env.sim
+    return np.asarray(sim.data.body_xpos[sim.model.body_name2id(f"robot{idx}_base")][:2], dtype=np.float64)
+
+
+def _hold_plan(adapter: Any, label: str, arm: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """`(pre_xyz, grasp_xyz, rot, ik_miss)` of `arm`'s side grasp on the tagged object (selects `arm`)."""
+    tag = adapter._tags[label]
+    centre = np.asarray(tag["pos_world"], dtype=np.float64)
+    half_z = float(tag.get("half_extents", [0.0, 0.0, 0.0])[2])
+    adapter.select_arm(arm)
+    # Approach along the line from this arm's base to the bottle; the fingers close across that line.
+    to_bottle = centre[:2] - arm_base_xy(adapter, arm)
+    heading = math.atan2(float(to_bottle[1]), float(to_bottle[0]))
+    bottom_z = float(centre[2]) - half_z
+    grasp_xyz = np.array([centre[0], centre[1], bottom_z + GRASP_HEIGHT_FRAC * 2.0 * half_z], dtype=np.float64)
+    pre_xyz = grasp_xyz - PREGRASP_STANDOFF_M * np.array([math.cos(heading), math.sin(heading), 0.0])
+    # Either finger order closes across the line; keep the one the arm's kinematics actually reaches.
+    scored = [
+        (_ik_miss(adapter, (pre_xyz, grasp_xyz), r), r)
+        for r in (build_ee_rot(heading + side * math.pi / 2.0, GRASP_TILT_DEG, heading) for side in (-1.0, 1.0))
+    ]
+    miss, rot = min(scored, key=lambda t: t[0])
+    return pre_xyz, grasp_xyz, rot, miss
+
+
+def hold_with_reachable_arm(
+    adapter: Any, label: str, work_side_y: float | None = None
+) -> tuple[dict[str, Any], int, int]:
+    """Side-grasp the tagged object with whichever arm reaches it; returns `(result, holding arm, turning arm)`.
+
+    With `work_side_y` (+1 or -1: the side the other hand sets things down on, e.g. the cap), the arm based on
+    the far side holds first, so the working arm never reaches over the held object (its forearm would knock
+    it over). Otherwise the nearer arm tries first. If it cannot reach its pre-grasp (still a standoff away
+    from the object, nothing touched), it is sent back to its start pose and the other arm holds instead.
+    """
+    centre = np.asarray(adapter._tags[label]["pos_world"][:2], dtype=np.float64)
+
+    def order(i: int) -> tuple[float, float]:
+        base = arm_base_xy(adapter, i)
+        side = float(work_side_y) * float(base[1]) if work_side_y is not None else 0.0
+        return side, float(np.linalg.norm(centre - base))
+
+    arms = sorted(adapter._arm_slots, key=order)
+    home = {i: (adapter._arm_site_pose(i, int(adapter._arm_slots[i]["grip_site_id"]))) for i in arms}
+    result: dict[str, Any] = {"ok": False, "fault": {"kind": "InvalidTarget", "label": label}}
+    for k, arm in enumerate(arms):
+        result = side_grasp_and_hold(adapter, label, arm=arm)
+        if result.get("ok") or (result.get("fault") or {}).get("kind") != "PreGraspUnreachable":
+            return result, arm, arms[(k + 1) % len(arms)]
+        adapter.set_hold(arm, home[arm][0], home[arm][1], -1.0, pin=True)
+    return result, arms[0], arms[-1]
+
+
 def side_grasp_and_hold(adapter: Any, label: str, arm: int = 0) -> dict[str, Any]:
     """Side-grasp the tagged bottle with `arm` and register that arm's grasp pose as its fixed hold."""
     tag = adapter._tags.get(label)
     if tag is None or tag.get("pos_world") is None:
         return {"ok": False, "fault": {"kind": "InvalidTarget", "label": label}}
-    centre = np.asarray(tag["pos_world"], dtype=np.float64)
-    radius = float(tag.get("radius_m") or 0.5 * min(tag.get("half_extents", [0.03, 0.03, 0.1])[:2]))
-    # The bottle's diameter is perceived, not assumed. The fingers close across x, the approach is +y.
-    approach_sign = 1.0 if centre[1] > adapter._ee_pos()[1] else -1.0
-    rot = build_ee_rot(0.0, GRASP_TILT_DEG, math.pi / 2.0 * approach_sign)
-    adapter.select_arm(arm)
-    # Fingertips straddle the bottle's centre line (fingers close across x at mid-height).
-    grasp_xyz = np.array([centre[0], centre[1], centre[2]], dtype=np.float64)
-    pre_xyz = grasp_xyz - approach_sign * np.array([0.0, PREGRASP_STANDOFF_M, 0.0])
+    pre_xyz, grasp_xyz, rot, _ = _hold_plan(adapter, label, arm)
     if not _reach(adapter, pre_xyz, rot, -1.0, MOVE_MAX_STEPS):
         return {"ok": False, "fault": {"kind": "PreGraspUnreachable", "arm": arm}}
     if not _reach(adapter, grasp_xyz, rot, -1.0, MOVE_MAX_STEPS):

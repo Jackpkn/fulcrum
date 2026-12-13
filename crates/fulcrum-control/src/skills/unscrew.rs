@@ -1,6 +1,7 @@
 //! `unscrew`: remove a threaded cap with one arm, using contact and torque physics only.
 //!
-//! The cap is gripped from above and pressed down; the wrist then turns counter-clockwise in segments.
+//! The cap is gripped from above and pressed down; the wrist then turns counter-clockwise in segments,
+//! each a joint-space roll of the last joint (`Primitive::WristRoll`), so the hand stays put while it turns.
 //! Every segment is judged from three measurements: the cap's top height (the thread raises the cap by
 //! its pitch per turn), the wrist's external moment about the vertical (the thread's resisting torque,
 //! from joint torques and the Jacobian), and the wrist yaw actually reached.
@@ -13,8 +14,10 @@
 //!   bound until it is measured, so escalation uses the torque the base actually yielded at.
 //! - Ratchet: the wrist can turn only within its joint limits (read from the robot model), so the turn
 //!   is repeated as release, unwind, regrasp, twist.
-//! - Open: the thread runs out after a finite travel, after which the resisting torque drops away while
-//!   the cap is still held. Lift and place the cap beside the bottle.
+//! - Open (felt, not seen): after each twist cycle the hand tugs the held cap up by one cap radius. On the
+//!   thread the bottle and its holder act as a spring in series with the hand, so the hand rises about half
+//!   the tug; a free cap lets it rise nearly all of it (`TUG_FREE_FRAC`). Then lift and place the cap
+//!   beside the bottle.
 //!
 //! Assumptions (stated; passed in or set here): table sliding friction `TABLE_MU_ASSUMED` (the same
 //! value the sim uses) and bottle mass `BOTTLE_MASS_ASSUMED_KG` (not weighed before it is lifted).
@@ -50,8 +53,6 @@ const MAX_SPINS: u32 = 6;
 const APPROACH_M: f64 = 0.10;
 /// Clearance above the grasp point while the open hand unwinds (the hand must not drag on the cap).
 const UNWIND_CLEAR_M: f64 = 0.03;
-/// The thread counts as run out only once the cap has risen at least this fraction of pitch x total turns.
-const OPEN_RISE_FRAC: f64 = 0.8;
 /// Judged over a whole ratchet cycle: the thread must rise at least this fraction of pitch x turns.
 const CYCLE_RISE_FRAC: f64 = 0.25;
 /// Force loop on the press: each segment moves the press depth by this share of the force error over stiffness.
@@ -68,6 +69,9 @@ const TUG_FREE_FRAC: f64 = 0.8;
 const TUG_STEPS: u32 = 20;
 /// Arrival tolerance of the tug, as a share of the tug height: well inside the free/engaged margin.
 const TUG_TOL_FRAC: f64 = 0.05;
+/// The tag's half extents come from one partial view (biased toward the camera) and a holding grasp can
+/// nudge the bottle: the cap is searched this much wider than them.
+const SEARCH_WIDEN: f64 = 1.5;
 
 /// Uniform-disc effective radius of the bottle base.
 pub fn disc_radius_m(body_radius_m: f64) -> f64 {
@@ -181,9 +185,6 @@ pub struct Unscrew {
     /// The bottle is held by another arm, so the base cannot spin under the thread and friction with the table
     /// is not what resists the thread torque.
     body_held: bool,
-    /// A cycle ended with the moment dropped and the grip holding: the thread may have run out. The tug at the
-    /// end of the cycle confirms or refutes it.
-    open_candidate: bool,
     open_confirmed: bool,
     /// Grip-point height when the open test (tug) began, and at the last arm reading.
     tug_z0: f64,
@@ -238,7 +239,6 @@ impl Unscrew {
                 .get("body_held")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            open_candidate: false,
             open_confirmed: false,
             tug_z0: 0.0,
             grip_z_now: 0.0,
@@ -287,11 +287,13 @@ impl Unscrew {
         self.ee_xyz([c.center[0], c.center[1], self.grasp_z], self.yaw)
     }
 
-    /// Where the cap is set down: one cap diameter clear of the bottle, on its +y ("left") side.
+    /// Where the cap is set down on the bottle's +y ("left") side: its centre a body radius plus two cap
+    /// diameters out, room for the cap and the fingers around it (closer, the hand clips the bottle on the
+    /// way down and topples it).
     fn left_xy(c: CapView) -> [f64; 2] {
         [
             c.center[0],
-            c.center[1] + c.body_radius_m + 2.0 * c.radius_m,
+            c.center[1] + c.body_radius_m + 4.0 * c.radius_m,
         ]
     }
 
@@ -331,7 +333,7 @@ impl Unscrew {
             );
         }
         let p = self.inp.point;
-        self.search_r = obj.half_extents[0].max(obj.half_extents[1]);
+        self.search_r = SEARCH_WIDEN * obj.half_extents[0].max(obj.half_extents[1]);
         self.go(
             vec![Primitive::MeasureCap {
                 center_xy: [p[0], p[1]],
@@ -467,7 +469,6 @@ impl Unscrew {
             self.grasp_z = top - c.radius_m;
         }
         // Whether the cap is free is decided by the tug at the end of the cycle (by feel), not by this view.
-        self.open_candidate = false;
         if self.open_confirmed {
             let xyz = self.grasp_xyz(c);
             return self.go(
@@ -655,21 +656,9 @@ impl Unscrew {
         let deepest = self.grasp_z - (self.preload_n / kp).max(c.radius_m);
         let z = self.press_xyz[2] + PRESS_GAIN * (press - self.preload_n) / kp;
         self.press_xyz[2] = z.clamp(deepest, self.grasp_z);
-        let peak_before = self.peak_nm;
         self.peak_nm = self.peak_nm.max(moment);
-
-        // Open: the thread has run out. The cap must have risen the full thread length, which is pitch x turns
-        // from the start, and the jaws must still hold it. A moment drop alone is a slip or a spinning bottle.
-        // `turns` is the accumulated thread turn (the unwinds do not count), in revolutions.
-        let rise_total = self.ee_z_now - self.ee_z_start;
-        let grip_holds = out.arm.jaw_width_m >= c.radius_m;
-        let thread_run_out = self
-            .pitch_m
-            .is_some_and(|p| rise_total >= OPEN_RISE_FRAC * p * self.turns);
-        if thread_run_out && grip_holds && peak_before > 0.0 && moment < 0.5 * peak_before {
-            self.open_candidate = true;
-            return self.end_of_cycle();
-        }
+        // A moment drop is not judged here: right after a roll the joint-torque reading carries the handover
+        // transient, and a free cap is found by the tug at the end of the cycle either way.
 
         // Bottle yield: the moment reads the base's capacity at the measured press force, so the bottle spins.
         let Some(cap) = self.cap else {
@@ -949,6 +938,8 @@ mod tests {
         mass_kg: f64,
         torque_reading: f64,
         press_n: f64,
+        /// How far the hand rose above the cap's grasp height when tugged (half the tug on the thread).
+        hand_lift: f64,
         lo: f64,
         hi: f64,
         log: Vec<Primitive>,
@@ -969,6 +960,7 @@ mod tests {
                 mass_kg: BOTTLE_MASS_ASSUMED_KG,
                 torque_reading: 0.0,
                 press_n: 0.0,
+                hand_lift: 0.0,
                 lo: -2.9,
                 hi: 2.9,
                 log: Vec::new(),
@@ -995,6 +987,20 @@ mod tests {
                     }
                     PrimitiveResult::Done
                 }
+                Primitive::WristRoll {
+                    delta_yaw_rad,
+                    press_n,
+                } => {
+                    if self.grip_closed {
+                        self.press_n = *press_n;
+                        self.apply_twist(*delta_yaw_rad);
+                    }
+                    self.yaw += delta_yaw_rad;
+                    PrimitiveResult::Motion {
+                        reached: true,
+                        stalled: false,
+                    }
+                }
                 Primitive::MoveTo { xyz, wrist, .. } => {
                     let target_yaw = wrist.yaw_rad.unwrap_or(self.yaw);
                     if self.grip_closed {
@@ -1005,6 +1011,14 @@ mod tests {
                         ((self.grasp_z - xyz[2]).max(0.0)) * KP
                     } else {
                         0.0
+                    };
+                    // A tug on the held cap: on the thread the bottle and its holder stretch in series with
+                    // the hand, which rises half the tug; a free cap follows the hand all the way.
+                    let up = xyz[2] - (self.grasp_z + self.top - self.top0);
+                    self.hand_lift = match (self.grip_closed && up > 0.0, self.engaged) {
+                        (false, _) => 0.0,
+                        (true, true) => 0.5 * up,
+                        (true, false) => up,
                     };
                     self.z = xyz[2];
                     PrimitiveResult::Motion {
@@ -1083,7 +1097,7 @@ mod tests {
             let result = rig.respond(&primitive);
             // The hand rides on the cap: its height rises with the cap's rise on the thread.
             let arm = ArmReading {
-                ee_pos: [0.0, 0.0, rig.grasp_z + (rig.top - rig.top0)],
+                ee_pos: [0.0, 0.0, rig.grasp_z + (rig.top - rig.top0) + rig.hand_lift],
                 ee_yaw: rig.yaw,
                 jaw_width_m: if rig.grip_closed { 2.0 * CAP_R } else { 0.08 },
                 slip: false,

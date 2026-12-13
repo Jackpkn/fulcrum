@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from agent.platforms.two_arm_grasp import HOLD_KP, side_grasp_and_hold
+from agent.platforms.two_arm_grasp import HOLD_KP, hold_with_reachable_arm
 from agent.platforms.ycb_real_adapter import YcbRealAdapter
 
 
@@ -73,7 +73,8 @@ def run_trial(seed: int, record_video_path: str | Path | None = None) -> dict[st
 
 
 def run_trial_two_arm(seed: int, record_video_path: str | Path | None = None) -> dict[str, Any]:
-    """Arm 0 side-grasps and holds the bottle body; arm 1 unscrews the cap and places it on the table."""
+    """One arm side-grasps and holds the bottle body (the one on the far side from where the cap goes, if it
+    reaches); the other unscrews the cap and places it on the table."""
     ad = YcbRealAdapter(
         task_name="open_bottle", seed=seed, fuse_wrist_depth=False, record_video_path=record_video_path, two_arm=True
     )
@@ -81,10 +82,11 @@ def run_trial_two_arm(seed: int, record_video_path: str | Path | None = None) ->
         bottle = _bottle_cluster(ad.observe_world())
         ad.execute_skill("tag_object", {"cluster_id": bottle["cluster_id"], "label": "bottle"})
         start_xyz, start_rot = ad._body_state("bottle")[0], ad._body_state("bottle")[1]
-        held = side_grasp_and_hold(ad, "bottle", arm=0)
+        # The unscrew sets the cap down on the bottle's +y side: the arm based there turns it.
+        held, _, turn_arm = hold_with_reachable_arm(ad, "bottle", work_side_y=1.0)
         if not held.get("ok"):
             return _two_arm_result(seed, ad, held, start_xyz, start_rot, None)
-        ad.select_arm(1)
+        ad.select_arm(turn_arm)
         # The unscrewing hand is stiff while it twists: the thread's reaction otherwise drags it sideways.
         ad.set_driven_stiffness(HOLD_KP)
         out = ad.execute_skill("unscrew", {"label": "bottle", "body_held": True})
@@ -126,7 +128,7 @@ def main() -> int:
     parser.add_argument("--seeds", default="0-4")
     parser.add_argument("--video", default=None, help="record an MP4 of the first seed")
     parser.add_argument("--json-out", default=None)
-    parser.add_argument("--two-arm", action="store_true", help="arm 0 holds the bottle, arm 1 unscrews")
+    parser.add_argument("--two-arm", action="store_true", help="the nearer arm holds the bottle, the other unscrews")
     args = parser.parse_args()
     results: list[dict[str, Any]] = []
     for i, seed in enumerate(_parse_seeds(args.seeds)):

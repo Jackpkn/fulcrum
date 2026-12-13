@@ -20,7 +20,6 @@ matrix so they are critically damped, not tuned per object.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import mujoco
@@ -132,8 +131,6 @@ def wrist_roll(adapter: Any, delta_yaw_rad: float, press_n: float, max_steps: in
     sim = adapter._env.env.sim
     robot = adapter._robot()
     law = _RollLaw(sim, robot, adapter._grip_site_id, float(delta_yaw_rad), float(press_n))
-    if os.environ.get("FULCRUM_ROLL_DEBUG"):
-        print(f"[roll] dyaw={delta_yaw_rad:+.3f} q7 {law.q0[6]:+.3f}->{law.q7_goal:+.3f} ee_yaw={adapter._ee_yaw():+.3f}", flush=True)
     original = robot.control
 
     def control(action: Any, policy_step: bool = False) -> None:

@@ -450,6 +450,18 @@ class LiberoAdapter(PlatformAdapter):
             self._fk_guard = FkSweptClearanceGuard(self._env.env.sim, self._grip_site_id)
         return self._fk_guard
 
+    def _all_arm_capsules(self, *, include_fingers: bool = False) -> np.ndarray:
+        """Live collision capsules of every arm in the scene (the driven one first): the robot's own geometry,
+        to remove from depth before measuring objects that another arm may be touching."""
+        caps = [self._get_fk_guard().live_capsules(include_fingers=include_fingers)[0]]
+        for idx, slot in (self._arm_slots or {}).items():
+            if idx == self._robot_index:
+                continue
+            if slot.get("fk_guard") is None:
+                slot["fk_guard"] = FkSweptClearanceGuard(self._env.env.sim, int(slot["grip_site_id"]))
+            caps.append(slot["fk_guard"].live_capsules(include_fingers=include_fingers)[0])
+        return np.concatenate(caps, axis=0)
+
     def _resolve_audit_label(self, tag_label: str | None, fallback_xyz: Any = None) -> str | None:
         if self._contact_auditor is None or (tag_label is None and fallback_xyz is None):
             return tag_label
