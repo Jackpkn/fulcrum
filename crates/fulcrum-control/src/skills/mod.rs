@@ -14,6 +14,7 @@ pub mod pull;
 pub mod push;
 pub mod rearrange;
 pub mod stack;
+pub mod unscrew;
 
 use crate::backend::{RobotBackend, copy_slice_to_fixed};
 use crate::fabric::GeometricFabricController;

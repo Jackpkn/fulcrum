@@ -1,4 +1,4 @@
-"""Non-prehensile and articulated skills (`push`, `press`, `twist`, `pull_articulated`) for `LiberoAdapter`.
+"""Non-prehensile and articulated skills (`push`, `press`, `twist`, `pull_articulated`, `unscrew`) for `LiberoAdapter`.
 
 Decisions run in the Rust contact skill programs (`fulcrum-control` `skills::contact_program`); this module
 resolves the target and executes their primitives on LIBERO.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
 
+import mujoco
 import numpy as np
 
 from agent.platforms.libero_pick_skill import _object_view, _pick_scene
@@ -69,3 +70,31 @@ def execute_twist(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any
 
 def execute_pull_articulated(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
     return _run_contact(adapter, "pull_articulated", args, "handle_label", refine=_handle_bar)
+
+
+def _wrist_ccw_travel(adapter: LiberoAdapter) -> float:
+    """Hand yaw the wrist can still add before its roll joint reaches its limit (from the robot model).
+
+    The hand's yaw rate per unit of the roll joint is the z-angular row of the site Jacobian; the limit is
+    the joint's range. The arm's other joints can also limit the turn: a blocked segment ends the travel.
+    """
+    env = adapter._env.env
+    m, d = env.sim.model._model, env.sim.data._data
+    joint = env.robots[adapter._robot_index].robot_joints[6]  # the wrist roll joint of the 7-DOF arm
+    jid = int(m.joint(joint).id)
+    jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+    mujoco.mj_jacSite(m, d, jacp, jacr, adapter._grip_site_id)
+    rate = float(jacr[2, int(m.jnt_dofadr[jid])])
+    q = float(d.qpos[int(m.jnt_qposadr[jid])])
+    lo, hi = (float(v) for v in m.jnt_range[jid])
+    if abs(rate) < 1e-6:
+        return 0.0
+    return (hi - q) / rate if rate > 0.0 else (q - lo) / -rate
+
+
+def execute_unscrew(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
+    robot = {
+        "wrist_ccw_travel_rad": _wrist_ccw_travel(adapter),
+        "press_stiffness_n_per_m": float(np.asarray(adapter._robot().controller.kp).reshape(-1)[2]),
+    }
+    return _run_contact(adapter, "unscrew", {**args, **robot})

@@ -26,6 +26,7 @@ from agent.platforms.libero_contact_skills import (
     execute_pull_articulated,
     execute_push,
     execute_twist,
+    execute_unscrew,
 )
 from agent.platforms.libero_pick_skill import execute_pick, execute_tag_object
 from agent.platforms.libero_place_skill import execute_carry_or_insert, execute_place
@@ -67,6 +68,13 @@ class LiberoAdapter(PlatformAdapter):
     """LIBERO-Long / LIBERO-100 single-arm Franka Panda Platform Adapter (`Omega_libero`)."""
 
     VIDEO_TAG = "LIBERO-Long"  # suite name stamped on recorded frames
+    # Index of the arm the skills drive (robosuite names: `robot{i}_`, `gripper{i}_`). Two-arm scenes
+    # keep the idle arm(s) on a fixed hold via `_full_action`; `select_arm` swaps per-arm state in.
+    _robot_index: int = 0
+    _arm_slots: dict[int, dict[str, Any]] | None = None
+    _holds: dict[int, dict[str, Any]] | None = None
+    HOLD_GAIN_PER_M: float = 10.5  # OSC delta per metre of pose error (matches the reposture controller)
+    HOLD_MAX_DPOS: float = 0.92
 
     def __init__(
         self,
@@ -150,7 +158,7 @@ class LiberoAdapter(PlatformAdapter):
             else None
         )
         self._saved_video: dict[str, Any] | None = None
-        self._grip_site_id = self._env.env.sim.model.site_name2id("gripper0_grip_site")
+        self._grip_site_id = self._env.env.sim.model.site_name2id(self._grip_site_name(0))
         if self._grip_site_id < 0:
             raise RuntimeError("Missing 'gripper0_grip_site' in LIBERO MuJoCo model")
         self._finger_qpos_adrs: list[int] = []
@@ -191,9 +199,126 @@ class LiberoAdapter(PlatformAdapter):
             self._grip_site_id,
             f"libero_panda:{suite_name}:{self._task.name}",
             self._ee_pos(),
+            **self._profile_kwargs(),
         )
         self._finger_qpos_adrs = adrs
         return prof
+
+    @staticmethod
+    def _grip_site_name(idx: int) -> str:
+        return f"gripper{idx}_grip_site"
+
+    def _wrist_cam(self) -> str:
+        return f"robot{self._robot_index}_eye_in_hand"
+
+    def _profile_kwargs(self) -> dict[str, Any]:
+        """Per-arm discovery arguments: single-arm scenes keep the unfiltered search (unchanged)."""
+        if len(self._env.env.robots) == 1:
+            return {}
+        return {"robot_index": self._robot_index, "finger_prefix": f"gripper{self._robot_index}_"}
+
+    def _robot(self) -> Any:
+        return self._env.env.robots[self._robot_index]
+
+    def _arm_site_pose(self, idx: int, site_id: int) -> tuple[np.ndarray, np.ndarray]:
+        sim = self._env.env.sim
+        pos = np.asarray(sim.data.site_xpos[site_id], dtype=np.float64).copy()
+        rot = np.asarray(sim.data.site_xmat[site_id], dtype=np.float64).reshape(3, 3).copy()
+        return pos, rot
+
+    def _init_arm_slots(self, indices: list[int]) -> None:
+        """Two-arm scenes: record each arm's grip site, fingers, and hold pose at its home (reset) pose."""
+        self._arm_slots = {}
+        self._holds = {}
+        self._kp_base = {}
+        for idx in indices:
+            site = int(self._env.env.sim.model.site_name2id(self._grip_site_name(idx)))
+            if site < 0:
+                raise RuntimeError(f"Missing '{self._grip_site_name(idx)}' in the two-arm MuJoCo model")
+            pos, rot = self._arm_site_pose(idx, site)
+            self._holds[idx] = {"pos": pos, "rot": rot, "grip": -1.0}
+            self._arm_slots[idx] = {"grip_site_id": site, "finger_qpos_adrs": [], "fk_guard": None, "contact_auditor": None, "gripper_cmd": -1.0}
+
+    def _save_arm_state(self) -> dict[str, Any]:
+        return {
+            "grip_site_id": self._grip_site_id,
+            "finger_qpos_adrs": self._finger_qpos_adrs,
+            "fk_guard": self._fk_guard,
+            "contact_auditor": self._contact_auditor,
+            "gripper_cmd": self._gripper_cmd,
+        }
+
+    def select_arm(self, idx: int) -> None:
+        """Make arm `idx` the one the skills drive. The arm it leaves holds where it stands (pose and gripper)."""
+        if idx == self._robot_index:
+            return
+        if self._arm_slots is None or idx not in self._arm_slots:
+            raise ValueError(f"arm {idx} is not part of this scene")
+        prev = self._robot_index
+        self._arm_slots[prev] = self._save_arm_state()
+        if not self._holds[prev].get("pinned"):
+            pos, rot = self._arm_site_pose(prev, self._grip_site_id)
+            self.set_hold(prev, pos, rot, self._gripper_cmd)
+        slot = self._arm_slots[idx]
+        self._robot_index = idx
+        for k in self._holds:
+            self._apply_arm_kp(k, None if k == idx else self._holds[k].get("kp"))
+        self._grip_site_id = int(slot["grip_site_id"])
+        self._finger_qpos_adrs = list(slot["finger_qpos_adrs"])
+        self._fk_guard = slot["fk_guard"]
+        self._contact_auditor = slot["contact_auditor"]
+        self._gripper_cmd = float(slot["gripper_cmd"])
+
+    def set_driven_stiffness(self, kp: float | None) -> None:
+        """Stiffen (or restore, with `None`) the task-space gain of the arm the skills drive, critically damped."""
+        self._apply_arm_kp(self._robot_index, kp)
+
+    def _apply_arm_kp(self, idx: int, kp: float | None) -> None:
+        """Set arm `idx`'s task-space stiffness (critically damped); `None` restores its controller's base gains."""
+        ctrl = self._env.env.robots[idx].controller
+        base = self._kp_base.setdefault(idx, (np.array(ctrl.kp, dtype=np.float64), np.array(ctrl.kd, dtype=np.float64)))
+        if kp is None:
+            ctrl.kp, ctrl.kd = base[0].copy(), base[1].copy()
+            return
+        scale = float(kp) / float(base[0][0])
+        ctrl.kp = np.full_like(base[0], float(kp))
+        ctrl.kd = base[1] * math.sqrt(scale)
+
+    def set_hold(self, idx: int, pos: np.ndarray, rot: np.ndarray, grip: float, *, pin: bool = False, kp: float | None = None) -> None:
+        """Fix an idle arm's target pose: every step it is driven back to this pose (P-hold).
+
+        A `pin`ned hold (e.g. a grasp pose) is kept when the arm is later released; an unpinned hold is
+        refreshed to wherever the arm stands when it stops being driven.
+        """
+        if self._holds is None or idx not in self._holds:
+            raise ValueError(f"arm {idx} has no hold slot")
+        self._holds[idx] = {
+            "pos": np.asarray(pos, dtype=np.float64).copy(),
+            "rot": np.asarray(rot, dtype=np.float64).copy(),
+            "grip": float(grip),
+            "pinned": bool(pin),
+            "kp": kp,
+        }
+
+    def _full_action(self, action: np.ndarray) -> np.ndarray:
+        """Expand the driven arm's 7-dim command to the env's action. Single-arm envs pass through unchanged."""
+        n_arms = len(self._env.env.robots)
+        if n_arms == 1:
+            return action
+        per = 7
+        full = np.zeros(per * n_arms, dtype=np.float64)
+        full[per * self._robot_index : per * self._robot_index + per] = action
+        for idx, hold in (self._holds or {}).items():
+            if idx == self._robot_index:
+                continue
+            site = int(self._arm_slots[idx]["grip_site_id"])
+            pos, rot = self._arm_site_pose(idx, site)
+            raw = (hold["pos"] - pos) * self.HOLD_GAIN_PER_M
+            n = float(np.linalg.norm(raw))
+            dpos = raw * (self.HOLD_MAX_DPOS / n) if n > self.HOLD_MAX_DPOS else raw
+            drot = np.clip(so3_rot_error(hold["rot"], rot) * 2.6, -0.72, 0.72)
+            full[per * idx : per * idx + per] = np.array([*dpos, *drot, hold["grip"]], dtype=np.float64)
+        return full
 
     def _clear_held_state(self) -> None:
         self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
@@ -265,7 +390,7 @@ class LiberoAdapter(PlatformAdapter):
         )
 
     def _ee_pos(self) -> np.ndarray:
-        return np.asarray(self._last_obs["robot0_eef_pos"], dtype=np.float64)
+        return np.asarray(self._last_obs[f"robot{self._robot_index}_eef_pos"], dtype=np.float64)
 
     def _ee_rot(self) -> np.ndarray:
         return np.asarray(self._env.env.sim.data.site_xmat[self._grip_site_id], dtype=np.float64).reshape(3, 3)
@@ -290,7 +415,7 @@ class LiberoAdapter(PlatformAdapter):
             self._last_preview_write_t = now
         rsize = self._record_cam_size
         ov = self._render_rgb_only("agentview", rsize)
-        wr = self._render_rgb_only("robot0_eye_in_hand", rsize)
+        wr = self._render_rgb_only(self._wrist_cam(), rsize)
         frame = compose_side_by_side(ov, wr)
         ok = self.check_success()
         suite_tag = "YCB-Real-16k" if getattr(self._suite, "name", "") == "ycb_real_16k" else self.VIDEO_TAG
@@ -358,7 +483,7 @@ class LiberoAdapter(PlatformAdapter):
         if self._env_done or bool(getattr(self._env.env, "done", False)):
             self._env_done = True
             return False
-        self._last_obs, _, _, _ = self._env.step(action)
+        self._last_obs, _, _, _ = self._env.step(self._full_action(action))
         self._total_steps += 1
         if self._contact_auditor is not None:
             self._contact_auditor.audit_step(self._total_steps)
@@ -384,7 +509,7 @@ class LiberoAdapter(PlatformAdapter):
         return capture_mujoco_rgbd(self._env.env.sim, camera, width, height, self._cam_size)
 
     def _capture_masked_wrist_rgbd(self) -> RgbdFrame:
-        return capture_masked_wrist_rgbd(self._env.env.sim, self._grip_site_id, self._cam_size)
+        return capture_masked_wrist_rgbd(self._env.env.sim, self._grip_site_id, self._cam_size, self._wrist_cam())
 
     def observe_world(self) -> dict[str, Any]:
         frame = self.capture_rgbd("agentview", self._cam_size, self._cam_size)
@@ -395,7 +520,7 @@ class LiberoAdapter(PlatformAdapter):
             stride_px=2,
             voxel_size_m=0.007,
         )
-        if self._fuse_wrist_depth and self._profile is not None and "robot0_eye_in_hand" in self._profile.cameras:
+        if self._fuse_wrist_depth and self._profile is not None and self._wrist_cam() in self._profile.cameras:
             wr_frame = self._capture_masked_wrist_rgbd()
             cur_caps, _, _ = self._get_fk_guard().live_capsules()
             _, wr_clusters = self._rgbd.extract_multiview_clusters(
@@ -462,7 +587,7 @@ class LiberoAdapter(PlatformAdapter):
     def render_som_views_b64(self) -> tuple[str, str, list[dict[str, Any]]]:
         ov = self.capture_rgbd("agentview", self._cam_size, self._cam_size)
         self._last_ov_frame = ov
-        wr = self.capture_rgbd("robot0_eye_in_hand", self._cam_size, self._cam_size)
+        wr = self.capture_rgbd(self._wrist_cam(), self._cam_size, self._cam_size)
         img, projected = draw_som_overlay(ov, self._last_clusters, self._tags, draw_ruler=True)
         buf_ov = io.BytesIO()
         img.save(buf_ov, format="PNG")
@@ -508,14 +633,14 @@ class LiberoAdapter(PlatformAdapter):
 
     def _arm_at_joint_limit(self) -> bool:
         sim = self._env.env.sim
-        robot = self._env.env.robots[0]
+        robot = self._robot()
         q = sim.data.qpos[robot._ref_joint_pos_indexes]
         lim = np.array([sim.model.jnt_range[sim.model.joint_name2id(j)] for j in robot.robot_joints])
         return bool(np.any(np.minimum(q - lim[:, 0], lim[:, 1] - q) < JOINT_LIMIT_MARGIN_RAD))
 
     def _arm_controller(self) -> Any:
         """The arm's OSC controller (robosuite 1.4 keeps one per robot; RoboCasa overrides for 1.5's per-part ones)."""
-        return self._env.env.robots[0].controller
+        return self._robot().controller
 
     def _reposture(
         self, target_xyz: np.ndarray, yaw: float | None, tilt_deg: float | None, tilt_dir: float
@@ -933,6 +1058,8 @@ class LiberoAdapter(PlatformAdapter):
             return execute_twist(self, args)
         if name == "pull_articulated":
             return execute_pull_articulated(self, args)
+        if name == "unscrew":
+            return execute_unscrew(self, args)
         raise ValueError(f"Unsupported LIBERO adapter skill: {name!r}")
 
     def check_success(self) -> bool:

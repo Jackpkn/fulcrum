@@ -11,8 +11,10 @@ swept-volume clearance guard, minimum-jerk SLERP trajectory profiler, and per-st
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 import math
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,22 @@ from agent.platforms.robosuite_compat import (
     patch_robosuite_mujoco3_compat,
 )
 from agent.platforms.ycb_assets import PreparedYcbAsset, ensure_ycb_asset, write_robosuite_ycb_xml
+from agent.platforms.ycb_bottle import (
+    BODY_RADIUS_M,
+    BOTTLE_YCB_ID,
+    CAP_HEIGHT_M,
+    LATERAL_LOCK_M,
+    THREAD_DAMPING_NS_PER_M,
+    THREAD_LENGTH_M,
+    THREAD_SLOPE_M_PER_RAD,
+    THREAD_STIFFNESS_N_PER_M,
+    TABLE_Z_M,
+    BOTTLE_WORKSPACE_TOP_M,
+    BottleAsset,
+    bottle_asset,
+    thread_tendon_element,
+    write_bottle_xml,
+)
 from agent.video_recorder import StreamingMp4Recorder
 
 YcbTaskName = str
@@ -92,6 +110,13 @@ SCENE_TASKS: dict[str, YcbSceneTask] = {
         ),
         (("orange", "bowl"), ("apple", "bowl"), ("soup_can", "plate")),
     ),
+    # Primitive bottle with a threaded cap (see `ycb_bottle.py` for the stated sim model). Goals are
+    # graded by `_grade_bottle`, not by `goals`.
+    "open_bottle": YcbSceneTask(
+        "Unscrew the cap of the bottle and place the cap on the table to the left of the bottle.",
+        (("bottle", BOTTLE_YCB_ID),),
+        (),
+    ),
 }
 ALL_YCB_TASKS: tuple[str, ...] = tuple(TASK_DESCRIPTIONS) + tuple(SCENE_TASKS)
 
@@ -105,16 +130,24 @@ TASK_SLOTS: tuple[_SpawnSlot, ...] = (
 
 
 class _EnvShim:
-    """Thin shim matching LIBERO's `OffScreenRenderEnv` (`self.env` + `step` + `close`) for `LiberoAdapter`."""
+    """Thin shim matching LIBERO's `OffScreenRenderEnv` (`self.env` + `step` + `close`) for `LiberoAdapter`.
 
-    def __init__(self, rs_env: Any) -> None:
+    `after_step` (optional) runs once per physics step, after the simulator advanced; the bottle uses it to
+    separate the cap when the thread runs out.
+    """
+
+    def __init__(self, rs_env: Any, after_step: Any = None) -> None:
         self.env = rs_env
+        self._after_step = after_step
 
     def reset(self) -> dict[str, Any]:
         return self.env.reset()
 
     def step(self, action: np.ndarray) -> tuple[dict[str, Any], float, bool, dict[str, Any]]:
-        return self.env.step(action)
+        out = self.env.step(action)
+        if self._after_step is not None:
+            self._after_step()
+        return out
 
     def close(self) -> None:
         self.env.close()
@@ -128,6 +161,21 @@ class _TaskMeta:
 
 class _SuiteMeta:
     name = "ycb_real_16k"
+
+
+_GENERATED_DIR = Path(__file__).resolve().parent.parent.parent / "target" / "ycb_primitives"
+
+
+ROOT_FREE_JOINT = "root_free"
+
+
+def _root_joint(obj: Any) -> str:
+    """The object's own free joint (a bottle also carries cap joints, so `joints[0]` is not reliable)."""
+    return next(j for j in obj.joints if j.endswith(ROOT_FREE_JOINT))
+
+
+def _load_asset(ycb_id: str) -> PreparedYcbAsset | BottleAsset:
+    return bottle_asset() if ycb_id == BOTTLE_YCB_ID else ensure_ycb_asset(ycb_id)
 
 
 def _slots_for_task(task_name: YcbTaskName) -> list[_SpawnSlot]:
@@ -148,23 +196,31 @@ def _build_robosuite_ycb_env(
     assets: dict[str, PreparedYcbAsset],
     camera_size: int,
     horizon: int,
+    two_arm: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     bridge_gymnasium_for_libero()
     patch_robosuite_mujoco3_compat()
     from robosuite.controllers import load_controller_config  # type: ignore[import-not-found]
     from robosuite.environments.manipulation.single_arm_env import SingleArmEnv  # type: ignore[import-not-found]
+    from robosuite.environments.manipulation.two_arm_env import TwoArmEnv  # type: ignore[import-not-found]
     from robosuite.models.arenas import TableArena  # type: ignore[import-not-found]
     from robosuite.models.objects import MujocoXMLObject  # type: ignore[import-not-found]
     from robosuite.models.tasks import ManipulationTask  # type: ignore[import-not-found]
+    from robosuite.utils import transform_utils as T  # type: ignore[import-not-found]
 
-    xml_paths = {yid: write_robosuite_ycb_xml(asset) for yid, asset in assets.items()}
+    xml_paths = {
+        yid: write_bottle_xml(_GENERATED_DIR) if yid == BOTTLE_YCB_ID else write_robosuite_ycb_xml(asset)
+        for yid, asset in assets.items()
+    }
     created_objs: dict[str, Any] = {}
 
-    class _YcbTableEnv(SingleArmEnv):
-        def _load_model(self) -> None:
-            super()._load_model()
-            xpos = self.robots[0].robot_model.base_xpos_offset["table"](0.82)
-            self.robots[0].robot_model.set_base_xpos(xpos)
+    class _TableSceneMixin:
+        """Table, YCB/bottle objects and thread tendon, shared by the single- and two-arm scenes."""
+
+        model: Any
+        robots: Any
+
+        def _place_table_scene(self) -> None:
             arena = TableArena(
                 table_full_size=(0.82, 0.94, 0.05),
                 table_friction=(1.0, 0.006, 0.0002),
@@ -176,7 +232,7 @@ def _build_robosuite_ycb_env(
                 obj = MujocoXMLObject(
                     fname=str(xml_paths[sl.ycb_id]),
                     name=sl.name,
-                    joints=[{"type": "free", "damping": "0.0005"}],
+                    joints=[{"type": "free", "name": ROOT_FREE_JOINT, "damping": "0.0005"}],
                     obj_type="all",
                     duplicate_collision_geoms=False,
                 )
@@ -187,19 +243,45 @@ def _build_robosuite_ycb_env(
                 mujoco_robots=[r.robot_model for r in self.robots],
                 mujoco_objects=mj_objs,
             )
+            for sl in slots:
+                if sl.ycb_id == BOTTLE_YCB_ID:
+                    self.model.tendon.append(thread_tendon_element(f"{sl.name}_"))
 
         def reward(self, action: Any = None) -> float:
             _ = action
             return 0.0
 
+    class _YcbTableEnv(_TableSceneMixin, SingleArmEnv):
+        def _load_model(self) -> None:
+            super()._load_model()
+            xpos = self.robots[0].robot_model.base_xpos_offset["table"](0.82)
+            self.robots[0].robot_model.set_base_xpos(xpos)
+            self._place_table_scene()
+
+    class _YcbTwoArmEnv(_TableSceneMixin, TwoArmEnv):
+        """Two Pandas facing each other across the table ("single-arm-opposed", as robosuite TwoArmLift)."""
+
+        def _load_model(self) -> None:
+            super()._load_model()
+            for robot, rotation in zip(self.robots, (np.pi / 2, -np.pi / 2)):
+                xpos = T.euler2mat(np.array((0, 0, rotation))) @ np.array(robot.robot_model.base_xpos_offset["table"](0.82))
+                robot.robot_model.set_base_xpos(xpos)
+                robot.robot_model.set_base_ori(np.array((0, 0, rotation)))
+            self._place_table_scene()
+
     ctrl = load_controller_config(default_controller="OSC_POSE")
-    rs_env = _YcbTableEnv(
-        robots="Panda",
+    scene_kwargs: dict[str, Any] = (
+        {"robots": ["Panda", "Panda"], "env_configuration": "single-arm-opposed",
+         "camera_names": ["agentview", "robot0_eye_in_hand", "robot1_eye_in_hand"]}
+        if two_arm
+        else {"robots": "Panda", "camera_names": ["agentview", "robot0_eye_in_hand"]}
+    )
+    rs_env = (_YcbTwoArmEnv if two_arm else _YcbTableEnv)(
+        **scene_kwargs,
         controller_configs=ctrl,
         has_renderer=False,
         has_offscreen_renderer=True,
         use_camera_obs=True,
-        camera_names=["agentview", "robot0_eye_in_hand"],
         camera_heights=camera_size,
         camera_widths=camera_size,
         camera_depths=True,
@@ -226,6 +308,7 @@ class YcbRealAdapter(LiberoAdapter):
         wrist_servo: bool = True,
         strict_zero_contact_grade: bool = True,
         horizon: int = 2200,
+        two_arm: bool = False,
     ) -> None:
         if task_name not in ALL_YCB_TASKS:
             raise ValueError(f"Unknown YcbTaskName {task_name!r}; valid: {sorted(ALL_YCB_TASKS)}")
@@ -238,10 +321,13 @@ class YcbRealAdapter(LiberoAdapter):
         self._task = _TaskMeta(task_name, scene.language if scene else TASK_DESCRIPTIONS[task_name])
 
         self._slots = _slots_for_task(task_name)
-        self._assets = {sl.ycb_id: ensure_ycb_asset(sl.ycb_id) for sl in self._slots}
+        self._assets = {sl.ycb_id: _load_asset(sl.ycb_id) for sl in self._slots}
 
-        rs_env, self._mj_objs = _build_robosuite_ycb_env(self._slots, self._assets, self._cam_size, horizon)
-        self._env = _EnvShim(rs_env)
+        self._two_arm = bool(two_arm)
+        rs_env, self._mj_objs = _build_robosuite_ycb_env(
+            self._slots, self._assets, self._cam_size, horizon, two_arm=self._two_arm
+        )
+        self._env = _EnvShim(rs_env, after_step=self._after_env_step)
         disable_offscreen_camera_observables(self._env.env)
 
         self._rgbd = NativeRgbdPerception()
@@ -274,6 +360,8 @@ class YcbRealAdapter(LiberoAdapter):
             else None
         )
 
+        self._bottle_cache: dict[str, Any] | None = None
+        self._bottle_separated = False
         self._grip_site_id = -1
         self._finger_qpos_adrs: list[int] = []
         self._profile: RobotProfile | None = None
@@ -321,6 +409,7 @@ class YcbRealAdapter(LiberoAdapter):
             self._seed = int(seed)
         self._last_obs = self._env.reset()
         sim = self._env.env.sim
+        self._robot_index = 0
         self._grip_site_id = int(sim.model.site_name2id("gripper0_grip_site"))
         if self._grip_site_id < 0:
             raise RuntimeError("Missing 'gripper0_grip_site' in YCB Panda MuJoCo model")
@@ -330,7 +419,7 @@ class YcbRealAdapter(LiberoAdapter):
         table_surface_z = 0.80
         for sl in self._slots:
             asset = self._assets[sl.ycb_id]
-            jname = self._mj_objs[sl.name].joints[0]
+            jname = _root_joint(self._mj_objs[sl.name])
             qadr = sim.model.get_joint_qpos_addr(jname)
             vadr = sim.model.get_joint_qvel_addr(jname)
             gx, gy, yaw = placements[sl.name]
@@ -342,10 +431,15 @@ class YcbRealAdapter(LiberoAdapter):
             qw, qz = math.cos(0.5 * yaw), math.sin(0.5 * yaw)
             sim.data.qpos[qadr[0] : qadr[1]] = np.array([raw_x, raw_y, z_spawn, qw, 0.0, 0.0, qz], dtype=np.float64)
             sim.data.qvel[vadr[0] : vadr[1]] = 0.0
+        if self._bottle_ids() is not None:
+            seat = float(np.random.default_rng(self._seed + 7919).uniform(0.0, 2.0 * math.pi))
+            self._seat_bottle_cap(seat)
         sim.forward()
 
         self._contact_auditor = None
         zero = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0], dtype=np.float64)
+        if self._two_arm:
+            zero = np.tile(zero, len(self._env.env.robots))
         for _ in range(28):
             self._last_obs, _, _, _ = self._env.step(zero)
 
@@ -361,10 +455,14 @@ class YcbRealAdapter(LiberoAdapter):
         self._home_ee = self._ee_pos().copy()
         self._home_yaw = self._ee_yaw()
         self._profile = self._discover_robot_profile("ycb_real_16k")
+        if self._two_arm:
+            self._profile = self._two_arm_workspace(self._profile)
         self._fk_guard = FkSweptClearanceGuard(sim, self._grip_site_id)
         obj_roots = {sl.name: self._mj_objs[sl.name].root_body for sl in self._slots}
         self._contact_auditor = PerStepContactAuditor(sim, self._grip_site_id, obj_roots)
         self._contact_auditor.reset()
+        if self._two_arm:
+            self._setup_second_arm(obj_roots)
 
         obs = self.observe_world()
         self._profile = RobotProfile(
@@ -374,12 +472,48 @@ class YcbRealAdapter(LiberoAdapter):
             arm_base_xyz=self._profile.arm_base_xyz,
             gripper_max_width_m=self._profile.gripper_max_width_m,
             workspace_min_m=self._profile.workspace_min_m,
-            workspace_max_m=self._profile.workspace_max_m,
+            workspace_max_m=self._workspace_max(),
             cameras=self._profile.cameras,
             depth_source=self._profile.depth_source,
         )
         self._record_current_frame(force=True)
         return obs
+
+    def _two_arm_workspace(self, profile: RobotProfile) -> RobotProfile:
+        """Opposed arms: the square reach box is centred on the table, out to the other arm's base plane.
+
+        A single arm's box is built from its base frame, which for a rotated (opposed) base does not face +x.
+        """
+        base = np.asarray(profile.arm_base_xyz, dtype=np.float64)
+        half = float(np.hypot(base[0], base[1]))
+        return dataclasses.replace(
+            profile,
+            workspace_min_m=(-half, -half, float(profile.workspace_min_m[2])),
+            workspace_max_m=(half, half, float(profile.workspace_max_m[2])),
+        )
+
+    def _setup_second_arm(self, obj_roots: dict[str, Any]) -> None:
+        """Two-arm scene: arm 1 gets its own grip site, fingers, guard and auditor; arm 0 keeps driving.
+
+        Arm 1 starts on a fixed hold at its home pose, so it stays put while arm 0 acts.
+        """
+        self._init_arm_slots([0, 1])
+        arm0_profile = self._profile
+        self.select_arm(1)
+        self._discover_robot_profile("ycb_real_16k")
+        sim = self._env.env.sim
+        self._fk_guard = FkSweptClearanceGuard(sim, self._grip_site_id)
+        self._contact_auditor = PerStepContactAuditor(sim, self._grip_site_id, obj_roots)
+        self._contact_auditor.reset()
+        self.select_arm(0)
+        self._profile = arm0_profile
+
+    def _workspace_max(self) -> tuple[float, float, float]:
+        """Perception workspace top: the robot profile's bound, raised to clear a tall scene object (the bottle)."""
+        ws = self._profile.workspace_max_m
+        if BOTTLE_YCB_ID not in {sl.ycb_id for sl in self._slots}:
+            return ws
+        return (ws[0], ws[1], max(float(ws[2]), BOTTLE_WORKSPACE_TOP_M))
 
     def _body_state(self, item_name: str) -> tuple[np.ndarray, np.ndarray, float]:
         """Used strictly for benchmark grading (`check_success`), NEVER by perception or skills."""
@@ -393,7 +527,7 @@ class YcbRealAdapter(LiberoAdapter):
         local_mid = 0.5 * (np.asarray(asset.aabb_min, dtype=np.float64) + np.asarray(asset.aabb_max, dtype=np.float64))
         local_mid[2] = 0.0
         pos = raw_pos + rot @ local_mid
-        vadr = sim.model.get_joint_qvel_addr(obj.joints[0])
+        vadr = sim.model.get_joint_qvel_addr(_root_joint(obj))
         lin_speed = float(np.linalg.norm(sim.data.qvel[vadr[0] : vadr[0] + 3]))
         return pos, rot, lin_speed
 
@@ -409,6 +543,90 @@ class YcbRealAdapter(LiberoAdapter):
             if {r1, r2} == {ra, rb}:
                 return True
         return False
+
+    # ----- primitive bottle with a threaded cap (see `ycb_bottle.py`) -----
+
+    def _bottle_ids(self) -> dict[str, Any] | None:
+        """MuJoCo ids and addresses of the bottle's cap joints and thread (None when the scene has no bottle)."""
+        if BOTTLE_YCB_ID not in {sl.ycb_id for sl in self._slots}:
+            return None
+        if self._bottle_cache is None:
+            sim = self._env.env.sim
+            m = sim.model._model
+            prefix = next(sl.name for sl in self._slots if sl.ycb_id == BOTTLE_YCB_ID) + "_"  # robosuite prefix
+            names = {"x": "cap_x", "y": "cap_y", "spin": "cap_spin", "slide": "cap_slide"}
+            jids = {k: int(m.joint(prefix + v).id) for k, v in names.items()}
+            self._bottle_cache = {
+                "joints": jids,
+                "qadr": {k: int(m.jnt_qposadr[j]) for k, j in jids.items()},
+                "thread": int(m.tendon(prefix + "cap_thread").id),
+                "cap_body": int(m.body(prefix + "cap").id),
+                "cap_geom": int(m.geom(prefix + "cap_shell").id),
+            }
+        return self._bottle_cache
+
+    def _seat_bottle_cap(self, seat_rad: float) -> None:
+        """Place the cap on the thread at `seat_rad` (slide 0), with the thread zero-point at that angle."""
+        ids = self._bottle_ids()
+        assert ids is not None
+        sim = self._env.env.sim
+        m, d = sim.model._model, sim.data._data
+        m.tendon_lengthspring[ids["thread"]] = (-THREAD_SLOPE_M_PER_RAD * seat_rad, -THREAD_SLOPE_M_PER_RAD * seat_rad)
+        m.tendon_stiffness[ids["thread"]] = THREAD_STIFFNESS_N_PER_M
+        m.tendon_damping[ids["thread"]] = THREAD_DAMPING_NS_PER_M
+        d.qpos[ids["qadr"]["spin"]] = seat_rad
+        for key in ("x", "y", "slide"):
+            d.qpos[ids["qadr"][key]] = 0.0
+        self._set_cap_limits(separated=False)
+        self._bottle_separated = False
+
+    def _set_cap_limits(self, *, separated: bool) -> None:
+        ids = self._bottle_ids()
+        assert ids is not None
+        m = self._env.env.sim.model._model
+        j = ids["joints"]
+        lateral = (-0.5, 0.5) if separated else (-LATERAL_LOCK_M, LATERAL_LOCK_M)
+        axial = (-0.5, 0.5) if separated else (0.0, THREAD_LENGTH_M)
+        m.jnt_range[j["x"]] = lateral
+        m.jnt_range[j["y"]] = lateral
+        m.jnt_range[j["slide"]] = axial
+
+    def _after_env_step(self) -> None:
+        """Thread runout: once the cap has travelled the full thread length it separates from the bottle."""
+        ids = self._bottle_ids()
+        if ids is None or self._bottle_separated:
+            return
+        d = self._env.env.sim.data._data
+        if float(d.qpos[ids["qadr"]["slide"]]) >= THREAD_LENGTH_M - 1e-4:
+            m = self._env.env.sim.model._model
+            m.tendon_stiffness[ids["thread"]] = 0.0
+            m.tendon_damping[ids["thread"]] = 0.0
+            self._set_cap_limits(separated=True)
+            self._bottle_separated = True
+
+    def _grade_bottle(self) -> dict[str, Any]:
+        """Benchmark grader: cap separated and resting on the table left of the bottle, bottle standing.
+
+        Uses ground truth (allowed for grading only, never for perception or skills).
+        """
+        ids = self._bottle_ids()
+        assert ids is not None
+        sim = self._env.env.sim
+        d = sim.data._data
+        pb, rb, _ = self._body_state("bottle")
+        cap_pos = np.asarray(d.geom_xpos[ids["cap_geom"]], dtype=np.float64)
+        cap_speed = float(np.linalg.norm(d.cvel[ids["cap_body"]][3:]))
+        on_table = float(cap_pos[2]) - 0.5 * CAP_HEIGHT_M - TABLE_Z_M < 0.012 and cap_speed < 0.03
+        dxy = cap_pos[:2] - np.asarray(pb[:2], dtype=np.float64)
+        left_of = float(dxy[1]) >= BODY_RADIUS_M and float(np.hypot(dxy[0], dxy[1])) <= 0.20
+        goals = {
+            "cap_separated": bool(self._bottle_separated),
+            "cap_on_table": bool(self._bottle_separated and on_table),
+            "cap_left_of_bottle": bool(self._bottle_separated and left_of),
+            "bottle_standing": bool(float(rb[2, 2]) >= 0.94),
+            "ee_clear": bool(self._jaw_width_m() > 0.030 and not self._held_label),
+        }
+        return {**goals, "cap_speed_mm_s": round(cap_speed * 1000.0, 1), "success": all(goals.values())}
 
     def _grade_scene_goals(self, scene: YcbSceneTask) -> dict[str, Any]:
         """Item rests on support: touching it, at rest, and its centre above the support's centre.
@@ -436,6 +654,8 @@ class YcbRealAdapter(LiberoAdapter):
 
     def grade_physics(self) -> dict[str, Any]:
         """Objective 3D physical benchmark grader (concentric nesting, fruit containment, 0 collisions)."""
+        if self._ycb_task_name == "open_bottle":
+            return self._grade_bottle()
         scene = SCENE_TASKS.get(self._ycb_task_name)
         if scene is not None:
             return self._grade_scene_goals(scene)

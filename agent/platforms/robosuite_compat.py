@@ -134,6 +134,9 @@ def discover_mujoco_robot_profile(
     profile_name: str,
     ee_pos: np.ndarray,
     reach_ceiling: bool = False,
+    *,
+    robot_index: int = 0,
+    finger_prefix: str | None = None,
 ) -> tuple[RobotProfile, list[int]]:
     """Read exact DOF, base pose, kinematic reach, cameras, and finger limits from `sim.model`.
 
@@ -145,7 +148,8 @@ def discover_mujoco_robot_profile(
     m = sim.model
     d = sim.data
 
-    dof = len(robots[0].robot_joints)
+    arm = robots[robot_index]
+    dof = len(arm.robot_joints)
     if dof <= 0:
         raise RuntimeError("MuJoCo robot reported invalid DOF <= 0")
 
@@ -154,7 +158,7 @@ def discover_mujoco_robot_profile(
     for jid in range(m.njnt):
         if int(m.jnt_type[jid]) == int(mujoco.mjtJoint.mjJNT_SLIDE):
             jname = m.joint_id2name(jid) or ""
-            if "finger" in jname.lower():
+            if "finger" in jname.lower() and (finger_prefix is None or jname.startswith(finger_prefix)):
                 adr = int(m.jnt_qposadr[jid])
                 finger_qpos_adrs.append(adr)
                 jaw_max += abs(float(m.jnt_range[jid, 1] - m.jnt_range[jid, 0]))
@@ -163,7 +167,7 @@ def discover_mujoco_robot_profile(
 
     # The arm starts at the body carrying its first joint; anything above it (a fixed mount, or a mobile
     # base and torso) only places the arm and is not part of its reach.
-    arm_root = int(m.body_parentid[int(m.jnt_bodyid[m.joint_name2id(robots[0].robot_joints[0])])])
+    arm_root = int(m.body_parentid[int(m.jnt_bodyid[m.joint_name2id(arm.robot_joints[0])])])
     ee_body = int(m.site_bodyid[grip_site_id])
     chain: list[int] = []
     cur = ee_body
@@ -183,13 +187,14 @@ def discover_mujoco_robot_profile(
     if reach <= 0.10:
         raise RuntimeError(f"Invalid kinematic reach {reach:.4f}m discovered from MuJoCo model")
 
+    wrist_cam = f"robot{robot_index}_eye_in_hand"
     cams = tuple(
         cname
-        for cname in ("agentview", "robot0_eye_in_hand")
+        for cname in ("agentview", wrist_cam)
         if m.camera_name2id(cname) >= 0
     )
     if len(cams) < 2:
-        raise RuntimeError(f"Expected agentview and robot0_eye_in_hand cameras, found {cams}")
+        raise RuntimeError(f"Expected agentview and {wrist_cam} cameras, found {cams}")
 
     profile = RobotProfile(
         name=profile_name,
@@ -254,9 +259,11 @@ def capture_mujoco_rgbd(
     )
 
 
-def capture_masked_wrist_rgbd(sim: Any, grip_site_id: int, cam_size: int) -> RgbdFrame:
+def capture_masked_wrist_rgbd(
+    sim: Any, grip_site_id: int, cam_size: int, wrist_cam: str = "robot0_eye_in_hand"
+) -> RgbdFrame:
     """Capture `robot0_eye_in_hand` RGB-D with near-field finger/bracket self-occlusion masked."""
-    wr = capture_mujoco_rgbd(sim, "robot0_eye_in_hand", cam_size, cam_size, cam_size)
+    wr = capture_mujoco_rgbd(sim, wrist_cam, cam_size, cam_size, cam_size)
     grip_pos = np.asarray(sim.data.site_xpos[grip_site_id], dtype=np.float64)
     cam_pos = np.asarray(wr.cam_pos, dtype=np.float64)
     finger_reach_from_lens = float(np.linalg.norm(grip_pos - cam_pos)) + 0.028

@@ -18,6 +18,9 @@ pub struct ArmReading {
     /// The held object slipped during the last slip-checked motion (sticky until `ClearSlip`).
     #[serde(default)]
     pub slip: bool,
+    /// Grip-site position in the world, when the platform reports it.
+    #[serde(default)]
+    pub grip_site_m: Option<[f64; 3]>,
 }
 
 /// Held-object facts the platform must apply before later primitives (e.g. payload mass slows lifts).
@@ -230,6 +233,12 @@ pub enum Primitive {
     },
     /// Read the arm's external joint torques and end-effector Jacobian (no motion).
     MeasurePayload,
+    /// Fresh depth around `center_xy`: the top of the object's cap (its top band), the cap's centre and
+    /// radius, and the radius of the lower half of the object (the body it sits on).
+    MeasureCap {
+        center_xy: [f64; 2],
+        search_radius_m: f64,
+    },
     /// Collision-check a wrist path without moving. `wrists` (one per waypoint) set the orientation
     /// per waypoint; otherwise it is interpolated from `start` to `end`.
     CheckPath {
@@ -293,6 +302,13 @@ pub enum PrimitiveResult {
     JointTorques {
         tau_ext: Vec<f64>,
         jacobian: Vec<f64>,
+    },
+    /// A threaded cap seen from above (`None` fields: not observed).
+    Cap {
+        top_z: Option<f64>,
+        center: Option<[f64; 2]>,
+        radius_m: Option<f64>,
+        body_radius_m: Option<f64>,
     },
 }
 

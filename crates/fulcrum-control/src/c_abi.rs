@@ -121,6 +121,7 @@ use crate::skills::contact_program::{ContactInput, PressOrTwist, Pull, Push};
 use crate::skills::pick_program::{PickInput, QueuedPick};
 use crate::skills::place_program::{Carry, CarryInput, Place, PlaceInput};
 use crate::skills::program::{Outcome, SkillProgram, Step};
+use crate::skills::unscrew::Unscrew;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
@@ -179,12 +180,13 @@ pub unsafe extern "C" fn fulcrum_skill_start(
             Ok(i) => Box::new(QueuedPick::new(i)),
             Err(e) => return fail(format!("invalid pick input: {e}")),
         },
-        "push" | "press" | "twist" | "pull_articulated" => {
+        "push" | "press" | "twist" | "pull_articulated" | "unscrew" => {
             match serde_json::from_str::<ContactInput>(input) {
                 Ok(i) => match name {
                     "push" => Box::new(Push::new(i)),
                     "press" => Box::new(PressOrTwist::press(i)),
                     "twist" => Box::new(PressOrTwist::twist(i)),
+                    "unscrew" => Box::new(Unscrew::new(i)),
                     _ => Box::new(Pull::new(i)),
                 },
                 Err(e) => return fail(format!("invalid {name} input: {e}")),
