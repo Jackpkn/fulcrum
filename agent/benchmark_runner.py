@@ -129,6 +129,11 @@ PLAN_SCHEMA: dict[str, Any] = {
 WATCH_FRAME_PATH = Path("/tmp/fulcrum_libero_live.jpg")  # the frame `agent.live_preview` displays
 
 
+def _episode_errored(row: dict[str, Any]) -> bool:
+    """True if the episode raised before running (see parallel_libero's worker error row)."""
+    return any(str(r).startswith("episode_error:") for r in (row.get("reports") or []))
+
+
 def task_key(raw: Any) -> int | str:
     """LIBERO tasks are integer ids; YCB scene tasks are names (e.g. `fruit_to_bowl`)."""
     text = str(raw).strip()
@@ -408,7 +413,8 @@ def main() -> int:
     done_keys: set[tuple[int, int, str]] = set()
     if args.resume and json_path.exists():
         prev = json.loads(json_path.read_text(encoding="utf-8"))
-        rows = list(prev.get("episodes") or [])
+        # An episode that raised before running (setup/infra error) is retried, not counted as done.
+        rows = [r for r in (prev.get("episodes") or []) if not _episode_errored(r)]
         done_keys = {(task_key(r["task_id"]), int(r["init_state_idx"]), str(r["mode"])) for r in rows}
 
     pending_jobs: list[dict[str, Any]] = []

@@ -267,3 +267,11 @@ def test_stall_at_joint_limit_recovers_posture_before_reporting_collision() -> N
     stub2._arm_at_joint_limit = lambda: False  # type: ignore[method-assign]
     assert stub2._move_cartesian(np.zeros(3), tol_m=0.012) == (False, True)
     assert stub2.reposture_calls == 0
+
+
+def test_resume_retries_errored_episodes_only():
+    from agent.benchmark_runner import _episode_errored
+
+    assert _episode_errored({"reports": ["episode_error: No body named table"]})
+    assert not _episode_errored({"reports": ["place ok"], "success": False})
+    assert not _episode_errored({})
