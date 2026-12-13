@@ -76,6 +76,7 @@ class YcbSceneTask:
     language: str
     objects: tuple[tuple[str, str], ...]  # (instance name, ycb_id)
     goals: tuple[tuple[str, str], ...]  # (item, support)
+    two_arm: bool = False  # the task needs a second arm (e.g. one holds the bottle while the other unscrews)
 
 
 SCENE_TASKS: dict[str, YcbSceneTask] = {
@@ -113,9 +114,10 @@ SCENE_TASKS: dict[str, YcbSceneTask] = {
     # Primitive bottle with a threaded cap (see `ycb_bottle.py` for the stated sim model). Goals are
     # graded by `_grade_bottle`, not by `goals`.
     "open_bottle": YcbSceneTask(
-        "Unscrew the cap of the bottle and place the cap on the table to the left of the bottle.",
+        "Open the bottle: unscrew its cap and place the cap on the table to the left of the bottle.",
         (("bottle", BOTTLE_YCB_ID),),
         (),
+        two_arm=True,
     ),
 }
 ALL_YCB_TASKS: tuple[str, ...] = tuple(TASK_DESCRIPTIONS) + tuple(SCENE_TASKS)

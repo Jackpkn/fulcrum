@@ -16,6 +16,7 @@ CAMERA_ALIASES: dict[str, str] = {
     "agentview": "agentview",
     "wrist_cam": "robot0_eye_in_hand",
     "robot0_eye_in_hand": "robot0_eye_in_hand",
+    "robot1_eye_in_hand": "robot1_eye_in_hand",  # the second arm's wrist camera in two-arm scenes
 }
 
 

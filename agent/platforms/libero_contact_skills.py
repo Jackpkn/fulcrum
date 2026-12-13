@@ -93,6 +93,24 @@ def _wrist_ccw_travel(adapter: LiberoAdapter) -> float:
 
 
 def execute_unscrew(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
+    """Unscrew a cap. In a two-arm scene with the body not yet held, one arm first holds the body (the one on
+    the far side from the cap's drop-off, +y) and the other, stiffened, turns the cap."""
+    if adapter._arm_slots is None or args.get("body_held") or str(args.get("label")) not in adapter._tags:
+        return _unscrew(adapter, args)
+    from agent.platforms.two_arm_grasp import HOLD_KP, hold_with_reachable_arm
+
+    held, _, turn_arm = hold_with_reachable_arm(adapter, str(args.get("label")), work_side_y=1.0)
+    if not held.get("ok"):
+        return held
+    adapter.select_arm(turn_arm)
+    adapter.set_driven_stiffness(HOLD_KP)
+    try:
+        return _unscrew(adapter, {**args, "body_held": True})
+    finally:
+        adapter.set_driven_stiffness(None)
+
+
+def _unscrew(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
     robot = {
         "wrist_ccw_travel_rad": _wrist_ccw_travel(adapter),
         "press_stiffness_n_per_m": float(np.asarray(adapter._robot().controller.kp).reshape(-1)[2]),

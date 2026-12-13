@@ -63,6 +63,7 @@ Available verified skills in `plan`:
 - `press`: {"label": "<obj>", "axis": [0, 0, -1], "depth_m": 0.025} OR {"start_xyz": [x, y, z], "axis": [0, 0, -1]}.
 - `twist`: {"label": "<knob>", "angle_rad": 1.57} OR {"start_xyz": [x, y, z], "angle_rad": 1.57}.
 - `pull_articulated`: {"handle_label": "<handle>", "pull_axis_hint": [dx, dy, dz], "distance_m": 0.14}.
+- `unscrew`: {"label": "<bottle>"} grips the cap, turns it until it comes off the thread, and sets it on the table to the left (+y) of the bottle (with two arms, the other arm holds the bottle). Tag the whole bottle, not the cap.
 
 Rules:
 1. On Turn 0, inspect the numbered [1], [2]... badges on `agentview` and include ONLY task-relevant objects in `tags`, AND emit the FULL ordered multi-step `plan` so the arm can execute continuously without pausing.
@@ -98,7 +99,7 @@ PLAN_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "skill": {"type": "string", "enum": ["carry", "insert", "push", "press", "twist", "pull_articulated"]},
+                    "skill": {"type": "string", "enum": ["carry", "insert", "push", "press", "twist", "pull_articulated", "unscrew"]},
                     "args": {"type": "object"},
                 },
                 "required": ["skill", "args"],
@@ -169,10 +170,15 @@ def run_episode(
     provider.reset_session()
     adapter: Any
     if suite.startswith("ycb"):
-        from agent.platforms.ycb_real_adapter import YcbRealAdapter
+        from agent.platforms.ycb_real_adapter import SCENE_TASKS, YcbRealAdapter
 
+        scene = SCENE_TASKS.get(str(task_id))
         adapter = YcbRealAdapter(
-            task_name=str(task_id), seed=init_state_idx, record_video_path=rec_path, live_preview_path=live_preview_path
+            task_name=str(task_id),
+            seed=init_state_idx,
+            record_video_path=rec_path,
+            live_preview_path=live_preview_path,
+            two_arm=bool(scene and scene.two_arm),
         )
     elif suite == "robocasa":
         from agent.platforms.robocasa_adapter import RoboCasaAdapter
