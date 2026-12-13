@@ -275,3 +275,27 @@ def test_resume_retries_errored_episodes_only():
     assert _episode_errored({"reports": ["episode_error: No body named table"]})
     assert not _episode_errored({"reports": ["place ok"], "success": False})
     assert not _episode_errored({})
+
+
+def test_robocasa_adapter_initialises_libero_adapter_state():
+    """RoboCasaAdapter re-implements __init__; every runtime field LiberoAdapter sets must exist there too."""
+    import ast
+    from pathlib import Path
+
+    def init_fields(path: str, cls: str) -> set[str]:
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+        node = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == cls)
+        init = next(n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+        return {
+            t.attr
+            for n in ast.walk(init)
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AnnAssign) else [])
+            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self"
+        }
+
+    libero = init_fields("agent/platforms/libero_adapter.py", "LiberoAdapter")
+    robocasa = init_fields("agent/platforms/robocasa_adapter.py", "RoboCasaAdapter")
+    # Held-object fields come from _clear_held_state(); LIBERO-only fields are set by LIBERO loading/perturbation.
+    libero_only = {"_saved_video", "_perturb", "_perturb_info", "_render_base", "_suite", "_task", "_init_states", "_init_idx"}
+    missing = {f for f in libero - robocasa - libero_only if not f.startswith("_held_")}
+    assert not missing, f"RoboCasaAdapter.__init__ misses {sorted(missing)}"

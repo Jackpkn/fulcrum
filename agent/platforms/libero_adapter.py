@@ -513,6 +513,10 @@ class LiberoAdapter(PlatformAdapter):
         lim = np.array([sim.model.jnt_range[sim.model.joint_name2id(j)] for j in robot.robot_joints])
         return bool(np.any(np.minimum(q - lim[:, 0], lim[:, 1] - q) < JOINT_LIMIT_MARGIN_RAD))
 
+    def _arm_controller(self) -> Any:
+        """The arm's OSC controller (robosuite 1.4 keeps one per robot; RoboCasa overrides for 1.5's per-part ones)."""
+        return self._env.env.robots[0].controller
+
     def _reposture(
         self, target_xyz: np.ndarray, yaw: float | None, tilt_deg: float | None, tilt_dir: float
     ) -> bool:
@@ -520,7 +524,7 @@ class LiberoAdapter(PlatformAdapter):
         target seeded from the nominal posture, tracking each sample's FK pose with the controller's
         null-space posture target moved along the same path."""
         guard = self._get_fk_guard()
-        controller = self._env.env.robots[0].controller
+        controller = self._arm_controller()
         nominal = np.array(controller.initial_joint, dtype=np.float64)
         q_now, _ = guard._live_q()
         use_yaw = yaw if yaw is not None else self._ee_yaw()

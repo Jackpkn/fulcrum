@@ -200,6 +200,7 @@ class RoboCasaAdapter(LiberoAdapter):
         self._fuse_wrist_depth = bool(fuse_wrist_depth)
         self._wrist_servo = bool(wrist_servo)
         self._tags: dict[str, dict[str, Any]] = {}
+        self._tag_boxes: dict[str, tuple[int, int, int, int]] = {}
         self._last_clusters: list[dict[str, Any]] = []
         self._last_obs: dict[str, Any] = {}
         self._last_ov_frame: RgbdFrame | None = None
@@ -231,6 +232,11 @@ class RoboCasaAdapter(LiberoAdapter):
         self._fk_guard: FkSweptClearanceGuard | None = None
         self._contact_auditor: PerStepContactAuditor | None = None
         self.reset()
+
+    def _arm_controller(self) -> Any:
+        """robosuite 1.5 keeps one controller per body part; the arm's is keyed by its arm name."""
+        robot = self._env.env.robots[0]
+        return robot.part_controllers[robot.arms[0]]
 
     @property
     def task_language(self) -> str:
