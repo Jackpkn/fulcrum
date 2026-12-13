@@ -37,6 +37,8 @@ pub const BOTTLE_MASS_ASSUMED_KG: f64 = 0.5;
 /// Design margin on the required preload (the base must beat the thread with room to spare).
 pub const PRELOAD_SAFETY: f64 = 1.5;
 const TWIST_SEGMENT_RAD: f64 = 0.6;
+/// Unwind roll per segment: under half a turn, so the wrapped wrist yaw is tracked without ambiguity.
+const UNWIND_SEGMENT_RAD: f64 = 1.5;
 /// Stop the wrist this far short of its joint limit, so the next ratchet step has room.
 const WRIST_MARGIN_RAD: f64 = 0.15;
 /// Commanded yaw tolerance when unwinding: the unwind is done once the wrist is this close to its start.
@@ -58,6 +60,14 @@ const PRESS_GAIN: f64 = 0.5;
 const BLOCKED_FRAC: f64 = 0.1;
 /// The base has yielded when its moment reads at its capacity (within this measurement tolerance).
 const BASE_YIELD_FRAC: f64 = 0.9;
+/// Open test: the hand must come up at least this share of the tug (the cap's radius) for the cap to be free.
+/// With the thread engaged, the tugging arm pulls against the holder (bottle in the other hand, or the table)
+/// in series: a holder as stiff as the arm lets the hand reach about half the tug. A free cap lets it reach
+/// nearly all of it (short only by the cap's weight over the arm's stiffness).
+const TUG_FREE_FRAC: f64 = 0.8;
+const TUG_STEPS: u32 = 20;
+/// Arrival tolerance of the tug, as a share of the tug height: well inside the free/engaged margin.
+const TUG_TOL_FRAC: f64 = 0.05;
 
 /// Uniform-disc effective radius of the bottle base.
 pub fn disc_radius_m(body_radius_m: f64) -> f64 {
@@ -103,6 +113,7 @@ enum Stage {
     Pressed,
     SegmentCap,
     SegmentJudge,
+    Tugged,
     Lifted,
     Carried,
     Placed,
@@ -170,13 +181,15 @@ pub struct Unscrew {
     /// The bottle is held by another arm, so the base cannot spin under the thread and friction with the table
     /// is not what resists the thread torque.
     body_held: bool,
-    /// A cycle ended with the moment dropped and the grip holding: the thread may have run out. Confirmed
-    /// (or refuted) by the cap's perceived rise once the jaws release and the cap is seen from above.
+    /// A cycle ended with the moment dropped and the grip holding: the thread may have run out. The tug at the
+    /// end of the cycle confirms or refutes it.
     open_candidate: bool,
     open_confirmed: bool,
-    /// Perceived cap top and accumulated turns at the first re-perception after a release. The start-of-program
-    /// perception reads the cap from a different viewpoint and is not comparable, so the rise is taken from here.
-    rise_base: Option<(f64, f64)>,
+    /// Grip-point height when the open test (tug) began, and at the last arm reading.
+    tug_z0: f64,
+    grip_z_now: f64,
+    /// The cycle just ended turned without rising (its rise): a slip unless the tug finds the cap free.
+    cycle_stuck: Option<f64>,
 }
 
 impl Unscrew {
@@ -227,7 +240,9 @@ impl Unscrew {
                 .unwrap_or(false),
             open_candidate: false,
             open_confirmed: false,
-            rise_base: None,
+            tug_z0: 0.0,
+            grip_z_now: 0.0,
+            cycle_stuck: None,
             inp,
         }
     }
@@ -245,6 +260,7 @@ impl Unscrew {
     fn track(&mut self, arm: ArmReading) {
         self.yaw += wrap_angle(arm.ee_yaw - self.arm_yaw_prev);
         self.arm_yaw_prev = arm.ee_yaw;
+        self.grip_z_now = arm.grip_site_m.map_or(arm.ee_pos[2], |g| g[2]);
         if let Some(g) = arm.grip_site_m {
             // The grip site is off the EE axis: a wrist yaw sweeps it, so the offset is kept to correct targets.
             let (dx, dy) = (g[0] - arm.ee_pos[0], g[1] - arm.ee_pos[1]);
@@ -450,18 +466,8 @@ impl Unscrew {
             self.top = top;
             self.grasp_z = top - c.radius_m;
         }
-        let (base_top, base_turns) = *self.rise_base.get_or_insert((self.top, self.turns));
-        if self.open_candidate {
-            self.open_candidate = false;
-            // Open only if the cap has risen by the thread's pitch per turn since the baseline, perceived from
-            // above with the jaws released (not the hand's height, which the press and the wrist also move).
-            let turns_since = self.turns - base_turns;
-            let rise = self.top - base_top;
-            self.open_confirmed = turns_since > 0.0
-                && self
-                    .pitch_m
-                    .is_some_and(|p| rise >= OPEN_RISE_FRAC * p * turns_since);
-        }
+        // Whether the cap is free is decided by the tug at the end of the cycle (by feel), not by this view.
+        self.open_candidate = false;
         if self.open_confirmed {
             let xyz = self.grasp_xyz(c);
             return self.go(
@@ -512,22 +518,17 @@ impl Unscrew {
                 json!({ "yaw_rad": round4(self.yaw) }),
             );
         }
-        let step = (target - self.yaw).clamp(-TWIST_SEGMENT_RAD, TWIST_SEGMENT_RAD);
+        // Back in rolls about the hand's own axis: the open jaws stay centred on the cap instead of sweeping
+        // into it (a Cartesian yaw drags the fingers around the cap and unturns it). Each roll stays under
+        // half a turn so the wrapped yaw readings unwrap unambiguously.
+        let step = (target - self.yaw).clamp(-UNWIND_SEGMENT_RAD, UNWIND_SEGMENT_RAD);
         self.unwind_step = step;
         self.unwind_yaw0 = self.yaw;
-        let next_yaw = self.yaw + step;
-        let clear = self.ee_xyz(
-            [c.center[0], c.center[1], self.grasp_z + UNWIND_CLEAR_M],
-            next_yaw,
-        );
         self.go(
-            vec![mv(
-                clear,
-                Some(next_yaw),
-                None,
-                true,
-                limits(Some(60), None),
-            )],
+            vec![Primitive::WristRoll {
+                delta_yaw_rad: step,
+                press_n: 0.0,
+            }],
             Stage::Unwinding,
         )
     }
@@ -583,6 +584,7 @@ impl Unscrew {
             return Step::fail("NoTorqueSensing", json!({}));
         };
         self.press_measured_n = w[2];
+        self.track(out.arm);
         let z = out.arm.ee_pos[2];
         if self.cycles == 0 && self.seg_turned == 0.0 && self.turns == 0.0 {
             self.ee_z_start = z;
@@ -601,23 +603,15 @@ impl Unscrew {
             return self.end_of_cycle();
         }
         self.seg_start_yaw = self.yaw;
-        let target = self.yaw + room.min(TWIST_SEGMENT_RAD);
-        self.seg_target_yaw = target;
-        // The thread lifts the cap by one pitch per turn: the grip follows that rise.
-        let rise = self.pitch_m.unwrap_or(0.0) * (target - self.cycle_yaw0) / TAU;
-        let grip = [
-            self.press_xyz[0],
-            self.press_xyz[1],
-            self.press_xyz[2] + rise,
-        ];
+        let delta = room.min(TWIST_SEGMENT_RAD);
+        self.seg_target_yaw = self.yaw + delta;
+        // Turn with the wrist's last joint alone: the hand rolls about its own axis (the cap's), holding its
+        // horizontal position, and floats vertically so the thread can lift it by its pitch.
         self.go(
-            vec![mv(
-                self.ee_xyz(grip, target),
-                Some(target),
-                None,
-                true,
-                limits(Some(35), None),
-            )],
+            vec![Primitive::WristRoll {
+                delta_yaw_rad: delta,
+                press_n: self.preload_n,
+            }],
             Stage::SegmentCap,
         )
     }
@@ -715,7 +709,55 @@ impl Unscrew {
                 Some(p) => rise < CYCLE_RISE_FRAC * p * turned.abs() / TAU,
                 None => rise <= 0.0,
             };
-        if stuck {
+        // A cycle that turned without rising is either a slip or a cap already off its thread (it spins in
+        // place): the tug tells them apart before the slip is counted.
+        self.cycle_stuck = stuck.then_some(rise);
+        self.tug()
+    }
+
+    /// Open test by feel: with the cap still gripped, try to raise the hand by the cap's radius. An engaged
+    /// thread holds the cap (it is far stiffer than the arm), so the hand barely moves; a cap off its thread
+    /// comes up with the hand.
+    fn tug(&mut self) -> Step {
+        let Some(c) = self.cap else {
+            return self.protocol();
+        };
+        // Motion targets are grip-point positions: the tug is measured on the grip point too.
+        self.tug_z0 = self.grip_z_now;
+        let up = [
+            self.press_xyz[0],
+            self.press_xyz[1],
+            self.grip_z_now + c.radius_m,
+        ];
+        self.go(
+            vec![mv(
+                self.ee_xyz(up, self.yaw),
+                Some(self.yaw),
+                None,
+                true,
+                // The move's default arrival tolerance (about a centimetre) would end the tug early either way.
+                MotionLimits {
+                    max_steps: Some(TUG_STEPS),
+                    tol_m: Some(TUG_TOL_FRAC * c.radius_m),
+                    ..Default::default()
+                },
+            )],
+            Stage::Tugged,
+        )
+    }
+
+    fn tugged(&mut self, o: Option<&Outcome>) -> Step {
+        let (Some(out), Some(c)) = (o, self.cap) else {
+            return self.protocol();
+        };
+        self.track(out.arm);
+        let risen = self.grip_z_now - self.tug_z0;
+        let holds = out.arm.jaw_width_m >= c.radius_m;
+        if holds && risen >= TUG_FREE_FRAC * c.radius_m {
+            self.open_confirmed = true;
+            return self.lift_off();
+        }
+        if let Some(rise) = self.cycle_stuck.take() {
             self.slips += 1;
             if self.slips > MAX_SLIPS {
                 return self.fail_stage(
@@ -852,6 +894,7 @@ impl Unscrew {
             Stage::Pressed => self.pressed(o),
             Stage::SegmentCap => self.segment_cap(o),
             Stage::SegmentJudge => self.judge_segment(o),
+            Stage::Tugged => self.tugged(o),
             Stage::Lifted => self.lifted(o),
             Stage::Carried => self.carried(o),
             Stage::Placed => self.placed(),

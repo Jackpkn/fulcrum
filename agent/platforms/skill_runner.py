@@ -18,6 +18,7 @@ import numpy as np
 
 from agent.platforms.base import NATIVE_LIB, native_lib_path
 from agent.platforms.fk_swept_guard import build_held_payload_local_capsules
+from agent.platforms.wrist_roll import wrist_roll
 from agent.platforms.rgbd_geometry import (
     build_ee_rot,
     cap_profile,
@@ -236,6 +237,9 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
         return {"kind": "capsules", "caps": np.asarray(caps, dtype=np.float64).tolist(), "names": list(names)}
     elif op == "measure_payload":
         return _external_joint_torques(adapter)
+    elif op == "wrist_roll":
+        reached, stalled = wrist_roll(adapter, float(prim["delta_yaw_rad"]), float(prim["press_n"]))
+        return {"kind": "motion", "reached": bool(reached), "stalled": bool(stalled)}
     elif op == "measure_cap":
         # The robot's own points (hand, fingers, held cap) are not the bottle: drop the arm capsules first.
         robot_caps, _, _ = adapter._get_fk_guard().live_capsules(include_fingers=True)

@@ -313,12 +313,16 @@ class LiberoAdapter(PlatformAdapter):
                 continue
             site = int(self._arm_slots[idx]["grip_site_id"])
             pos, rot = self._arm_site_pose(idx, site)
-            raw = (hold["pos"] - pos) * self.HOLD_GAIN_PER_M
-            n = float(np.linalg.norm(raw))
-            dpos = raw * (self.HOLD_MAX_DPOS / n) if n > self.HOLD_MAX_DPOS else raw
-            drot = np.clip(so3_rot_error(hold["rot"], rot) * 2.6, -0.72, 0.72)
-            full[per * idx : per * idx + per] = np.array([*dpos, *drot, hold["grip"]], dtype=np.float64)
+            full[per * idx : per * idx + per] = np.array([*self._hold_command(hold["pos"], hold["rot"], pos, rot), hold["grip"]])
         return full
+
+    def _hold_command(self, target_pos: np.ndarray, target_rot: np.ndarray, pos: np.ndarray, rot: np.ndarray) -> np.ndarray:
+        """OSC delta command (6) driving a hand back to a fixed pose: the P-hold idle arms use."""
+        raw = (np.asarray(target_pos) - pos) * self.HOLD_GAIN_PER_M
+        n = float(np.linalg.norm(raw))
+        dpos = raw * (self.HOLD_MAX_DPOS / n) if n > self.HOLD_MAX_DPOS else raw
+        drot = np.clip(so3_rot_error(target_rot, rot) * 2.6, -0.72, 0.72)
+        return np.array([*dpos, *drot], dtype=np.float64)
 
     def _clear_held_state(self) -> None:
         self._held_rim_offset_xy = np.zeros(2, dtype=np.float64)
@@ -859,9 +863,21 @@ class LiberoAdapter(PlatformAdapter):
 
     def _set_gripper(self, closed: bool, settle_steps: int = 16) -> None:
         self._gripper_cmd = 1.0 if closed else -1.0
-        action = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, self._gripper_cmd], dtype=np.float64)
+        if self._arm_slots is None:
+            action = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, self._gripper_cmd], dtype=np.float64)
+            for _ in range(settle_steps):
+                if not self._step_env(action):
+                    break
+            return
+        # Two-arm scenes: a zero OSC delta re-targets the current pose every step (no stiffness, only damping),
+        # and the other arm loads this hand through the object they both touch, so the hand would drift while
+        # the jaws move. Hold the pose the grip started from instead.
+        site = self._grip_site_id
+        pos0, rot0 = self._arm_site_pose(self._robot_index, site)
         for _ in range(settle_steps):
-            if not self._step_env(action):
+            pos, rot = self._arm_site_pose(self._robot_index, site)
+            cmd = self._hold_command(pos0, rot0, pos, rot)
+            if not self._step_env(np.array([*cmd, self._gripper_cmd], dtype=np.float64)):
                 break
 
     @staticmethod

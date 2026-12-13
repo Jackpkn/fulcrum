@@ -233,6 +233,13 @@ pub enum Primitive {
     },
     /// Read the arm's external joint torques and end-effector Jacobian (no motion).
     MeasurePayload,
+    /// Turn the hand about its own (near-vertical) axis by `delta_yaw_rad` of world yaw with the last wrist
+    /// joint alone, holding the grip point's horizontal position and tilt, pressing down with `press_n` and
+    /// free to rise along the vertical. Result: `Motion`.
+    WristRoll {
+        delta_yaw_rad: f64,
+        press_n: f64,
+    },
     /// Fresh depth around `center_xy`: the top of the object's cap (its top band), the cap's centre and
     /// radius, and the radius of the lower half of the object (the body it sits on).
     MeasureCap {
