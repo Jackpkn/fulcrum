@@ -10,9 +10,17 @@ import numpy as np
 
 from agent.platforms.base import NATIVE_LIB, native_lib_path
 
+# Measurement choices shared by the stack/occlusion resolvers below (each tolerance itself is derived from
+# the frame's pixel footprint and the tracked extents):
+TRIM = 0.02  # percentile trim each side: drops isolated outlier returns from a measured span
+MIN_TRIMMED_POINTS = int(np.ceil(1 / TRIM))  # so the trimmed percentile lands on a real point
+NEAR_HALF = 0.5  # a camera always sees at least the near half of a convex object along its depth axis
+COLOUR_SIGMAS = 2.0  # two colour spreads apart = distinguishable (about 95% of a normal spread)
+
 TRACKED_AFFORDANCE_KEYS: tuple[str, ...] = (
     "mean_rgb",
     "rgb_std",
+    "chroma_std",
     "is_hollow_open",
     "is_thin_plate",
     "plate_lip",
@@ -38,6 +46,7 @@ def build_tag_entry(
         "quat_world": list(cluster["quat_world"]),
         "mean_rgb": list(rgb) if rgb is not None else None,
         "rgb_std": rgb_std,
+        "chroma_std": cluster.get("chroma_std"),
         "visual_sig": sig.tolist(),
         "is_container": bool(is_container),
         "is_hollow_open": bool(cluster.get("is_hollow_open", False)),
@@ -117,105 +126,152 @@ def reconcile_tracked_tags(
         meta["visibility"] = visibility
         objects_out.append({"label": label, **meta})
     merged = [o for o in objects_out if o["visibility"] == "Merged"]
-    # A nested stack has one observable support surface. Only the upper
-    # plate can be used again, and only if a unique raised footprint fits.
+    if frame is None:
+        return objects_out, matched_labels
+    from agent.platforms.rgbd_geometry import frame_points_world, pixel_footprint_m
+
+    def reveal(obj: dict[str, Any], pos: list[float]) -> None:
+        obj.update(pos_world=pos, visibility="Visible")
+        tags[obj["label"]].update(pos_world=pos, visibility="Visible")
+        matched_labels.add(obj["label"])
+
+    # Two nested plates read as one support. Only the upper plate can be used again, and only if exactly one
+    # cluster is the union of the two plate footprints.
     plates = [o for o in merged if o.get("is_thin_plate")]
     if len(plates) == 2:
         base, top = sorted(plates, key=lambda o: released.get(o["label"], o["pos_world"])[2])
         prior = released.get(top["label"], top["pos_world"])
-        he = top["half_extents"]
-        matches = [
-            c for c in clusters
-            if all(abs(c["centroid"][i] - prior[i]) < he[i] * 0.4
-                   and abs(c["centroid"][i] - base["pos_world"][i]) < he[i] * 0.4
-                   and 0.85 < c["half_extents"][i] / he[i] < 1.2 for i in range(2))
-            and 1.2 < c["half_extents"][2] / he[2] < 2.4
-        ]
-        if len(matches) == 1 and prior[2] > base["pos_world"][2] + 0.004:
-            stack = matches[0]
-            pos = list(stack["centroid"])
-            pos[2] += stack["half_extents"][2] - he[2]
-            top.update(pos_world=pos, visibility="Visible")
-            tags[top["label"]].update(pos_world=pos, visibility="Visible")
-            matched_labels.add(top["label"])
+        stack = match_plate_stack(clusters, base, top, prior, pixel_footprint_m(frame, base["pos_world"]))
+        if stack is not None:
+            reveal(top, stack)
             # A contrasting object may be included in the same support box.
-            if frame is not None:
-                for item in merged:
-                    if not item.get("is_thin_plate"):
-                        point = measure_contrasting_item(frame, top, item)
-                        if point is not None:
-                            item.update(pos_world=point, visibility="Visible")
-                            tags[item["label"]].update(pos_world=point, visibility="Visible")
-                            matched_labels.add(item["label"])
-    if frame is not None and len(merged) == 2:
+            for item in merged:
+                if not item.get("is_thin_plate"):
+                    others = [o for o in objects_out if o["label"] not in (item["label"], top["label"])]
+                    point = measure_contrasting_item(frame, top, item, others)
+                    if point is not None:
+                        reveal(item, point)
+    if len(merged) == 2:
         plate, item = sorted(merged, key=lambda o: o["half_extents"][2])
         if plate.get("is_thin_plate") and item.get("is_hollow_open") and not item.get("is_thin_plate"):
-            from agent.platforms.rgbd_geometry import frame_points_world
-
-            poses = measure_stacked_rims(frame_points_world(frame), plate, item)
+            sample_m = pixel_footprint_m(frame, plate["pos_world"])
+            poses = measure_stacked_rims(frame_points_world(frame), plate, item, sample_m)
             if poses is not None:
                 for obj, pos in zip((plate, item), poses):
-                    obj.update(pos_world=pos, visibility="Visible")
-                    tags[obj["label"]].update(pos_world=pos, visibility="Visible")
-                    matched_labels.add(obj["label"])
+                    reveal(obj, pos)
     return objects_out, matched_labels
 
 
-def measure_contrasting_item(frame: Any, support: dict, item: dict) -> list | None:
-    """Use brightness-independent RGB and measured span to locate an item on a stack."""
-    from agent.platforms.rgbd_geometry import frame_points_world
+def match_plate_stack(
+    clusters: list[dict[str, Any]], base: dict, top: dict, prior: list[float], sample_m: float
+) -> list[float] | None:
+    """Upper plate pose if exactly one cluster is the nested pair.
 
-    if item.get("mean_rgb") is None or support.get("mean_rgb") is None:
+    A nested plate self-centres on the base's foot ring, so the pair reads as one plate-sized footprint over
+    both plates: its centre lies inside both plates' boxes; its footprint is no smaller than the near half of a
+    plate and no larger than a plate whose tag saw only its near half (a tag can under-measure by that much);
+    it is taller than one plate (the second plate's evidence; items resting on the stack may add any height).
+    Every bound allows one sample of box error."""
+    he = np.asarray(top["half_extents"], dtype=float)
+    b, t = np.asarray(base["pos_world"], dtype=float), np.asarray(prior, dtype=float)
+    if t[2] <= b[2] + sample_m:
         return None
-    colors = np.array([item["mean_rgb"], support["mean_rgb"]], dtype=float)
-    ref, base = colors / np.maximum(colors.sum(axis=1, keepdims=True), 1e-6)
-    if np.linalg.norm(ref - base) < 0.16:
+    matches = [
+        c for c in clusters
+        if all((np.abs(np.asarray(c["centroid"][:2]) - p[:2]) <= he[:2] + sample_m).all() for p in (b, t))
+        and (NEAR_HALF * he[:2] - sample_m <= np.asarray(c["half_extents"][:2])).all()
+        and (np.asarray(c["half_extents"][:2]) <= he[:2] / NEAR_HALF + sample_m).all()
+        and 2 * he[2] + sample_m < 2 * c["half_extents"][2]
+    ]
+    if len(matches) != 1:
         return None
-    depth = frame.depth_m
-    rgb = frame.rgb[(depth > 0.05) & (depth < 5.0)].astype(float)
+    c = matches[0]
+    return [float(c["centroid"][0]), float(c["centroid"][1]), float(c["centroid"][2] + c["half_extents"][2] - he[2])]
+
+
+def _chroma(rgb: Any) -> np.ndarray:
+    rgb = np.asarray(rgb, dtype=float)
+    return rgb / np.maximum(rgb.sum(axis=-1, keepdims=True), np.finfo(float).eps)
+
+
+def measure_contrasting_item(
+    frame: Any, support: dict, item: dict, others: list[dict] | tuple[dict, ...] = ()
+) -> list | None:
+    """Locate an item on a stack by its brightness-independent colour and its measured span.
+
+    Item and support are distinct when their mean chromas lie more than COLOUR_SIGMAS of their own chroma
+    spreads apart (measured by perception when each was a separate cluster); item pixels are those within
+    COLOUR_SIGMAS of the item's spread and nearer the item's colour than the support's or any `others`'."""
+    from agent.platforms.rgbd_geometry import frame_points_world, frame_valid_mask, pixel_footprint_m
+
+    if any(o.get("mean_rgb") is None or not o.get("chroma_std") for o in (item, support)):
+        return None
+    ref, base = _chroma(item["mean_rgb"]), _chroma(support["mean_rgb"])
+    sig_item, sig_sup = float(item["chroma_std"]), float(support["chroma_std"])
+    if np.linalg.norm(ref - base) <= COLOUR_SIGMAS * (sig_item + sig_sup):
+        return None
     points = frame_points_world(frame)
+    rgb = frame.rgb[frame_valid_mask(frame)]
     delta = points - support["pos_world"]
-    size = item["half_extents"]
+    size = np.asarray(item["half_extents"], dtype=float)
     radius = max(support["half_extents"][:2]) + max(size[:2])
     near = (np.linalg.norm(delta[:, :2], axis=1) < radius) & (delta[:, 2] > 0)
-    rgb = rgb[near]
-    chroma = rgb / np.maximum(rgb.sum(axis=1, keepdims=True), 1e-6)
-    sample = points[near][np.linalg.norm(chroma - ref, axis=1) < 0.10]
-    if len(sample) < 40:
+    chroma = _chroma(rgb[near])
+    d_item = np.linalg.norm(chroma - ref, axis=1)
+    rivals = [base] + [_chroma(o["mean_rgb"]) for o in others if o.get("mean_rgb") is not None]
+    nearest_rival = np.min([np.linalg.norm(chroma - r, axis=1) for r in rivals], axis=0)
+    sample = points[near][(d_item < COLOUR_SIGMAS * sig_item) & (d_item < nearest_rival)]
+    if len(sample) < MIN_TRIMMED_POINTS:
         return None
-    lo, hi = np.percentile(sample, [2, 98], axis=0)
-    span = np.linalg.norm((hi - lo)[:2]) / (2 * np.linalg.norm(size[:2]))
-    if not 0.6 < span < 1.4:
+    lo, hi = np.percentile(sample, [100 * TRIM, 100 * (1 - TRIM)], axis=0)
+    diag = np.linalg.norm(size[:2])
+    span = np.linalg.norm((hi - lo)[:2]) / (2 * diag)
+    slack = 2 * pixel_footprint_m(frame, support["pos_world"]) / diag  # one sample of box error each side
+    if not NEAR_HALF - slack <= span <= 1 + slack:
         return None
     return ((lo + hi) / 2).tolist()
 
 
-def measure_stacked_rims(points: np.ndarray, plate: dict, item: dict) -> tuple[list, list] | None:
-    """Resolve a merged round vessel and plate only with two visible depth bands."""
-    center = np.asarray(plate["pos_world"])
-    base = np.asarray(plate["half_extents"])
-    top = np.asarray(item["half_extents"])
-    if min(base[:2]) < 0.8 * max(base[:2]) or top[2] < 0.015:
+def measure_stacked_rims(
+    points: np.ndarray, plate: dict, item: dict, sample_m: float
+) -> tuple[list, list] | None:
+    """Resolve a merged round vessel resting on a plate from two depth bands (the plate lip, the vessel above).
+
+    `sample_m` is the depth-sample spacing at the plate (`pixel_footprint_m`); every tolerance is in samples."""
+    center = np.asarray(plate["pos_world"], dtype=float)
+    base = np.asarray(plate["half_extents"], dtype=float)
+    top = np.asarray(item["half_extents"], dtype=float)
+    # The band gap is the plate's half-height plus a sample: a partial view can halve a measured height, so no
+    # plate point rises that far above its box top. The plate must be round (box sides agree to a sample each
+    # side) and the vessel must rise above the gap by at least one sample.
+    gap = base[2] + sample_m
+    if max(base[:2]) - min(base[:2]) > 2 * sample_m or 2 * top[2] < gap + sample_m:
         return None
-    # Include near misses in the measurement, without clipping to the desired footprint.
-    local = points[np.linalg.norm(points[:, :2] - center[:2], axis=1) < max(base[:2]) + max(top[:2]) + 0.02]
+    # A vessel resting on the plate has its centre over the plate, so its points lie within the two radii.
+    r_plate = max(base[:2]) + sample_m
+    radial = np.linalg.norm(points[:, :2] - center[:2], axis=1)
+    keep = radial < r_plate + max(top[:2])
+    local, radial = points[keep], radial[keep]
     lip = center[2] + base[2]
-    lower = local[(np.linalg.norm(local[:, :2] - center[:2], axis=1) < max(base[:2]) + 0.02)
-                  & (local[:, 2] > lip - 0.009) & (local[:, 2] < lip + 0.003)]
-    upper = local[local[:, 2] > lip + 0.012]
-    if min(len(lower), len(upper)) < 40:
+    # Plate band: its dish between the lip and its centre plane. Vessel band: above the gap.
+    lower = local[(radial < r_plate) & (local[:, 2] > lip - base[2]) & (local[:, 2] < lip + sample_m)]
+    upper = local[local[:, 2] > lip + gap]
+    if min(len(lower), len(upper)) < MIN_TRIMMED_POINTS:
         return None
     poses = []
     for band, size in ((lower, base), (upper, top)):
-        lo, hi = np.percentile(band, [2, 98], axis=0)
+        lo, hi = np.percentile(band, [100 * TRIM, 100 * (1 - TRIM)], axis=0)
         span = (hi[:2] - lo[:2]) / (2 * size[:2])
-        # The near side of the plate is often the only visible part along one axis.
-        if min(span) < 0.55 or max(span) < 0.75 or max(span) > 1.25:
+        slack = 2 * sample_m / size[:2]  # one sample of box error on each side
+        # No axis may exceed the box (more means a neighbour leaked into the band); the depth axis shows at
+        # least its near half; the axis across the view is seen whole (trimmed span >= 1 - 2*TRIM).
+        if (span > 1 + slack).any() or (span < NEAR_HALF - slack).any() or not (span >= 1 - 2 * TRIM - slack).any():
             return None
         pos = (lo + hi) / 2
         pos[2] = hi[2] - size[2]
         poses.append(pos.tolist())
-    if not 0.5 < (poses[1][2] + top[2] - lip) / (2 * top[2]) < 1.25:
+    # Resting, not floating: the vessel's measured top is no higher above the lip than its height plus a sample.
+    if poses[1][2] + top[2] - lip > 2 * top[2] + sample_m:
         return None
     return poses[0], poses[1]
 

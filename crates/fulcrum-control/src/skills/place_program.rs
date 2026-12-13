@@ -822,6 +822,9 @@ fn placement_visible(s: &TagView, d: &TagView) -> bool {
         .all(|t| t.visibility.as_deref() == Some("Visible"))
 }
 
+/// `s` rests on `d`: its centre is over `d`'s footprint and its box bottom lies within `d`'s vertical
+/// extent, widened by `s`'s own half-height (a partial view can halve a measured height, so the bottom
+/// read from the box is uncertain by that much).
 fn on_support(s: &TagView, d: &TagView) -> bool {
     let bottom = s.pos_world[2] - s.half_extents[2];
     let dz = bottom - d.pos_world[2];
@@ -830,7 +833,7 @@ fn on_support(s: &TagView, d: &TagView) -> bool {
         s.pos_world[1] - d.pos_world[1],
     ];
     norm2(delta) <= d.half_extents[0].max(d.half_extents[1])
-        && dz.abs() <= d.half_extents[2] + 0.022
+        && dz.abs() <= d.half_extents[2] + s.half_extents[2]
 }
 
 fn label_arg(args: &Value, a: &str, b: &str) -> Option<String> {
@@ -1199,17 +1202,19 @@ impl SkillProgram for Carry {
                 if let (Some(floor), Some(bottom)) = (self.floor_z, held_bottom_below_ee_m) {
                     // Seat the payload on the measured floor instead of dropping it from the rim.
                     let mut seat_z = floor + bottom + SEAT_CLEARANCE_M;
-                    // A thin plate can look deep when the payload is only a
-                    // partial depth slice. Keep the fingers above its raised lip.
-                    if let Some(plate) = self
+                    // A partial depth slice of the payload can make a thin plate read deep. However deep it
+                    // reads, the fingertips stay above its lip by the lip's measurement uncertainty (one
+                    // depth sample there).
+                    let lip = self
                         .dst
                         .as_ref()
                         .and_then(|d| self.inp.tags.get(d))
                         .filter(|d| d.is_thin_plate)
-                    {
-                        if let Some((p, he)) = plate.pos_world.zip(plate.half_extents) {
-                            seat_z = seat_z.max(p[2] + he[2] + 0.012);
-                        }
+                        .and_then(|d| d.pos_world.zip(d.half_extents))
+                        .map(|(p, he)| [p[0], p[1], p[2] + he[2]]);
+                    if let Some(lip) = lip {
+                        let sc = &self.inp.scene;
+                        seat_z = seat_z.max(lip[2] + sc.fingertip_reach_m + sc.depth_sample_m(lip));
                     }
                     self.dst_xyz[2] = self.dst_xyz[2].min(seat_z);
                     self.gentle = true;
@@ -1380,7 +1385,7 @@ mod tests {
                 "table_z": 0.8, "gripper_max_width_m": 0.08, "home_yaw": 0.0,
                 "ee_pos": [0.0, 0.0, 1.1], "ee_yaw": 0.0, "camera_xyz": null,
                 "clusters": [], "wrist_servo_default": false, "held_object": null,
-                "home_ee": [-0.1, 0.0, 1.1]
+                "home_ee": [-0.1, 0.0, 1.1], "fingertip_reach_m": 0.0095
             },
             "tags": {
                 "cup": { "pos_world": [0.0, 0.0, 0.85], "half_extents": [0.03, 0.03, 0.05] },
@@ -1462,7 +1467,7 @@ mod tests {
         }));
         assert!(
             matches!(step, Step::Do { primitive: Primitive::RunSkill {name,args} }
-            if name == "place" && args["xyz"][2].as_f64().unwrap() >= 0.832)
+            if name == "place" && args["xyz"][2].as_f64().unwrap() >= 0.82 + 0.0095 - 1e-9)
         );
     }
 

@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from agent.platforms.planner_bridge import diagnose_nearest_blocker, find_clear_parking_xyz
-from agent.platforms.tag_tracker import build_tag_entry, reconcile_tracked_tags
+from agent.platforms.rgbd_geometry import pixel_footprint_m
+from agent.platforms.tag_tracker import NEAR_HALF, build_tag_entry, reconcile_tracked_tags
 from agent.platforms.skill_runner import _apply_held, run_skill_program
 
 if TYPE_CHECKING:
@@ -36,10 +37,15 @@ def _reacquire_box(adapter: LiberoAdapter, label: str) -> None:
         return
     h, w = frame.depth_m.shape[:2]
     bounds = (max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3]))
+    # The same object, unmoved: its centre lies inside the tag's own box, and its extents are no larger than the
+    # tag's and at least the near half of them, each within one depth sample.
+    he = np.asarray(meta["half_extents"], dtype=float)
+    sample_m = pixel_footprint_m(frame, meta["pos_world"])
     candidates = [
         c for c in _box_clusters(adapter, frame, bounds)
-        if np.linalg.norm(np.subtract(c["centroid"], meta["pos_world"])) < 0.035
-        and np.allclose(c["half_extents"], meta["half_extents"], rtol=0.3, atol=0.003)
+        if (np.abs(np.subtract(c["centroid"], meta["pos_world"])) <= he).all()
+        and (NEAR_HALF * he - sample_m <= np.asarray(c["half_extents"])).all()
+        and (np.asarray(c["half_extents"]) <= he + sample_m).all()
     ]
     if len(candidates) == 1:
         # Use the original appearance signature as well. Do not retag a replacement.
@@ -149,6 +155,8 @@ def _pick_scene(adapter: LiberoAdapter) -> dict[str, Any]:
         "held_object": _object_view(held),
         "arm_base_xyz": [float(v) for v in adapter.profile.arm_base_xyz[:3]],
         "home_ee": [float(v) for v in adapter._home_ee[:3]],
+        "fingertip_reach_m": adapter._fingertip_reach_m(),
+        "camera_focal_px": float(min(frame.fx, frame.fy)) if (frame := adapter._last_ov_frame) is not None else 0.0,
     }
 
 

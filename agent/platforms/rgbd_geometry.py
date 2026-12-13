@@ -184,12 +184,24 @@ def draw_som_overlay(
     return img, projected
 
 
+def pixel_footprint_m(frame: RgbdFrame, xyz: Any) -> float:
+    """Spacing of depth samples on a surface at `xyz`: range over focal length (one pixel's width there)."""
+    rng = float(np.linalg.norm(np.asarray(xyz, dtype=np.float64)[:3] - np.asarray(frame.cam_pos, dtype=np.float64)))
+    return rng / float(min(frame.fx, frame.fy))
+
+
+def frame_valid_mask(frame: RgbdFrame) -> np.ndarray:
+    """Pixels with a usable depth return; `frame_points_world` yields one point per True pixel, in order."""
+    depth = np.asarray(frame.depth_m, dtype=np.float64)
+    return (depth > 0.05) & (depth < 5.0) & np.isfinite(depth)
+
+
 def frame_points_world(frame: RgbdFrame) -> np.ndarray:
     """Unproject every valid depth pixel into an (N, 3) world point cloud."""
     depth = np.asarray(frame.depth_m, dtype=np.float64)
     h, w = depth.shape[:2]
     vv, uu = np.mgrid[0:h, 0:w]
-    valid = (depth > 0.05) & (depth < 5.0) & np.isfinite(depth)
+    valid = frame_valid_mask(frame)
     d = depth[valid]
     pts_cam = np.stack(
         [(uu[valid] - frame.cx) / frame.fx * d, (frame.cy - vv[valid]) / frame.fy * d, frame.z_sign * d], axis=1

@@ -482,6 +482,38 @@ pub fn sample_cluster_rgb_stats(
     Some((mean, (var.sqrt() as f32).clamp(0.0, 1.0)))
 }
 
+/// Brightness-free colour spread of a cluster: the RMS deviation of its pixels' chromaticity (`rgb / (r+g+b)`)
+/// from their mean. Shading scales all channels together, so unlike `rgb_std` this measures hue/saturation
+/// variation only. `None` without RGB samples.
+pub fn sample_cluster_chroma_std(
+    pts: &[[f32; 3]],
+    rgb_u8: &[u8],
+    cam: &DepthCameraSpec,
+) -> Option<f32> {
+    let chroma: Vec<[f32; 3]> = pts
+        .iter()
+        .filter_map(|&p| sample_point_rgb(p, rgb_u8, cam))
+        .filter_map(|c| {
+            let sum = c[0] + c[1] + c[2];
+            (sum > f32::EPSILON).then(|| [c[0] / sum, c[1] / sum, c[2] / sum])
+        })
+        .collect();
+    if chroma.is_empty() {
+        return None;
+    }
+    let n = chroma.len() as f32;
+    let mean = chroma
+        .iter()
+        .fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
+    let mean = [mean[0] / n, mean[1] / n, mean[2] / n];
+    let var = chroma
+        .iter()
+        .map(|c| (c[0] - mean[0]).powi(2) + (c[1] - mean[1]).powi(2) + (c[2] - mean[2]).powi(2))
+        .sum::<f32>()
+        / n;
+    Some(var.sqrt())
+}
+
 /// Project 3D cluster points back into a calibrated `(H, W, 3)` RGB image to compute
 /// mean normalized color `[r, g, b]` in `[0.0, 1.0]` for appearance-aware global re-ID.
 pub fn sample_cluster_rgb(
@@ -1150,6 +1182,8 @@ pub struct RgbdClusterC {
     pub point_count: u32,
     pub has_rgb: u32,
     pub affordance: ClusterAffordanceC,
+    /// Brightness-free colour spread (`sample_cluster_chroma_std`); 0 without RGB.
+    pub chroma_std: f32,
 }
 
 /// Extract foreground clusters with rich per-cluster RGB stats and 3D concave/ridge affordances.
@@ -1230,6 +1264,9 @@ fn extract_rich_clusters_c(
                     Some((m, s)) => (m, s, 1u32),
                     None => ([0.0; 3], 0.0, 0u32),
                 };
+                let chroma_std = rgb_cam
+                    .and_then(|(rgb_u8, cam)| sample_cluster_chroma_std(&sub_pts, rgb_u8, cam))
+                    .unwrap_or(0.0);
                 let affordance = analyze_cluster_affordance(&sub_pts, tz);
                 out.push(RgbdClusterC {
                     centroid: cl.centroid,
@@ -1240,6 +1277,7 @@ fn extract_rich_clusters_c(
                     point_count: cl.point_count,
                     has_rgb,
                     affordance,
+                    chroma_std,
                 });
             }
         }

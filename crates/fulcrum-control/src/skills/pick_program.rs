@@ -77,6 +77,25 @@ pub struct PickScene {
     /// End-effector home position (retreat target after a failed grasp).
     #[serde(default)]
     pub home_ee: [f64; 3],
+    /// How far the fingertips reach past the grip point along the approach axis (from the robot model).
+    #[serde(default)]
+    pub fingertip_reach_m: f64,
+    /// Main camera focal length in pixels (0 when unknown): with `camera_xyz` it gives the depth-sample spacing.
+    #[serde(default)]
+    pub camera_focal_px: f64,
+}
+
+impl PickScene {
+    /// Spacing of the main camera's depth samples on a surface at `p` (one pixel's width there); 0 if unknown.
+    pub fn depth_sample_m(&self, p: [f64; 3]) -> f64 {
+        match self.camera_xyz {
+            Some(c) if self.camera_focal_px > 0.0 => {
+                ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt()
+                    / self.camera_focal_px
+            }
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -251,13 +270,13 @@ fn neighbor_clear_yaw(
 fn clear_rim_dir(center: [f64; 3], radius: f64, scene: &PickScene, retry: u32) -> [f64; 2] {
     use std::f64::consts::PI;
     let home_yaw = scene.home_yaw;
-    // A bounding box enclosing the rim includes the cavity. Treating it as
-    // a solid disk masks all smaller obstacles in the clearance score.
+    // A cluster whose footprint holds the rim plus the open jaws straddling it is a recess around the
+    // target (a drawer, a bin), not the target or a neighbour. Treating it as a solid disk would mask all
+    // smaller obstacles in the clearance score.
+    let jaw_reach = radius + 0.5 * scene.gripper_max_width_m;
     let enclosing = |c: &ClusterFootprint| {
-        (0..2).all(|i| {
-            c.half_extents[i] > 2.5 * radius
-                && (center[i] - c.centroid[i]).abs() + radius < c.half_extents[i]
-        }) && (center[2] - c.centroid[2]).abs() <= c.half_extents[2]
+        (0..2).all(|i| (center[i] - c.centroid[i]).abs() + jaw_reach < c.half_extents[i])
+            && (center[2] - c.centroid[2]).abs() <= c.half_extents[2]
     };
     let recessed = scene.clusters.iter().any(enclosing);
     let approach = (center[1] - scene.home_ee[1]).atan2(center[0] - scene.home_ee[0]);
@@ -295,7 +314,11 @@ fn clear_rim_dir(center: [f64; 3], radius: f64, scene: &PickScene, retry: u32) -
         *candidate = (score, u);
     }
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let rank = if recessed { (retry as usize).min(7) } else { 0 };
+    let rank = if recessed {
+        (retry as usize).min(candidates.len() - 1)
+    } else {
+        0
+    };
     candidates[rank].1
 }
 

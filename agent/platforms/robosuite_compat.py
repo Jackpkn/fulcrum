@@ -127,6 +127,31 @@ def disable_offscreen_camera_observables(rs_env: Any) -> None:
             obs.set_enabled(False)
 
 
+def fingertip_reach_m(sim: Any, grip_site_id: int) -> float:
+    """How far the gripper's collision geometry reaches past the grip point along the approach axis (the grip
+    site's z). Rigid in the hand frame; the fingers only slide across that axis."""
+    m, d = sim.model, sim.data
+    prefix = (m.site_id2name(grip_site_id) or "").split("grip_site")[0]
+    site = np.asarray(d.site_xpos[grip_site_id], dtype=np.float64)
+    axis = np.asarray(d.site_xmat[grip_site_id], dtype=np.float64).reshape(3, 3)[:, 2]
+    reach = 0.0
+    for g in range(m.ngeom):
+        body = m.body_id2name(int(m.geom_bodyid[g])) or ""
+        if not prefix or not body.startswith(prefix) or not (m.geom_contype[g] | m.geom_conaffinity[g]):
+            continue
+        rot = np.asarray(d.geom_xmat[g], dtype=np.float64).reshape(3, 3)
+        if int(m.geom_type[g]) == 7:  # mesh: its vertices
+            adr, n = int(m.mesh_vertadr[m.geom_dataid[g]]), int(m.mesh_vertnum[m.geom_dataid[g]])
+            pts = m.mesh_vert[adr : adr + n] @ rot.T + d.geom_xpos[g]
+        elif int(m.geom_type[g]) == 6:  # box: its corners
+            signs = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=np.float64)
+            pts = (signs * m.geom_size[g]) @ rot.T + d.geom_xpos[g]
+        else:  # other primitives: their bounding sphere along the axis
+            pts = np.asarray(d.geom_xpos[g])[None, :] + axis * float(m.geom_rbound[g])
+        reach = max(reach, float(((pts - site) @ axis).max()))
+    return reach
+
+
 def discover_mujoco_robot_profile(
     sim: Any,
     robots: Any,
