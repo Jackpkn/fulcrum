@@ -10,6 +10,7 @@
 
 use crate::ObservedCluster;
 use crate::affordance::{ClusterAffordanceC, analyze_cluster_affordance};
+use crate::segment;
 use fulcrum_simd::{
     CapsuleSetSoA, DepthCameraSpec, PointCloudSoA, cloud_capsules_min_dist,
     unproject_depth_mask_robot,
@@ -909,6 +910,56 @@ fn colour_discontinuity_at(
     d > s_lo && d > s_up
 }
 
+/// One voxel-connected component -> the bodies it holds, each with the height it rests on. First the
+/// gaps and supports that separate bodies (`segment`), then the existing side-by-side, stacked and colour
+/// splits on each body, measured against that body's own support.
+fn segment_component(
+    comp_pts: &[[f32; 3]],
+    table_z: f32,
+    cell: f32,
+    cfg: &DepthPerceptionConfig,
+    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+) -> Vec<(Vec<[f32; 3]>, f32)> {
+    let min_cluster_pts = cfg.min_cluster_pts as usize;
+    let colour_of = |p: [f32; 3]| rgb_cam.and_then(|(u, c)| sample_point_rgb(p, u, c));
+    let sampling = segment::spacing_m(comp_pts);
+    let sc = segment::Scale {
+        radius: segment::link_radius_m(sampling),
+        sampling,
+        min_sub: (min_cluster_pts * 4).max(32),
+        ceiling_z: cfg.ws_max[2],
+    };
+    let mut out = Vec::new();
+    for (body, body_support) in segment::split_at_gaps(comp_pts, table_z, &sc, &colour_of) {
+        for (rest, support) in
+            segment::split_resting_on_levels(&body, body_support, &sc, &colour_of)
+        {
+            for h_pts in split_side_by_side_height_regimes(&rest, support, cell, min_cluster_pts) {
+                for (st_pts, support_z) in split_stacked_footprint_steps(
+                    &h_pts,
+                    support,
+                    cell,
+                    min_cluster_pts,
+                    &colour_of,
+                ) {
+                    for sub_pts in split_touching_color_plateaus(
+                        &st_pts,
+                        support,
+                        cell,
+                        min_cluster_pts,
+                        rgb_cam,
+                    ) {
+                        if sub_pts.len() >= min_cluster_pts {
+                            out.push((sub_pts, support_z));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Extract disconnected 3D foreground object clusters above `table_z` via fast voxel BFS.
 pub fn extract_foreground_clusters(
     cloud: &PointCloudSoA,
@@ -981,41 +1032,17 @@ pub fn extract_foreground_clusters_rgb(
         if comp_pts.len() < cfg.min_cluster_pts as usize {
             continue;
         }
-        for h_pts in split_side_by_side_height_regimes(
-            &comp_pts,
-            table_z,
-            cell,
-            cfg.min_cluster_pts as usize,
-        ) {
-            for (st_pts, support_z) in split_stacked_footprint_steps(
-                &h_pts,
-                table_z,
-                cell,
-                cfg.min_cluster_pts as usize,
-                &|p: [f32; 3]| rgb_cam.and_then(|(u, c)| sample_point_rgb(p, u, c)),
-            ) {
-                for sub_pts in split_touching_color_plateaus(
-                    &st_pts,
-                    table_z,
-                    cell,
-                    cfg.min_cluster_pts as usize,
-                    rgb_cam,
-                ) {
-                    if sub_pts.len() < cfg.min_cluster_pts as usize {
-                        continue;
+        for (sub_pts, support_z) in segment_component(&comp_pts, table_z, cell, cfg, rgb_cam) {
+            if let Some(mut cl) = fit_oriented_cluster(&sub_pts, support_z) {
+                // Reject background walls/fixtures wider than 45 cm across a single axis.
+                if cl.half_extents[0] < 0.24
+                    && cl.half_extents[1] < 0.24
+                    && cl.half_extents[2] < 0.24
+                {
+                    if let Some((rgb_u8, cam)) = rgb_cam {
+                        cl.mean_rgb = sample_cluster_rgb(&sub_pts, rgb_u8, cam);
                     }
-                    if let Some(mut cl) = fit_oriented_cluster(&sub_pts, support_z) {
-                        // Reject background walls/fixtures wider than 45 cm across a single axis.
-                        if cl.half_extents[0] < 0.24
-                            && cl.half_extents[1] < 0.24
-                            && cl.half_extents[2] < 0.24
-                        {
-                            if let Some((rgb_u8, cam)) = rgb_cam {
-                                cl.mean_rgb = sample_cluster_rgb(&sub_pts, rgb_u8, cam);
-                            }
-                            clusters.push(cl);
-                        }
-                    }
+                    clusters.push(cl);
                 }
             }
         }
@@ -1179,51 +1206,29 @@ fn extract_rich_clusters_c(
         if comp_pts.len() < cfg.min_cluster_pts as usize {
             continue;
         }
-        for h_pts in
-            split_side_by_side_height_regimes(&comp_pts, tz, cell, cfg.min_cluster_pts as usize)
-        {
-            for (st_pts, support_z) in split_stacked_footprint_steps(
-                &h_pts,
-                tz,
-                cell,
-                cfg.min_cluster_pts as usize,
-                &|p: [f32; 3]| rgb_cam.and_then(|(u, c)| sample_point_rgb(p, u, c)),
-            ) {
-                for sub_pts in split_touching_color_plateaus(
-                    &st_pts,
-                    tz,
-                    cell,
-                    cfg.min_cluster_pts as usize,
-                    rgb_cam,
-                ) {
-                    if sub_pts.len() < cfg.min_cluster_pts as usize {
-                        continue;
-                    }
-                    if let Some(cl) = fit_oriented_cluster(&sub_pts, support_z)
-                        && cl.half_extents[0] < 0.24
-                        && cl.half_extents[1] < 0.24
-                        && cl.half_extents[2] < 0.24
-                    {
-                        let (mean_rgb, rgb_std, has_rgb) =
-                            match rgb_cam.and_then(|(rgb_u8, cam)| {
-                                sample_cluster_rgb_stats(&sub_pts, rgb_u8, cam)
-                            }) {
-                                Some((m, s)) => (m, s, 1u32),
-                                None => ([0.0; 3], 0.0, 0u32),
-                            };
-                        let affordance = analyze_cluster_affordance(&sub_pts, tz);
-                        out.push(RgbdClusterC {
-                            centroid: cl.centroid,
-                            half_extents: cl.half_extents,
-                            quat_world: cl.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]),
-                            mean_rgb,
-                            rgb_std,
-                            point_count: cl.point_count,
-                            has_rgb,
-                            affordance,
-                        });
-                    }
-                }
+        for (sub_pts, support_z) in segment_component(&comp_pts, tz, cell, cfg, rgb_cam) {
+            if let Some(cl) = fit_oriented_cluster(&sub_pts, support_z)
+                && cl.half_extents[0] < 0.24
+                && cl.half_extents[1] < 0.24
+                && cl.half_extents[2] < 0.24
+            {
+                let (mean_rgb, rgb_std, has_rgb) = match rgb_cam
+                    .and_then(|(rgb_u8, cam)| sample_cluster_rgb_stats(&sub_pts, rgb_u8, cam))
+                {
+                    Some((m, s)) => (m, s, 1u32),
+                    None => ([0.0; 3], 0.0, 0u32),
+                };
+                let affordance = analyze_cluster_affordance(&sub_pts, tz);
+                out.push(RgbdClusterC {
+                    centroid: cl.centroid,
+                    half_extents: cl.half_extents,
+                    quat_world: cl.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+                    mean_rgb,
+                    rgb_std,
+                    point_count: cl.point_count,
+                    has_rgb,
+                    affordance,
+                });
             }
         }
     }

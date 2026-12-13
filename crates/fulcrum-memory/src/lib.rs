@@ -3,6 +3,7 @@ pub mod delta_log;
 pub mod esdf;
 pub mod perception;
 pub mod registry;
+pub mod segment;
 pub mod skill_cache;
 pub mod tracker;
 pub mod visibility;
