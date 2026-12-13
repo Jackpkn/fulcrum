@@ -206,6 +206,5 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
     return {
         "ok": True,
         **step["report"]["report"],
-        "success": adapter.check_success(),
         "steps": adapter._total_steps,
     }

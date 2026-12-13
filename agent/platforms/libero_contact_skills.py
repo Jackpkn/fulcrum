@@ -52,7 +52,7 @@ def _run_contact(
     )
     if step["step"] != "done":
         return {"ok": False, "fault": step.get("fault", {"kind": "ProtocolError", "step": step["step"]})}
-    return {**step["report"], "success": adapter.check_success(), "steps": adapter._total_steps}
+    return {**step["report"], "steps": adapter._total_steps}
 
 
 def execute_push(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:

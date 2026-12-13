@@ -23,8 +23,10 @@ def _terminal(adapter: LiberoAdapter, step: dict[str, Any]) -> dict[str, Any]:
         out = {"ok": False, "fault": step["fault"], **(step.get("report") or {})}
     else:
         raise RuntimeError(f"unexpected terminal step {step['step']!r}")
+    # A skill reports only what its own sensing established; the simulator's task check is the grader's, never
+    # the planner's (it would leak ground truth into the VLM's executor reports).
     if out.get("success", False) is None:
-        out["success"] = adapter.check_success()
+        del out["success"]
     if "steps" in out and out["steps"] is None:
         out["steps"] = adapter._total_steps
     return out

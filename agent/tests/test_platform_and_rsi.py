@@ -299,3 +299,19 @@ def test_robocasa_adapter_initialises_libero_adapter_state():
     libero_only = {"_saved_video", "_perturb", "_perturb_info", "_render_base", "_suite", "_task", "_init_states", "_init_idx"}
     missing = {f for f in libero - robocasa - libero_only if not f.startswith("_held_")}
     assert not missing, f"RoboCasaAdapter.__init__ misses {sorted(missing)}"
+
+
+def test_skill_results_never_carry_simulator_success():
+    """Ground truth is for grading only: a skill with no own verdict must not ask the simulator for one."""
+    from agent.platforms.libero_place_skill import _terminal
+
+    class NoOracle:
+        _total_steps = 7
+
+        def check_success(self) -> bool:
+            raise AssertionError("skill result consulted the simulator's success check")
+
+    out = _terminal(NoOracle(), {"step": "done", "report": {"ok": True, "success": None, "steps": None}})
+    assert "success" not in out and out["steps"] == 7
+    kept = _terminal(NoOracle(), {"step": "done", "report": {"ok": True, "success": False, "steps": 3}})
+    assert kept["success"] is False  # a verdict the skill measured itself is kept
