@@ -45,6 +45,7 @@ from agent.platforms.robosuite_compat import (
     disable_offscreen_camera_observables,
     discover_mujoco_robot_profile,
     discover_scene_object_root_bodies,
+    fingertip_reach_m,
     patch_robosuite_mujoco3_compat,
 )
 from agent.platforms.tag_tracker import reconcile_tracked_tags
@@ -572,6 +573,7 @@ class LiberoAdapter(PlatformAdapter):
             clusters,
             held_label=self._held_label,
             jaw_width_m=jaw_w,
+            frame=frame,
         )
         enriched = enrich_world_state(
             {
@@ -653,6 +655,16 @@ class LiberoAdapter(PlatformAdapter):
         q = sim.data.qpos[robot._ref_joint_pos_indexes]
         lim = np.array([sim.model.jnt_range[sim.model.joint_name2id(j)] for j in robot.robot_joints])
         return bool(np.any(np.minimum(q - lim[:, 0], lim[:, 1] - q) < JOINT_LIMIT_MARGIN_RAD))
+
+    def _fingertip_reach_m(self) -> float:
+        """Fingertip reach past the grip point (robot model), measured once."""
+        cached = getattr(self, "_fingertip_reach_cache", None)
+        if cached is None:
+            if self._grip_site_id < 0:
+                return 0.0
+            cached = fingertip_reach_m(self._env.env.sim, self._grip_site_id)
+            self._fingertip_reach_cache = cached
+        return cached
 
     def _arm_controller(self) -> Any:
         """The arm's OSC controller (robosuite 1.4 keeps one per robot; RoboCasa overrides for 1.5's per-part ones)."""

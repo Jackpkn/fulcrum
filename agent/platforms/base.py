@@ -94,6 +94,7 @@ class _RgbdClusterC(ctypes.Structure):
         ("point_count", ctypes.c_uint32),
         ("has_rgb", ctypes.c_uint32),
         ("affordance", _ClusterAffordanceC),
+        ("chroma_std", ctypes.c_float),
     ]
 
 
@@ -245,6 +246,7 @@ class NativeRgbdPerception:
             if c.has_rgb:
                 entry["mean_rgb"] = [round(float(v), 4) for v in c.mean_rgb]
                 entry["rgb_std"] = round(float(c.rgb_std), 4)
+                entry["chroma_std"] = round(float(c.chroma_std), 4)
             if aff.has_side_handle:
                 entry["handle_grasp"] = {
                     "xyz": [round(float(v), 4) for v in aff.handle_xyz],

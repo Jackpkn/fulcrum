@@ -68,7 +68,7 @@ class EpisodicMemoryGraph:
         step = int(world.get("total_steps", 0))
         objs = {str(o["label"]): o for o in world.get("objects", []) if o.get("label")}
         cont_map: dict[str, tuple[str, str]] = {}
-        for rel in world.get("containment", []):
+        for rel in world.get("remembered_containment", []) + world.get("containment", []):
             subj = str(rel.get("subject", ""))
             rkind = str(rel.get("relation", ""))
             tgt = str(rel.get("target", ""))
@@ -81,7 +81,7 @@ class EpisodicMemoryGraph:
             vis_now = {
                 lbl
                 for lbl, o in objs.items()
-                if o.get("visibility", "Visible") not in ("TrackingLost", "MovedUnconfirmed", "Occluded")
+                if o.get("visibility", "Visible") not in ("TrackingLost", "MovedUnconfirmed", "Occluded", "Merged")
             }
         else:
             vis_now = set(visible_labels)
@@ -172,7 +172,7 @@ class EpisodicMemoryGraph:
         before_objs = {str(o["label"]): o for o in before_world.get("objects", []) if o.get("label")}
         after_cont = {
             str(r["subject"]): (str(r["relation"]), str(r["target"]))
-            for r in after_world.get("containment", [])
+            for r in after_world.get("remembered_containment", []) + after_world.get("containment", [])
             if r.get("relation") in ("INSIDE", "ON")
         }
         rules: list[dict[str, Any]] = []

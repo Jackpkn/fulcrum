@@ -482,6 +482,38 @@ pub fn sample_cluster_rgb_stats(
     Some((mean, (var.sqrt() as f32).clamp(0.0, 1.0)))
 }
 
+/// Brightness-free colour spread of a cluster: the RMS deviation of its pixels' chromaticity (`rgb / (r+g+b)`)
+/// from their mean. Shading scales all channels together, so unlike `rgb_std` this measures hue/saturation
+/// variation only. `None` without RGB samples.
+pub fn sample_cluster_chroma_std(
+    pts: &[[f32; 3]],
+    rgb_u8: &[u8],
+    cam: &DepthCameraSpec,
+) -> Option<f32> {
+    let chroma: Vec<[f32; 3]> = pts
+        .iter()
+        .filter_map(|&p| sample_point_rgb(p, rgb_u8, cam))
+        .filter_map(|c| {
+            let sum = c[0] + c[1] + c[2];
+            (sum > f32::EPSILON).then(|| [c[0] / sum, c[1] / sum, c[2] / sum])
+        })
+        .collect();
+    if chroma.is_empty() {
+        return None;
+    }
+    let n = chroma.len() as f32;
+    let mean = chroma
+        .iter()
+        .fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
+    let mean = [mean[0] / n, mean[1] / n, mean[2] / n];
+    let var = chroma
+        .iter()
+        .map(|c| (c[0] - mean[0]).powi(2) + (c[1] - mean[1]).powi(2) + (c[2] - mean[2]).powi(2))
+        .sum::<f32>()
+        / n;
+    Some(var.sqrt())
+}
+
 /// Project 3D cluster points back into a calibrated `(H, W, 3)` RGB image to compute
 /// mean normalized color `[r, g, b]` in `[0.0, 1.0]` for appearance-aware global re-ID.
 pub fn sample_cluster_rgb(
@@ -548,7 +580,9 @@ fn split_touching_color_plateaus(
     let mut visited: HashMap<(i32, i32), bool> = HashMap::with_capacity(cols.len());
     let mut parts: Vec<(Vec<[f32; 3]>, [f32; 3])> = Vec::new();
     let mut q = VecDeque::new();
-    for &start in cols.keys() {
+    let mut starts: Vec<_> = cols.keys().copied().collect();
+    starts.sort_unstable();
+    for start in starts {
         if visited.contains_key(&start) {
             continue;
         }
@@ -664,7 +698,9 @@ fn split_side_by_side_height_regimes(
     let mut raw_parts: Vec<Vec<[f32; 3]>> = Vec::new();
     let mut q = VecDeque::new();
 
-    for &start in cols.keys() {
+    let mut starts: Vec<_> = cols.keys().copied().collect();
+    starts.sort_unstable();
+    for start in starts {
         if visited.contains_key(&start) {
             continue;
         }
@@ -999,7 +1035,11 @@ pub fn extract_foreground_clusters_rgb(
     let mut queue = VecDeque::new();
     let mut comp_pts: Vec<[f32; 3]> = Vec::new();
 
-    for &start_key in grid.keys() {
+    // spacing_m subsamples in traversal order. Random hash iteration changed
+    // the estimated rim height even for identical camera frames.
+    let mut starts: Vec<_> = grid.keys().copied().collect();
+    starts.sort_unstable();
+    for start_key in starts {
         if visited.contains_key(&start_key) {
             continue;
         }
@@ -1142,6 +1182,8 @@ pub struct RgbdClusterC {
     pub point_count: u32,
     pub has_rgb: u32,
     pub affordance: ClusterAffordanceC,
+    /// Brightness-free colour spread (`sample_cluster_chroma_std`); 0 without RGB.
+    pub chroma_std: f32,
 }
 
 /// Extract foreground clusters with rich per-cluster RGB stats and 3D concave/ridge affordances.
@@ -1174,7 +1216,11 @@ fn extract_rich_clusters_c(
     let mut queue = VecDeque::new();
     let mut comp_pts: Vec<[f32; 3]> = Vec::new();
 
-    for &start_key in grid.keys() {
+    // spacing_m subsamples in traversal order. Random hash iteration changed
+    // the estimated rim height even for identical camera frames.
+    let mut starts: Vec<_> = grid.keys().copied().collect();
+    starts.sort_unstable();
+    for start_key in starts {
         if visited.contains_key(&start_key) {
             continue;
         }
@@ -1218,6 +1264,9 @@ fn extract_rich_clusters_c(
                     Some((m, s)) => (m, s, 1u32),
                     None => ([0.0; 3], 0.0, 0u32),
                 };
+                let chroma_std = rgb_cam
+                    .and_then(|(rgb_u8, cam)| sample_cluster_chroma_std(&sub_pts, rgb_u8, cam))
+                    .unwrap_or(0.0);
                 let affordance = analyze_cluster_affordance(&sub_pts, tz);
                 out.push(RgbdClusterC {
                     centroid: cl.centroid,
@@ -1228,6 +1277,7 @@ fn extract_rich_clusters_c(
                     point_count: cl.point_count,
                     has_rgb,
                     affordance,
+                    chroma_std,
                 });
             }
         }
@@ -1590,6 +1640,19 @@ mod tests {
             2,
             "touching mug and plate must split into 2 clusters: {split:?}"
         );
+
+        // Rebuilding hash grids for the same capture must not change grasp geometry.
+        let geometry = || {
+            extract_rich_clusters_c(&cloud, table_z, &cfg, None)
+                .into_iter()
+                .map(|c| (c.centroid, c.half_extents, c.quat_world))
+                .collect::<Vec<_>>()
+        };
+        let original = geometry();
+        assert!(!original.is_empty());
+        for _ in 0..8 {
+            assert_eq!(geometry(), original);
+        }
 
         // Case 2: Concentric hollow basket (16 cm outer tall rim + 11 cm flat interior floor) stays 1 cluster.
         let mut basket = PointCloudSoA::default();

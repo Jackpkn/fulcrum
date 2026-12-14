@@ -216,10 +216,10 @@ pub enum Primitive {
     ReadTags {
         labels: Vec<String>,
     },
-    /// Move a tracked object's XY (keeps its height).
-    SetTagXy {
+    /// One observation search prior. Never change a measured pose.
+    HintRelease {
         label: String,
-        xy: [f64; 2],
+        xyz: [f64; 3],
     },
     /// Tell the contact auditor the released object and its supports now rest in a stack.
     MarkSettled {

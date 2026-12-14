@@ -77,6 +77,25 @@ pub struct PickScene {
     /// End-effector home position (retreat target after a failed grasp).
     #[serde(default)]
     pub home_ee: [f64; 3],
+    /// How far the fingertips reach past the grip point along the approach axis (from the robot model).
+    #[serde(default)]
+    pub fingertip_reach_m: f64,
+    /// Main camera focal length in pixels (0 when unknown): with `camera_xyz` it gives the depth-sample spacing.
+    #[serde(default)]
+    pub camera_focal_px: f64,
+}
+
+impl PickScene {
+    /// Spacing of the main camera's depth samples on a surface at `p` (one pixel's width there); 0 if unknown.
+    pub fn depth_sample_m(&self, p: [f64; 3]) -> f64 {
+        match self.camera_xyz {
+            Some(c) if self.camera_focal_px > 0.0 => {
+                ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt()
+                    / self.camera_focal_px
+            }
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -247,22 +266,30 @@ fn neighbor_clear_yaw(
     ))
 }
 
-/// Of eight rim directions, the one with the most clearance from neighbours (ties favour home yaw).
-fn clear_rim_dir(
-    center: [f64; 2],
-    radius: f64,
-    clusters: &[ClusterFootprint],
-    home_yaw: f64,
-) -> [f64; 2] {
+/// Rank eight rim directions. For recessed targets vary the pinch after a missed grasp.
+fn clear_rim_dir(center: [f64; 3], radius: f64, scene: &PickScene, retry: u32) -> [f64; 2] {
     use std::f64::consts::PI;
-    let mut best = [0.0, -1.0];
-    let mut best_score = f64::NEG_INFINITY;
-    for k in 0..8 {
+    let home_yaw = scene.home_yaw;
+    // A cluster whose footprint holds the rim plus the open jaws straddling it is a recess around the
+    // target (a drawer, a bin), not the target or a neighbour. Treating it as a solid disk would mask all
+    // smaller obstacles in the clearance score.
+    let jaw_reach = radius + 0.5 * scene.gripper_max_width_m;
+    let enclosing = |c: &ClusterFootprint| {
+        (0..2).all(|i| (center[i] - c.centroid[i]).abs() + jaw_reach < c.half_extents[i])
+            && (center[2] - c.centroid[2]).abs() <= c.half_extents[2]
+    };
+    let recessed = scene.clusters.iter().any(enclosing);
+    let approach = (center[1] - scene.home_ee[1]).atan2(center[0] - scene.home_ee[0]);
+    let mut candidates = [(f64::NEG_INFINITY, [0.0, -1.0]); 8];
+    for (k, candidate) in candidates.iter_mut().enumerate() {
         let ang = -0.5 * PI + k as f64 * 0.25 * PI;
         let u = [ang.cos(), ang.sin()];
         let rim = [center[0] + u[0] * radius, center[1] + u[1] * radius];
         let mut min_clear: f64 = 1.0;
-        for c in clusters {
+        for c in &scene.clusters {
+            if enclosing(c) {
+                continue;
+            }
             if (c.centroid[0] - center[0]).hypot(c.centroid[1] - center[1])
                 < (radius * 0.65).max(0.03)
             {
@@ -277,13 +304,22 @@ fn clear_rim_dir(
         let yaw_cost = wrap_angle(raw - home_yaw)
             .abs()
             .min(wrap_angle(alt - home_yaw).abs());
-        let score = min_clear.min(0.20) - 0.015 * yaw_cost;
-        if score > best_score {
-            best_score = score;
-            best = u;
-        }
+        // In a recess prefer an oblique pinch on the far rim, avoiding
+        // finger alignment with the sides. Nearby obstacles still cost clearance.
+        let score = if recessed {
+            min_clear.min(radius) + radius * ((ang - approach).cos() + (2.0 * ang).sin().abs())
+        } else {
+            min_clear.min(0.20) - 0.015 * yaw_cost
+        };
+        *candidate = (score, u);
     }
-    best
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let rank = if recessed {
+        (retry as usize).min(candidates.len() - 1)
+    } else {
+        0
+    };
+    candidates[rank].1
 }
 
 /// Compact spheroids (fruit, balls) roll once released.
@@ -444,7 +480,7 @@ impl PickProgram {
             }
             let u = match &a.rim_dir_xy {
                 Some(v) => unit2(v).ok_or_else(|| Step::fail("InvalidTarget", json!({})))?,
-                None => clear_rim_dir([p[0], p[1]], rad, &s.clusters, s.home_yaw),
+                None => clear_rim_dir(p, rad, &s, a.retry),
             };
             rim_offset = [u[0] * rad, u[1] * rad];
             p[0] += rim_offset[0];
@@ -816,6 +852,28 @@ mod tests {
             "args": args,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn recessed_rim_follows_approach_and_avoids_obstacles() {
+        let mut scene = input(json!({})).scene;
+        let center = [0.1, -0.1, 0.9];
+        scene.clusters.push(ClusterFootprint {
+            centroid: center,
+            half_extents: [0.2, 0.2, 0.1],
+        });
+        let u = clear_rim_dir(center, 0.04, &scene, 0);
+        assert!(u[0] > 0.6 && u[1] < -0.6);
+        assert_ne!(u, clear_rim_dir(center, 0.04, &scene, 1));
+        scene.clusters.push(ClusterFootprint {
+            centroid: [0.13, -0.13, 0.9],
+            half_extents: [0.035; 3],
+        });
+        assert_ne!(clear_rim_dir(center, 0.04, &scene, 0), u);
+        scene.clusters.pop();
+        scene.home_ee = [0.2, -0.2, 1.1];
+        let u = clear_rim_dir(center, 0.04, &scene, 0);
+        assert!(u[0] < -0.6 && u[1] > 0.6);
     }
 
     fn arm(z: f64, jaw: f64) -> ArmReading {

@@ -76,6 +76,9 @@ def _tag_view(meta: dict[str, Any]) -> dict[str, Any]:
 
 
 def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    target = args.get("target_label") or args.get("receptacle_label")
+    if target in adapter._tags and adapter._tags[target].get("visibility", "Visible") != "Visible":
+        return {"ok": False, "fault": {"kind": "TrackingLost", "label": target}}
     right_u, front_u = adapter._camera_axes_xy()
     step = run_skill_program(
         adapter,

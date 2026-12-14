@@ -7,11 +7,49 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from agent.platforms.planner_bridge import diagnose_nearest_blocker, find_clear_parking_xyz
-from agent.platforms.tag_tracker import build_tag_entry
+from agent.platforms.rgbd_geometry import pixel_footprint_m
+from agent.platforms.tag_tracker import NEAR_HALF, build_tag_entry, reconcile_tracked_tags
 from agent.platforms.skill_runner import _apply_held, run_skill_program
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
+
+
+def _box_clusters(adapter: LiberoAdapter, frame: Any, box: tuple[int, ...]) -> list[dict]:
+    h, w = frame.depth_m.shape[:2]
+    u0, v0, u1, v1 = box
+    mask = np.zeros((h, w), dtype=np.uint8)
+    mask[v0:v1, u0:u1] = 1
+    _, sub_clusters = adapter._rgbd.extract_clusters(
+        frame, adapter.profile, mask_u8=mask, stride_px=1, voxel_size_m=0.007
+    )
+    return sub_clusters
+
+
+def _reacquire_box(adapter: LiberoAdapter, label: str) -> None:
+    """After an empty grasp, re-segment the fresh frame if the global cluster swallowed the target."""
+    meta = adapter._tags.get(label)
+    box = getattr(adapter, "_tag_boxes", {}).get(label)
+    if not meta or not meta.get("region_anchor") or meta.get("visibility") != "Occluded" or not box:
+        return
+    frame = adapter._last_ov_frame
+    if frame is None:
+        return
+    h, w = frame.depth_m.shape[:2]
+    bounds = (max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3]))
+    # The same object, unmoved: its centre lies inside the tag's own box, and its extents are no larger than the
+    # tag's and at least the near half of them, each within one depth sample.
+    he = np.asarray(meta["half_extents"], dtype=float)
+    sample_m = pixel_footprint_m(frame, meta["pos_world"])
+    candidates = [
+        c for c in _box_clusters(adapter, frame, bounds)
+        if (np.abs(np.subtract(c["centroid"], meta["pos_world"])) <= he).all()
+        and (NEAR_HALF * he - sample_m <= np.asarray(c["half_extents"])).all()
+        and (np.asarray(c["half_extents"]) <= he + sample_m).all()
+    ]
+    if len(candidates) == 1:
+        # Use the original appearance signature as well. Do not retag a replacement.
+        reconcile_tracked_tags({label: meta}, candidates, held_label=None, jaw_width_m=adapter._jaw_width_m())
 
 
 def execute_tag_object(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
@@ -29,11 +67,7 @@ def execute_tag_object(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str
         u1, v1 = max(0, min(w, box[2])), max(0, min(h, box[3]))
         if u1 <= u0 + 2 or v1 <= v0 + 2:
             return {"ok": False, "fault": {"kind": "InvalidTarget"}}
-        mask = np.zeros((h, w), dtype=np.uint8)
-        mask[v0:v1, u0:u1] = 1
-        _, sub_clusters = adapter._rgbd.extract_clusters(
-            frame, adapter.profile, mask_u8=mask, stride_px=1, voxel_size_m=0.007
-        )
+        sub_clusters = _box_clusters(adapter, frame, (u0, v0, u1, v1))
         if not sub_clusters:
             return {"ok": False, "fault": {"kind": "InvalidTarget"}}
         cl = max(sub_clusters, key=lambda item: int(item["point_count"]))
@@ -121,6 +155,8 @@ def _pick_scene(adapter: LiberoAdapter) -> dict[str, Any]:
         "held_object": _object_view(held),
         "arm_base_xyz": [float(v) for v in adapter.profile.arm_base_xyz[:3]],
         "home_ee": [float(v) for v in adapter._home_ee[:3]],
+        "fingertip_reach_m": adapter._fingertip_reach_m(),
+        "camera_focal_px": float(min(frame.fx, frame.fy)) if (frame := adapter._last_ov_frame) is not None else 0.0,
     }
 
 
@@ -172,6 +208,8 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
                     "anchor_xyz": perm["anchor_xyz"],
                 },
             }
+    if req_lbl in adapter._tags and adapter._tags[req_lbl].get("visibility", "Visible") != "Visible":
+        return {"ok": False, "fault": {"kind": "TrackingLost", "label": req_lbl}}
     resolved = adapter._resolve_point(args, "label")
     if resolved is None:
         return {"ok": False, "fault": {"kind": "TrackingLost"}}
@@ -186,6 +224,8 @@ def execute_pick(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]
     kind = step["step"]
     if kind == "restart":
         adapter.observe_world()
+        if req_lbl:
+            _reacquire_box(adapter, req_lbl)
         return adapter.execute_skill("pick", {**args, **step["overrides"]})
     if kind == "fail":
         fault = step["fault"]
