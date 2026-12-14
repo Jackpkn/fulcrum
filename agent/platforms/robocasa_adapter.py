@@ -211,6 +211,7 @@ class RoboCasaAdapter(LiberoAdapter):
         self._home_ee = np.zeros(3, dtype=np.float64)
         self._home_yaw = 0.0
         self._clear_held_state()
+        self._thread_pitch_m: dict[str, float] = {}
         self._mid_transit_slip = False
         self._active_support_labels: set[str] = set()
         self._held_audit_phys_target: str | None = None

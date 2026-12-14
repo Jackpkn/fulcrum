@@ -307,12 +307,16 @@ def drop_capsule_points(points: np.ndarray, caps: np.ndarray, pad_m: float) -> n
     return points[keep]
 
 
-def cap_profile(points: np.ndarray, center_xy: np.ndarray, search_radius_m: float, table_z: float) -> dict[str, Any]:
+def cap_profile(
+    points: np.ndarray, center_xy: np.ndarray, search_radius_m: float, table_z: float, disc_band_m: float | None = None
+) -> dict[str, Any]:
     """Cap of a bottle standing on the table, from world points near `center_xy` (no ground truth).
 
-    The top is the highest surface; the cap's centre and radius come from the points in its top band (a
-    disc seen from above); the body radius from the object below its shoulder, so a hand holding the body
-    at mid height (its points dropped) still leaves body points to read.
+    The top is the highest surface; the cap's radius comes from the points in its top band (a disc seen from
+    above); the body radius from the object below its shoulder, so a hand holding the body at mid height (its
+    points dropped) still leaves body points to read. The centre is the mean of the flat top disc alone, the
+    points within `disc_band_m` (one depth sample's spacing there) of the top: the band below it also holds the
+    side wall the camera sees, which pulls a band mean toward the camera.
     """
     xy = points[:, :2] - np.asarray(center_xy, dtype=np.float64)
     near = (np.hypot(xy[:, 0], xy[:, 1]) <= search_radius_m) & (points[:, 2] > table_z + 0.005)
@@ -324,7 +328,8 @@ def cap_profile(points: np.ndarray, center_xy: np.ndarray, search_radius_m: floa
     band = pts[pts[:, 2] >= top - CAP_TOP_BAND_M]
     if len(band) < 10:
         return empty
-    centre = band[:, :2].mean(axis=0)
+    disc = band[band[:, 2] >= top - disc_band_m] if disc_band_m is not None else band
+    centre = (disc if len(disc) >= 10 else band)[:, :2].mean(axis=0)
     cap_r = float(np.percentile(np.hypot(*(band[:, :2] - centre).T), 95.0))
     lower = pts[pts[:, 2] <= table_z + BODY_SPAN_FRAC * (top - table_z)]
     body_r = None

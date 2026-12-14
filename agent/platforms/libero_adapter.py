@@ -26,6 +26,7 @@ from agent.platforms.libero_contact_skills import (
     execute_pull_articulated,
     execute_push,
     execute_twist,
+    execute_screw_on,
     execute_unscrew,
 )
 from agent.platforms.libero_pick_skill import execute_pick, execute_tag_object
@@ -142,6 +143,8 @@ class LiberoAdapter(PlatformAdapter):
         self._held_half_extents: list[float] | None = None
         self._held_initial_jaw_w = 0.0
         self._held_bottom_below_ee: float | None = None
+        # Thread lead felt by `unscrew`, per bottle label (closing the same bottle recognises its click by it).
+        self._thread_pitch_m: dict[str, float] = {}
         self._mid_transit_slip = False
         self._active_support_labels: set[str] = set()
         self._held_audit_phys_target: str | None = None
@@ -1100,6 +1103,8 @@ class LiberoAdapter(PlatformAdapter):
             return execute_pull_articulated(self, args)
         if name == "unscrew":
             return execute_unscrew(self, args)
+        if name == "screw_on":
+            return execute_screw_on(self, args)
         raise ValueError(f"Unsupported LIBERO adapter skill: {name!r}")
 
     def check_success(self) -> bool:

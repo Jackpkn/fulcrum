@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from agent.platforms.rgbd_geometry import build_ee_rot, so3_rot_error
+from agent.platforms.rgbd_geometry import BODY_SPAN_FRAC, build_ee_rot, so3_rot_error
 
 PREGRASP_STANDOFF_M = 0.12
 # Grasp height on the perceived body, as a share of its height from the bottom. Lower would shorten the hold's
@@ -98,8 +98,11 @@ def arm_base_xy(adapter: Any, idx: int) -> np.ndarray:
     return np.asarray(sim.data.body_xpos[sim.model.body_name2id(f"robot{idx}_base")][:2], dtype=np.float64)
 
 
-def _hold_plan(adapter: Any, label: str, arm: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
-    """`(pre_xyz, grasp_xyz, rot, ik_miss)` of `arm`'s side grasp on the tagged object (selects `arm`)."""
+def _hold_plan(
+    adapter: Any, label: str, arm: int, raise_m: float = 0.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """`(pre_xyz, grasp_xyz, rot, ik_miss)` of `arm`'s side grasp on the tagged object (selects `arm`), `raise_m`
+    above the `GRASP_HEIGHT_FRAC` height."""
     tag = adapter._tags[label]
     centre = np.asarray(tag["pos_world"], dtype=np.float64)
     half_z = float(tag.get("half_extents", [0.0, 0.0, 0.0])[2])
@@ -108,7 +111,7 @@ def _hold_plan(adapter: Any, label: str, arm: int) -> tuple[np.ndarray, np.ndarr
     to_bottle = centre[:2] - arm_base_xy(adapter, arm)
     heading = math.atan2(float(to_bottle[1]), float(to_bottle[0]))
     bottom_z = float(centre[2]) - half_z
-    grasp_xyz = np.array([centre[0], centre[1], bottom_z + GRASP_HEIGHT_FRAC * 2.0 * half_z], dtype=np.float64)
+    grasp_xyz = np.array([centre[0], centre[1], bottom_z + GRASP_HEIGHT_FRAC * 2.0 * half_z + raise_m], dtype=np.float64)
     pre_xyz = grasp_xyz - PREGRASP_STANDOFF_M * np.array([math.cos(heading), math.sin(heading), 0.0])
     # Either finger order closes across the line; keep the one the arm's kinematics actually reaches.
     scored = [
@@ -152,9 +155,19 @@ def side_grasp_and_hold(adapter: Any, label: str, arm: int = 0) -> dict[str, Any
     tag = adapter._tags.get(label)
     if tag is None or tag.get("pos_world") is None:
         return {"ok": False, "fault": {"kind": "InvalidTarget", "label": label}}
-    pre_xyz, grasp_xyz, rot, _ = _hold_plan(adapter, label, arm)
-    if not _reach(adapter, pre_xyz, rot, -1.0, MOVE_MAX_STEPS):
-        return {"ok": False, "fault": {"kind": "PreGraspUnreachable", "arm": arm}}
+    # Low reaches can stop short (the forearm meets the arm's own pedestal, which the IK does not see). The hand
+    # then stands short of the pre-grasp by a measured distance: raise the grasp by that much and try again, up
+    # to the shoulder (a shorter, capless bottle puts the mid-body grasp there).
+    half_z = float(tag.get("half_extents", [0.0, 0.0, 0.0])[2])
+    max_raise = (BODY_SPAN_FRAC - GRASP_HEIGHT_FRAC) * 2.0 * half_z
+    raise_m = 0.0
+    while True:
+        pre_xyz, grasp_xyz, rot, _ = _hold_plan(adapter, label, arm, raise_m)
+        if _reach(adapter, pre_xyz, rot, -1.0, MOVE_MAX_STEPS):
+            break
+        raise_m += float(np.linalg.norm(pre_xyz - adapter._ee_pos()))
+        if raise_m > max_raise:
+            return {"ok": False, "fault": {"kind": "PreGraspUnreachable", "arm": arm}}
     if not _reach(adapter, grasp_xyz, rot, -1.0, MOVE_MAX_STEPS):
         return {"ok": False, "fault": {"kind": "GraspUnreachable", "arm": arm}}
     # Close while servoing to the fixed grasp pose, so the squeeze reaction does not drag the hand.

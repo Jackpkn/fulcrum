@@ -64,6 +64,7 @@ Available verified skills in `plan`:
 - `twist`: {"label": "<knob>", "angle_rad": 1.57} OR {"start_xyz": [x, y, z], "angle_rad": 1.57}.
 - `pull_articulated`: {"handle_label": "<handle>", "pull_axis_hint": [dx, dy, dz], "distance_m": 0.14}.
 - `unscrew`: {"label": "<bottle>"} grips the cap, turns it until it comes off the thread, and sets it on the table to the left (+y) of the bottle (with two arms, the other arm holds the bottle). Tag the whole bottle, not the cap.
+- `screw_on`: {"label": "<bottle>", "cap_label": "<cap>"} picks the cap, sets it on the bottle's neck, turns it back until the thread catches, then screws it tight (with two arms, the other arm holds the bottle). Tag the whole bottle and, separately, the cap.
 
 Rules:
 1. On Turn 0, inspect the numbered [1], [2]... badges on `agentview` and include ONLY task-relevant objects in `tags`, AND emit the FULL ordered multi-step `plan` so the arm can execute continuously without pausing.
@@ -99,7 +100,7 @@ PLAN_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "skill": {"type": "string", "enum": ["carry", "insert", "push", "press", "twist", "pull_articulated", "unscrew"]},
+                    "skill": {"type": "string", "enum": ["carry", "insert", "push", "press", "twist", "pull_articulated", "unscrew", "screw_on"]},
                     "args": {"type": "object"},
                 },
                 "required": ["skill", "args"],

@@ -5,14 +5,24 @@ Simulation model, stated plainly:
     fused into its mesh, so a separate movable cap body cannot be cut from it cleanly.
   - The cap is a child body of the bottle with four joints: two locked lateral slides (range 0, reopened
     on separation), a vertical hinge `cap_spin` (the turn about the bottle axis, with Coulomb thread
-    friction `frictionloss`) and a vertical slide `cap_slide` (the axial travel, range 0..thread length).
+    friction `frictionloss`, off while the cap is off the neck) and a vertical slide `cap_slide` (the axial
+    travel, range 0..thread length).
   - The thread is a MuJoCo fixed tendon `L = slide - pitch/(2 pi) * spin` with a stiff spring holding L at
     the seat offset, so one full turn raises the cap by the thread pitch (the spring's residual under the
     cap's axial load is what shortens the rise; it is a few percent at the press forces used). The seat
     angle is randomised per episode and sets the spring length.
-  - The thread is engaged while the slide is below the thread length. At the thread length the cap
-    separates: the equality is deactivated and the lateral and axial limits are opened. From then on the
-    cap is a free vertical-axis body (it cannot tilt), which is the stated limitation of this model.
+  - The thread is engaged while the cap has not turned past the thread's runout (thread length over the
+    slope from the seat) plus the half turn that climbs the start's ramp back onto the crest. Past it the cap
+    separates: the spring is switched off and the lateral and axial
+    limits are opened. From then on the cap is a free vertical-axis body (it cannot tilt, so a cap carried in
+    one hand stays parallel to the bottle the other hand holds), which is the stated limitation of this model.
+  - Re-engagement (closing): a free cap brought down coaxially over the neck (within the skirt's radial play,
+    `CAPTURE_RADIUS_M`) comes to rest on the thread crest: its thread ridge sits on the neck's ridge, half a
+    pitch above the engaged position (`CREST_M`, a symmetric thread form). It rides there until its turn
+    crosses the neck's thread start (either direction); then the thread engages there and the cap drops by
+    the crest height (the "click"). A cap lifted clear of the crest is free again.
+  - Seat: an engaged cap screwed fully down stops rigidly (its top lands on the neck lip): the turn joint gets a
+    hard lower limit at the seat angle, so further tightening is resisted by the grip, not the thread spring.
   - Thread torque is constant (Coulomb friction), independent of axial load.
   - The seat support is a soft joint limit (MuJoCo's default impedance); the cap sinks by about a millimetre
     under a 10 N press. Both are solver approximations, not physical thread losses.
@@ -54,6 +64,16 @@ CAP_TOP_M = SEAT_Z_M + CAP_HEIGHT_M
 # Perception workspace top for this scene: the bottle's top plus a 10 cm margin (the table profile tops out at 0.99 m).
 BOTTLE_WORKSPACE_TOP_M = 0.80 + CAP_TOP_M + 0.10
 THREAD_SLOPE_M_PER_RAD = THREAD_PITCH_M / (2.0 * math.pi)
+# Turn from the seat to the runout, where the cap leaves the thread.
+THREAD_RUNOUT_RAD = THREAD_LENGTH_M / THREAD_SLOPE_M_PER_RAD
+# Unengaged, the cap's thread ridge rests on the neck's ridge: a symmetric thread form lifts it half a pitch.
+CREST_M = 0.5 * THREAD_PITCH_M
+# The cap's skirt centres it on the neck when it comes down within the skirt's radial play over the neck, plus
+# the neck lip's rounding (taken as the thread's crest height): a pressed cap landing on the round slides off it
+# onto the axis.
+CAPTURE_RADIUS_M = CAP_RADIUS_M - NECK_RADIUS_M + CREST_M
+# Upper bound for the turn joint's range once it has a seat stop (it never limits a real number of turns).
+SPIN_FREE_RAD = 1.0e3
 JOINT_PREFIX = "cap"
 
 

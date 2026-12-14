@@ -35,8 +35,16 @@ from agent.platforms.ycb_bottle import (
     BODY_RADIUS_M,
     BOTTLE_YCB_ID,
     CAP_HEIGHT_M,
+    CAP_RADIUS_M,
+    CAPTURE_RADIUS_M,
+    CREST_M,
     LATERAL_LOCK_M,
+    NECK_RADIUS_M,
+    SEAT_Z_M,
+    SPIN_FREE_RAD,
+    THREAD_RUNOUT_RAD,
     THREAD_DAMPING_NS_PER_M,
+    THREAD_FRICTION_NM,
     THREAD_LENGTH_M,
     THREAD_SLOPE_M_PER_RAD,
     THREAD_STIFFNESS_N_PER_M,
@@ -119,7 +127,22 @@ SCENE_TASKS: dict[str, YcbSceneTask] = {
         (),
         two_arm=True,
     ),
+    # Same bottle, cap starting off: it rests on the table to the left of the bottle (graded by `_grade_bottle`).
+    "close_bottle": YcbSceneTask(
+        "Close the bottle: screw the cap lying on the table back onto the bottle.",
+        (("bottle", BOTTLE_YCB_ID),),
+        (),
+        two_arm=True,
+    ),
+    "open_close_bottle": YcbSceneTask(
+        "Open the bottle and close it again: unscrew its cap, set the cap on the table, then screw it back on.",
+        (("bottle", BOTTLE_YCB_ID),),
+        (),
+        two_arm=True,
+    ),
 }
+# Grading only: a cap within a quarter turn of its seat counts as screwed home (hand-tight).
+SEATED_TURN_RAD = 0.5 * math.pi
 ALL_YCB_TASKS: tuple[str, ...] = tuple(TASK_DESCRIPTIONS) + tuple(SCENE_TASKS)
 
 
@@ -347,6 +370,7 @@ class YcbRealAdapter(LiberoAdapter):
         self._home_ee = np.zeros(3, dtype=np.float64)
         self._home_yaw = 0.0
         self._clear_held_state()
+        self._thread_pitch_m: dict[str, float] = {}
         self._active_support_labels: set[str] = set()
         self._held_audit_phys_target: str | None = None
         self._active_skill = "init"
@@ -364,6 +388,13 @@ class YcbRealAdapter(LiberoAdapter):
 
         self._bottle_cache: dict[str, Any] | None = None
         self._bottle_separated = False
+        # Cap state machine of the sim model (see `ycb_bottle.py`): "engaged", "crest" or "free".
+        self._cap_state = "engaged"
+        self._cap_seat_rad = 0.0
+        self._cap_thread_start_rad = 0.0
+        self._cap_prev_spin = 0.0
+        self._cap_prev_slide = 0.0
+        self._bottle_was_opened = False
         self._grip_site_id = -1
         self._finger_qpos_adrs: list[int] = []
         self._profile: RobotProfile | None = None
@@ -436,6 +467,8 @@ class YcbRealAdapter(LiberoAdapter):
         if self._bottle_ids() is not None:
             seat = float(np.random.default_rng(self._seed + 7919).uniform(0.0, 2.0 * math.pi))
             self._seat_bottle_cap(seat)
+            if self._ycb_task_name == "close_bottle":
+                self._cap_off_on_table()
         sim.forward()
 
         self._contact_auditor = None
@@ -571,40 +604,137 @@ class YcbRealAdapter(LiberoAdapter):
         """Place the cap on the thread at `seat_rad` (slide 0), with the thread zero-point at that angle."""
         ids = self._bottle_ids()
         assert ids is not None
-        sim = self._env.env.sim
-        m, d = sim.model._model, sim.data._data
-        m.tendon_lengthspring[ids["thread"]] = (-THREAD_SLOPE_M_PER_RAD * seat_rad, -THREAD_SLOPE_M_PER_RAD * seat_rad)
-        m.tendon_stiffness[ids["thread"]] = THREAD_STIFFNESS_N_PER_M
-        m.tendon_damping[ids["thread"]] = THREAD_DAMPING_NS_PER_M
+        d = self._env.env.sim.data._data
+        self._engage_thread(seat_rad)
         d.qpos[ids["qadr"]["spin"]] = seat_rad
         for key in ("x", "y", "slide"):
             d.qpos[ids["qadr"][key]] = 0.0
-        self._set_cap_limits(separated=False)
+        # The neck's thread start (bottle frame) is where the cap leaves the thread: fixed for the episode.
+        self._cap_thread_start_rad = seat_rad + THREAD_RUNOUT_RAD
+        self._bottle_was_opened = False
+
+    def _cap_off_on_table(self) -> None:
+        """Start with the cap off: free, standing on the table on the bottle's +y ("left") side, a body radius
+        plus two cap diameters out (where `unscrew` sets it down)."""
+        ids = self._bottle_ids()
+        assert ids is not None
+        sim = self._env.env.sim
+        m, d = sim.model._model, sim.data._data
+        sim.forward()
+        m.tendon_stiffness[ids["thread"]] = 0.0
+        m.tendon_damping[ids["thread"]] = 0.0
+        self._set_cap_limits("free")
+        self._cap_state = "free"
+        self._bottle_separated = True
+        # The cap's slides are in the bottle's frame: express the world offset there.
+        _, rot, _ = self._body_state("bottle")
+        local = np.asarray(rot, dtype=np.float64).T @ np.array([0.0, BODY_RADIUS_M + 4.0 * CAP_RADIUS_M, 0.0])
+        d.qpos[ids["qadr"]["x"]] = float(local[0])
+        d.qpos[ids["qadr"]["y"]] = float(local[1])
+        d.qpos[ids["qadr"]["slide"]] = -SEAT_Z_M  # the cap's bottom at the bottle's base, i.e. on the table
+        self._cap_prev_slide = -SEAT_Z_M
+
+    def _engage_thread(self, seat_rad: float) -> None:
+        """Thread engaged with its seat at `seat_rad`: spring on, cap locked coaxial, turn stopped at the seat."""
+        ids = self._bottle_ids()
+        assert ids is not None
+        m = self._env.env.sim.model._model
+        m.tendon_lengthspring[ids["thread"]] = (-THREAD_SLOPE_M_PER_RAD * seat_rad, -THREAD_SLOPE_M_PER_RAD * seat_rad)
+        m.tendon_stiffness[ids["thread"]] = THREAD_STIFFNESS_N_PER_M
+        m.tendon_damping[ids["thread"]] = THREAD_DAMPING_NS_PER_M
+        self._cap_seat_rad = float(seat_rad)
+        self._set_cap_limits("engaged")
+        self._cap_state = "engaged"
         self._bottle_separated = False
 
-    def _set_cap_limits(self, *, separated: bool) -> None:
+    def _set_cap_limits(self, state: str) -> None:
+        """Joint ranges for each cap state: engaged (coaxial, on the thread, seat stop), crest (coaxial, resting
+        on the thread ridge), lip (off the axis, resting square on the neck's top, free to slide across it),
+        free (no limits)."""
         ids = self._bottle_ids()
         assert ids is not None
         m = self._env.env.sim.model._model
         j = ids["joints"]
-        lateral = (-0.5, 0.5) if separated else (-LATERAL_LOCK_M, LATERAL_LOCK_M)
-        axial = (-0.5, 0.5) if separated else (0.0, THREAD_LENGTH_M)
+        free = (-0.5, 0.5)
+        lock = (-LATERAL_LOCK_M, LATERAL_LOCK_M)
+        lateral = free if state in ("free", "lip") else lock
+        # Engaged, the cap can climb the helix up to the crest height: past the thread start it rides the start's
+        # ramp back up onto the ridge, and only then leaves the thread.
+        rest = (THREAD_LENGTH_M + CREST_M, 0.5)
+        axial = {"engaged": (0.0, THREAD_LENGTH_M + CREST_M), "crest": rest, "lip": rest, "free": free}[state]
         m.jnt_range[j["x"]] = lateral
         m.jnt_range[j["y"]] = lateral
+        # Thread friction acts only while the cap's thread touches the neck's (engaged or riding the crest).
+        m.dof_frictionloss[m.jnt_dofadr[j["spin"]]] = THREAD_FRICTION_NM if state in ("engaged", "crest") else 0.0
         m.jnt_range[j["slide"]] = axial
+        m.jnt_limited[j["spin"]] = 1 if state == "engaged" else 0
+        m.jnt_range[j["spin"]] = (self._cap_seat_rad, self._cap_seat_rad + SPIN_FREE_RAD)
+
+    def _zero_cap_joints(self, ids: dict[str, Any], keys: tuple[str, ...]) -> None:
+        sim = self._env.env.sim
+        m, d = sim.model._model, sim.data._data
+        for key in keys:
+            d.qpos[ids["qadr"][key]] = 0.0
+            d.qvel[m.jnt_dofadr[ids["joints"][key]]] = 0.0
 
     def _after_env_step(self) -> None:
-        """Thread runout: once the cap has travelled the full thread length it separates from the bottle."""
+        """Advance the cap's sim-model state: runout (engaged -> free), coming to rest on the crest (free or lip ->
+        crest) or off the axis on the neck's top (free -> lip), lifting or sliding clear (crest or lip -> free) and
+        the thread start crossing (crest -> engaged)."""
         ids = self._bottle_ids()
-        if ids is None or self._bottle_separated:
+        if ids is None:
             return
-        d = self._env.env.sim.data._data
-        if float(d.qpos[ids["qadr"]["slide"]]) >= THREAD_LENGTH_M - 1e-4:
-            m = self._env.env.sim.model._model
-            m.tendon_stiffness[ids["thread"]] = 0.0
-            m.tendon_damping[ids["thread"]] = 0.0
-            self._set_cap_limits(separated=True)
-            self._bottle_separated = True
+        sim = self._env.env.sim
+        m, d = sim.model._model, sim.data._data
+        q = {k: float(d.qpos[a]) for k, a in ids["qadr"].items()}
+        if self._cap_state == "engaged":
+            if q["spin"] - self._cap_seat_rad > THREAD_RUNOUT_RAD + CREST_M / THREAD_SLOPE_M_PER_RAD:
+                m.tendon_stiffness[ids["thread"]] = 0.0
+                m.tendon_damping[ids["thread"]] = 0.0
+                self._set_cap_limits("free")
+                self._cap_state = "free"
+                self._bottle_separated = True
+                self._bottle_was_opened = True
+                self._cap_prev_slide = q["slide"]
+            return
+        crest_slide = THREAD_LENGTH_M + CREST_M
+        offset = math.hypot(q["x"], q["y"])
+        if self._cap_state in ("free", "lip"):
+            # The model advances once per control step, so a cap coming down is caught when it crosses the crest
+            # height between two steps (it cannot pass through the neck).
+            came_down = self._cap_prev_slide > crest_slide >= q["slide"]
+            self._cap_prev_slide = q["slide"]
+            on_neck = self._cap_state == "lip" or came_down
+            if on_neck and offset <= CAPTURE_RADIUS_M:
+                # The skirt centres the cap on the neck; it rests on the crest.
+                self._zero_cap_joints(ids, ("x", "y"))
+                d.qpos[ids["qadr"]["slide"]] = max(q["slide"], crest_slide)
+                self._set_cap_limits("crest")
+                self._cap_state = "crest"
+                self._cap_prev_spin = q["spin"]
+            elif self._cap_state == "free" and came_down and offset < CAP_RADIUS_M + NECK_RADIUS_M:
+                # Off the axis but over the neck's top: the cap lands on it and can slide across.
+                d.qpos[ids["qadr"]["slide"]] = max(q["slide"], crest_slide)
+                self._set_cap_limits("lip")
+                self._cap_state = "lip"
+            elif self._cap_state == "lip" and (offset >= CAP_RADIUS_M + NECK_RADIUS_M or q["slide"] > crest_slide + CREST_M):
+                self._set_cap_limits("free")
+                self._cap_state = "free"
+            return
+        # On the crest.
+        if q["slide"] > crest_slide + CREST_M:
+            self._set_cap_limits("free")
+            self._cap_state = "free"
+            self._cap_prev_slide = q["slide"]
+            return
+        turn = 2.0 * math.pi
+        k_prev = math.floor((self._cap_prev_spin - self._cap_thread_start_rad) / turn)
+        k_now = math.floor((q["spin"] - self._cap_thread_start_rad) / turn)
+        self._cap_prev_spin = q["spin"]
+        if k_now != k_prev:
+            # The cap's thread start passed the neck's: the thread engages here (this angle is its runout), and the
+            # spring and the axial limit pull the cap down by the crest height.
+            self._engage_thread(q["spin"] - THREAD_RUNOUT_RAD)
 
     def _grade_bottle(self) -> dict[str, Any]:
         """Benchmark grader: cap separated and resting on the table left of the bottle, bottle standing.
@@ -629,6 +759,33 @@ class YcbRealAdapter(LiberoAdapter):
             "ee_clear": bool(self._jaw_width_m() > 0.030 and not self._held_label),
         }
         return {**goals, "cap_speed_mm_s": round(cap_speed * 1000.0, 1), "success": all(goals.values())}
+
+    def _grade_bottle_closed(self, *, require_opened: bool) -> dict[str, Any]:
+        """Benchmark grader: cap engaged on the thread and screwed home, bottle standing, hand off the cap.
+
+        Uses ground truth (allowed for grading only, never for perception or skills).
+        """
+        ids = self._bottle_ids()
+        assert ids is not None
+        d = self._env.env.sim.data._data
+        _, rb, _ = self._body_state("bottle")
+        turn_from_seat = float(d.qpos[ids["qadr"]["spin"]]) - self._cap_seat_rad
+        engaged = self._cap_state == "engaged"
+        goals = {
+            "cap_engaged": bool(engaged),
+            "cap_seated": bool(engaged and turn_from_seat <= SEATED_TURN_RAD),
+            "bottle_standing": bool(float(rb[2, 2]) >= 0.94),
+            "ee_clear": bool(self._jaw_width_m() > 0.030 and not self._held_label),
+        }
+        if require_opened:
+            goals["was_opened"] = bool(self._bottle_was_opened)
+        return {
+            **goals,
+            "cap_state": self._cap_state,
+            "turn_from_seat_rad": round(turn_from_seat, 3),
+            "cap_slide_mm": round(float(d.qpos[ids["qadr"]["slide"]]) * 1000.0, 2),
+            "success": all(goals.values()),
+        }
 
     def _grade_scene_goals(self, scene: YcbSceneTask) -> dict[str, Any]:
         """Item rests on support: touching it, at rest, and its centre above the support's centre.
@@ -658,6 +815,8 @@ class YcbRealAdapter(LiberoAdapter):
         """Objective 3D physical benchmark grader (concentric nesting, fruit containment, 0 collisions)."""
         if self._ycb_task_name == "open_bottle":
             return self._grade_bottle()
+        if self._ycb_task_name in ("close_bottle", "open_close_bottle"):
+            return self._grade_bottle_closed(require_opened=self._ycb_task_name == "open_close_bottle")
         scene = SCENE_TASKS.get(self._ycb_task_name)
         if scene is not None:
             return self._grade_scene_goals(scene)

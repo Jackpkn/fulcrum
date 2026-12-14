@@ -26,13 +26,16 @@ from agent.platforms.rgbd_geometry import (
     frame_points_world,
     leading_face_offset,
     measure_receptacle_floor_z,
+    pixel_footprint_m,
 )
 from agent.platforms.wrist_servo import compute_wrist_servo_xy_correction
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
 
-MAX_PRIMITIVES = 200
+# Runaway guard only: each skill bounds its own work. The longest are the cap ratchets (`unscrew`, `screw_on`),
+# up to 10 regrip cycles (their MAX_CYCLES) of about 30 primitives each, plus perception and approach.
+MAX_PRIMITIVES = 400
 CAP_ROBOT_PAD_M = 0.003  # depth points this close to a robot capsule surface are the robot's
 _LIMIT_KWARGS = {"check_slip": "check_mid_transit_slip"}  # hard stop against a program that never terminates
 _OUT_CAP = 1 << 16
@@ -244,11 +247,14 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
         # The robot's own points (hands, fingers, held cap) are not the bottle: drop every arm's capsules first
         # (in a two-arm scene the other arm may be holding the bottle right below the cap).
         robot_caps = adapter._all_arm_capsules(include_fingers=True)
+        frame = _capture(adapter)
+        centre_xy = np.asarray(prim["center_xy"], dtype=np.float64)
         cap = cap_profile(
-            drop_capsule_points(frame_points_world(_capture(adapter)), robot_caps, CAP_ROBOT_PAD_M),
-            np.asarray(prim["center_xy"], dtype=np.float64),
+            drop_capsule_points(frame_points_world(frame), robot_caps, CAP_ROBOT_PAD_M),
+            centre_xy,
             float(prim["search_radius_m"]),
             adapter._table_z,
+            disc_band_m=pixel_footprint_m(frame, [*centre_xy, adapter._table_z]),
         )
         return {"kind": "cap", **cap}
     elif op == "move_to":

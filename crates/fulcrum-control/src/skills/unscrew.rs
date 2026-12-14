@@ -34,44 +34,44 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
-const G_M_S2: f64 = 9.81;
+pub(crate) const G_M_S2: f64 = 9.81;
 pub const TABLE_MU_ASSUMED: f64 = 1.0;
 pub const BOTTLE_MASS_ASSUMED_KG: f64 = 0.5;
 /// Design margin on the required preload (the base must beat the thread with room to spare).
 pub const PRELOAD_SAFETY: f64 = 1.5;
-const TWIST_SEGMENT_RAD: f64 = 0.6;
+pub(crate) const TWIST_SEGMENT_RAD: f64 = 0.6;
 /// Unwind roll per segment: under half a turn, so the wrapped wrist yaw is tracked without ambiguity.
-const UNWIND_SEGMENT_RAD: f64 = 1.5;
+pub(crate) const UNWIND_SEGMENT_RAD: f64 = 1.5;
 /// Stop the wrist this far short of its joint limit, so the next ratchet step has room.
-const WRIST_MARGIN_RAD: f64 = 0.15;
+pub(crate) const WRIST_MARGIN_RAD: f64 = 0.15;
 /// Commanded yaw tolerance when unwinding: the unwind is done once the wrist is this close to its start.
-const UNWIND_TOL_RAD: f64 = 0.02;
-const MAX_UNWIND_SEGMENTS: u32 = 40;
-const MAX_CYCLES: u32 = 10;
+pub(crate) const UNWIND_TOL_RAD: f64 = 0.02;
+pub(crate) const MAX_UNWIND_SEGMENTS: u32 = 40;
+pub(crate) const MAX_CYCLES: u32 = 10;
 const MAX_SLIPS: u32 = 2;
 const MAX_SPINS: u32 = 6;
-const APPROACH_M: f64 = 0.10;
+pub(crate) const APPROACH_M: f64 = 0.10;
 /// Clearance above the grasp point while the open hand unwinds (the hand must not drag on the cap).
-const UNWIND_CLEAR_M: f64 = 0.03;
+pub(crate) const UNWIND_CLEAR_M: f64 = 0.03;
 /// Judged over a whole ratchet cycle: the thread must rise at least this fraction of pitch x turns.
-const CYCLE_RISE_FRAC: f64 = 0.25;
+pub(crate) const CYCLE_RISE_FRAC: f64 = 0.25;
 /// Force loop on the press: each segment moves the press depth by this share of the force error over stiffness.
 const PRESS_GAIN: f64 = 0.5;
 /// A segment that turns less than this share of its command has met the wrist's joint limit.
-const BLOCKED_FRAC: f64 = 0.1;
+pub(crate) const BLOCKED_FRAC: f64 = 0.1;
 /// The base has yielded when its moment reads at its capacity (within this measurement tolerance).
 const BASE_YIELD_FRAC: f64 = 0.9;
 /// Open test: the hand must come up at least this share of the tug (the cap's radius) for the cap to be free.
 /// With the thread engaged, the tugging arm pulls against the holder (bottle in the other hand, or the table)
 /// in series: a holder as stiff as the arm lets the hand reach about half the tug. A free cap lets it reach
 /// nearly all of it (short only by the cap's weight over the arm's stiffness).
-const TUG_FREE_FRAC: f64 = 0.8;
-const TUG_STEPS: u32 = 20;
+pub(crate) const TUG_FREE_FRAC: f64 = 0.8;
+pub(crate) const TUG_STEPS: u32 = 20;
 /// Arrival tolerance of the tug, as a share of the tug height: well inside the free/engaged margin.
-const TUG_TOL_FRAC: f64 = 0.05;
+pub(crate) const TUG_TOL_FRAC: f64 = 0.05;
 /// The tag's half extents come from one partial view (biased toward the camera) and a holding grasp can
 /// nudge the bottle: the cap is searched this much wider than them.
-const SEARCH_WIDEN: f64 = 1.5;
+pub(crate) const SEARCH_WIDEN: f64 = 1.5;
 
 /// Uniform-disc effective radius of the bottle base.
 pub fn disc_radius_m(body_radius_m: f64) -> f64 {
@@ -894,7 +894,7 @@ impl Unscrew {
     }
 }
 
-fn motion(o: Option<&Outcome>) -> Option<(bool, bool)> {
+pub(crate) fn motion(o: Option<&Outcome>) -> Option<(bool, bool)> {
     match o.map(|o| &o.result) {
         Some(PrimitiveResult::Motion { reached, stalled }) => Some((*reached, *stalled)),
         _ => None,
