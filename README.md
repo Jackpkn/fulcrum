@@ -1,81 +1,83 @@
 # Fulcrum
 
-**Fulcrum** lets any vision-language model or coding agent (Claude Code, Antigravity, Cursor, Gemini, GPT, or local models) control a robot arm through simple MCP tools while a fast Rust/C11 engine handles 3D perception, collision checking, tracking, and 1 kHz torque control locally.
+Fulcrum lets an AI model or coding agent (Claude Code, Antigravity, Cursor, Gemini, or GPT) control a robot arm through simple MCP tools, while a fast Rust and C engine runs 3D vision, collision checking, memory, and 1,000 Hz motor control locally.
 
-The VLM decides *what* to do. Fulcrum handles *how* to move safely without hitting anything.
+The AI decides what needs to happen (for example, "pick up the mug and put it on the plate"). Fulcrum handles how to move the arm without hitting clutter, dropping the object, or guessing.
 
----
+## How It Works
 
-## Why Fulcrum Exists
+### 1. How the AI talks to the robot (MCP and shared memory)
 
-Large VLMs are great at understanding messy scenes ("put the wide black bowl in the bottom drawer and shut it") and terrible at 1,000 Hz motor control and millimeter geometry.
+The AI never controls robot motors or joint angles directly. It connects over standard MCP tools in [agent/mcp_server.py](agent/mcp_server.py), [agent/bimanual_mcp.py](agent/bimanual_mcp.py), and [agent/libero_mcp.py](agent/libero_mcp.py):
 
-Fulcrum splits the work cleanly into three layers:
+- `capture_view` and `observe_world` show live camera images and 3D scene state.
+- `tag_object` lets the AI name an unknown cluster (`[1]`, `[2]`, ...) as `mug`, `plate`, or `drawer`.
+- Skill tools (`pick`, `place`, `carry`, `stack`, `flip`, `push`, `pour`, `pull_articulated`, `press`, `insert`, `bimanual_parallel`, `bimanual_handoff`, `bimanual_coupled_carry`) tell the robot what action to perform.
+- `get_trace` and `emergency_stop` inspect execution logs or stop the arm immediately.
 
-1. **System 3 — Any Frozen VLM (0.1–2 Hz over MCP):** Looks at live overhead + wrist images with numbered `[1], [2], ...` Set-of-Mark badges, reads plain 3D scene facts (`alphabet_soup INSIDE basket`, `GRIPPER: EMPTY / OPEN`), tags objects once, and sends high-level skill plans (`carry`, `stack`, `flip`, `push`, `pour`, `pull_articulated`, `press`, `insert`, `execute_plan`).
-2. **System 2 — Physical & Episodic Memory (60–200 Hz, Rust + C11/NEON over POSIX `mmap`):** Fuses calibrated multi-camera RGB-D (`agentview` + `wrist_cam`) into robot-free 3D point clouds with zero simulator ground-truth peeking. Splits touching objects across height cliffs and color plateaus, extracts 3D non-convex affordances (open cavities/rims, side handles, curved C-arc medial spines, wide thin-lip plate bevels, crumpled cloth ridges), tracks every tagged object with a 3D topple-invariant shape + RGB + contrast signature (`visual_sig`), and preserves object permanence across closed drawers and opaque containers (`STORED_INSIDE`).
-3. **System 1 — 1 kHz Manipulation Kernel (Rust + C11/NEON + MuJoCo C-API / Physical Hardware):** Extracts exact robot link capsules (including wide wrist housings, palms, and sliding fingers), plans lateral C11/NEON obstacle detours (`BlockedBy` + auto-park-aside), refines final grasps with closed-loop `wrist_cam` depth servoing and spiral insertion search, runs 1 kHz operational-space torque control (single-arm or dual-arm bimanual), and enforces hardware velocity/heartbeat/drop-proof park guards.
+Instead of slow HTTP or WebSocket calls between processes, commands and sensor state pass through zero-copy POSIX shared memory (`crates/fulcrum-shm`) with lock-free ring buffers and SeqLocks.
 
-### Hard Rules Built Into the Code
-- **No silent fallbacks or fake defaults.** If a path is blocked, tracking is lost, jaws close on empty air (`GripperEmpty`), a stack would tip (`UnstableStack`), or a direction vector is invalid (`InvalidTarget`), Fulcrum stops and returns an explicit `SafetyFault`.
-- **No hardcoded robot or table dimensions.** Joint count (`1..=8` DoF), link capsules, kinematic reach, finger opening limits, camera lists, and table height are discovered live from `mjModel` and depth data.
-- **No HTTP, WebSocket, or UDP on the robot control bus.** Processes talk over a zero-copy POSIX shared-memory blackboard (`libfulcrum_shm`) with sub-millisecond reads.
+### 2. How the robot sees and remembers (`crates/fulcrum-memory`)
 
----
+Camera depth frames are turned into clean 3D object clusters with C11 and ARM64 NEON kernels (`crates/fulcrum-simd`) without peeking at simulator ground-truth names. `WorldMemory` maintains four kinds of live working memory while a task runs:
 
-## Repo Layout
+- **Object memory (`ObjectRegistry` and `LiveDisturbanceTracker`):** Stores every tagged object's pose, size, visibility (`Visible`, `Occluded`, `HeldByGripper`, `TrackingLost`), and an 8-number shape-and-color fingerprint. If a human bumps, slides, or knocks an object over mid-task, the tracker finds it again automatically without waking the AI. If an object vanishes past its timeout, it marks `TrackingLost` and refuses to grab empty air.
+- **3D space and shadow memory (`SparseEsdf` and `VisibilityGrid`):** Tracks which 3D grid voxels belong to which object and where the table surface is. Hidden areas behind boxes or inside shelves are kept off-limits until another camera (such as the wrist camera) sees inside and proves that space is empty.
+- **Grip memory (`SkillCache`):** Remembers per object class what grip force worked, preferred grasp style, and past successes, slips, or jams.
+- **Recent event log (`EpisodicDeltaLog`):** Records physical changes (disturbances, slips, task completion) so `observe_world` reports what changed since the last check.
 
-```text
-crates/
-  fulcrum-types/    C-compatible structs, ObjectSlot (track_id + visual_sig), SafetyFault
-  fulcrum-simd/     C11 + ARM64 NEON SIMD capsule-vs-cloud, OBB, and depth-unproject kernels
-  fulcrum-shm/      Zero-copy POSIX mmap SeqLock + lock-free SPSC ring buffers
-  fulcrum-memory/   Multi-view RGB-D clustering, 3D affordances, SparseEsdf, SkillCache, 3D re-ID
-  fulcrum-control/  1 kHz torque controller, swept CCD, RRT-Connect, blocker clearing, skills
-  fulcrum-mujoco/   Direct MuJoCo C-API backend (mj_bridge.c) + `fulcrum_daemon` binary
-agent/
-  shm_client.py     Zero-copy Python ctypes client for POSIX shared memory
-  mcp_server.py     Stdio MCP server exposing single-arm, bimanual, and LIBERO tools
-  bimanual_mcp.py   Dual-arm parallel, cross-workspace handoff, and coupled level carry over SHM
-  libero_mcp.py     LIBERO-Long / LIBERO-100 MCP tool session
-  platforms/        Unified PlatformAdapter (`FulcrumShmAdapter`, `LiberoAdapter`, `YcbRealAdapter`,
-                    `HardwareRgbdArmAdapter`, `ycb_assets`, `affordance_grasps`, `wrist_servo`,
-                    `planner_bridge`, NEON `arm_collision`)
-  episodic_memory.py     Object permanence across closed containers (`STORED_INSIDE`) & demo rule inference
-  scene_predicates.py    3D CONTAINMENT (`INSIDE`/`ON`/`BESIDE`/`ON_TABLE`/`HELD`) & stateless snapshots
-  async_orchestrator.py  Event-driven async planner + delayed-plan reconciliation + fault flush
-  plan_versioning.py     World-state plan stamps (pose + held/containment) and stale-plan detection
-  benchmark_runner.py    Autonomous frozen-VLM Sync vs. Async benchmark harness (CSV + JSON)
-  parallel_libero.py     Multi-CPU `spawn` worker pool + MCP tool-surface bridge (`--workers`, `--via-mcp`)
-  benchmark_stats.py     Per-task / aggregate success with Wilson intervals + contact-safety columns
-  binomial_stats.py      Wilson score intervals and binomial tallies
-  providers.py      Model-agnostic VLM clients (`agy`, OpenAI-compat, Anthropic, Gemini / Vertex)
-  agy_provider.py   Persistent warm Antigravity (`agy`) CLI provider (zero cold-boot overhead)
-  rsi/              Strategy + AST-validated composite skill evolution (`code_rsi.py`,
-                    `ycb_microbench.py`, statistical Wilson retention `acceptance.py`)
-  video_recorder.py Async 1.0x real-time H.264 MP4 recorder + live preview publisher
-scripts/
-  install_mcp.py    One-command MCP config generator/installer for Claude Code, Antigravity, Cursor
-```
+### 3. How the robot plans and moves safely (`crates/fulcrum-control`)
 
----
+Every command passes through `ManipulationKernel`, which checks safety before and during motion:
 
-## Quick Start
+- **Check before moving:** Skills like `carry` check reachability and clearance at both the grasp and drop poses before sending motor torques. If a pose cannot be reached (`UnreachablePose`) or another object blocks the path (`BlockedBy`), the skill stops cleanly with a fault instead of crashing into the scene.
+- **Orientation and grasp selection:** `pick` rotates the gripper to fit the object's live orientation, switches to rim grasps or wide scoops for bowls and plates, or uses thin-pinch grasps for flat tools.
+- **Whole-arm path planning (`planner.rs`):** Multi-start inverse kinematics and bidirectional RRT-Connect plan paths for every arm link, the wrist housing, the fingers, and whatever payload is being carried.
+- **Continuous collision checking (`swept.rs`):** Checks swept capsules along motion segments so thin obstacles cannot slip between time steps.
+- **1,000 Hz torque controller and brake shield (`fabric.rs` and `shield.rs`):** Every millisecond, the controller computes smooth joint torques while pushing the elbow away from obstacles. Before applying any torque tick, the safety shield checks if the arm can still brake to a full stop without hitting anything; if not, it applies braking immediately.
+- **Sense of touch without an F/T sensor (`observer.rs`):** A generalized-momentum observer estimates external forces from joint motion and motor torques so the arm can feel table touchdown, drawer end stops, jams, and object slip.
 
-### 1. Build and Test the Rust/C11 Kernel
+### 4. Skills and two-arm manipulation
+
+All physical skills run closed-loop inside `crates/fulcrum-control/src/skills/`:
+
+- **Single-arm skills:** `pick`, `place`, `carry` (verifies the object actually landed stably after release), `stack`, `flip`, `push`, `pour`, `pull_articulated`, `press`, `insert`, and optional blocker clearing (`rearrange.rs`).
+- **Two-arm bottle opening (`unscrew.rs` and `agent/platforms/two_arm_grasp.py`):** One arm holds the bottle steady with enough preload to keep it from spinning while the second arm pinches the cap, twists in wrist-joint cycles, ratchets back cleanly within joint limits, and lifts the cap once the threads run out.
+
+### 5. Simulators and backends (`crates/fulcrum-mujoco` and `agent/`)
+
+`fulcrum_daemon` wraps MuJoCo directly in C and Rust (`crates/fulcrum-mujoco`), supporting the 7-DoF Franka Panda, 6-DoF UR6, and capsule arms across built-in scenes (`benchmark`, `arena`, `stack`, `flip`, `blocker`).
+
+Python adapters under `agent/` wrap external simulation suites and datasets for testing and recording: LIBERO (`libero_adapter.py`), scanned YCB objects (`ycb_real_adapter.py`), bottle unscrewing (`ycb_bottle.py`), RoboCasa (`robocasa_adapter.py`), cloth folding (`cloth_real`), and real RGB-D object detection (`real_rgbd_eval.py`).
+
+## Demos
+
+Recorded runs and evaluation artifacts in `videos/`:
+
+- **LIBERO-Long (`libero_10`, all 10 tasks):** Full 10-task reel in [videos/fulcrum_libero_long_10of10_reel.mp4](videos/fulcrum_libero_long_10of10_reel.mp4), plus individual Claude MCP runs in [videos/claude_libero10_task0.mp4](videos/claude_libero10_task0.mp4) through [videos/claude_libero10_task9.mp4](videos/claude_libero10_task9.mp4), fast real-time pick-and-place in [videos/libero_10_task_0_fast_1x.mp4](videos/libero_10_task_0_fast_1x.mp4), and rim-grasp bowl placement in [videos/libero_10_task_3_rim_async_1x.mp4](videos/libero_10_task_3_rim_async_1x.mp4).
+- **Pure RGB-D tabletop benchmark (`fulcrum_daemon`):** Open-world depth cluster discovery, tagging, push, drawer pull, pour, and rotated pick in [videos/fulcrum_panda_rgbd_benchmark.mp4](videos/fulcrum_panda_rgbd_benchmark.mp4).
+- **Scanned YCB objects (`plate`, `banana`, `orange`):** Concentric ceramic plate stacking, curved banana waist grasping, and zero-drop orange placement in [videos/ycb_real_plate_stack_banana_orange_1x.mp4](videos/ycb_real_plate_stack_banana_orange_1x.mp4) and pivot plate stacking in [videos/pivot_plate_stack_s1_70.mp4](videos/pivot_plate_stack_s1_70.mp4).
+- **Two-arm bottle opening:** Dual-arm cap unscrewing and set-down in [videos/open_bottle/two_arm_success.mp4](videos/open_bottle/two_arm_success.mp4) and autonomous VLM run in [videos/open_bottle/two_arm_vlm_sonnet.mp4](videos/open_bottle/two_arm_vlm_sonnet.mp4).
+- **Thin tool pinching:** Thin knife and screwdriver picks in [videos/thin_pinch/knife_thin_pinch.mp4](videos/thin_pinch/knife_thin_pinch.mp4) and [videos/thin_pinch/screwdriver_pick.mp4](videos/thin_pinch/screwdriver_pick.mp4).
+- **Cloth folding:** Skirt folding simulation in [videos/fold_skirt_seed0.mp4](videos/fold_skirt_seed0.mp4) and real garment folding metrics in [videos/cloth_real/summary.json](videos/cloth_real/summary.json).
+- **LIBERO-90 sample runs & real RGB-D detection:** Mixed task clips in [videos/libero90_mcp_17/all.mp4](videos/libero90_mcp_17/all.mp4) (results in [videos/libero90_mcp_17/results.csv](videos/libero90_mcp_17/results.csv)) and HOPE/YCB-V depth detection summaries in [videos/real_rgbd/hope_summary.json](videos/real_rgbd/hope_summary.json) and [videos/real_rgbd/ycbv_summary.json](videos/real_rgbd/ycbv_summary.json).
+
+## Getting Started
+
+### 1. Build and test the Rust engine
 
 ```bash
 cargo build --release
 cargo test --release --workspace -- --test-threads=4
 ```
 
-### 2. Run the Python Test Suite
+### 2. Run the Python test suite
 
 ```bash
 PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m pytest agent/tests -v
 ```
 
-### 3. Start the 1 kHz Daemon (Pure RGB-D Depth Mode by Default)
+### 3. Start the 1 kHz robot daemon
 
 ```bash
 ./target/release/fulcrum_daemon \
@@ -86,34 +88,34 @@ PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m pytest agent/tests -v
   --export-xml /tmp/fulcrum_scene.xml
 ```
 
-Flags:
+Useful flags:
 - `--robot panda | ur6 | capsule`
 - `--scene benchmark | arena | stack | flip | blocker`
-- `--perception rgbd | oracle` (default: `rgbd`, calibrated depth raycast with zero ground-truth peeking)
-- `--start-untagged` / `--randomize-seed <N>`
+- `--perception rgbd | oracle` (`rgbd` uses calibrated depth raycasting with no ground-truth peeking)
+- `--start-untagged` and `--randomize-seed <N>`
 
-Watch live at 60 FPS on macOS:
+To watch the simulation live at 60 FPS on macOS:
 
 ```bash
 PYTHONPATH=. .venv/bin/mjpython -m agent.live_viewer \
   --shm-path /tmp/fulcrum_bus.shm --xml-path /tmp/fulcrum_scene.xml
 ```
 
-### 4. Connect Claude Code, Antigravity, or Cursor in One Command
+### 4. Connect an MCP client
 
-Print the ready-to-paste MCP config:
+Print the MCP server entry for Claude Code, Antigravity, or Cursor:
 
 ```bash
 python3 scripts/install_mcp.py --client claude
 ```
 
-Or install it directly into your client config (`claude`, `antigravity`, or `cursor`):
+Or write it straight into your client config:
 
 ```bash
 python3 scripts/install_mcp.py --client antigravity --write
 ```
 
-### 5. Run the Autonomous Frozen-VLM Benchmark (Sync vs. Async)
+### 5. Run the LIBERO benchmark
 
 ```bash
 PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m agent.benchmark_runner \
@@ -123,26 +125,6 @@ PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m agent.benchmark_runner \
   --modes async \
   --workers 2 \
   --via-mcp \
-  --backend agy \
-  --model gemini-4-neon-low \
+  --backend claude-cli \
   --out-dir benchmarks
 ```
-
-Results are written incrementally as normalized RFC 4180 CSV and JSON under `benchmarks/`: one row per
-(task, init state, mode) episode plus a `_summary.csv` with per-task and aggregate success rates and
-Wilson intervals (`--confidence`, default `0.95`). Pass `--workers N` to run LIBERO episodes in parallel
-across `N` isolated CPU worker processes and `--via-mcp` to route every view/tag/skill through `LiberoMcpSession`.
-
----
-
-## Verified Results
-
-All numbers below come from live runs on Apple Silicon (no mocked physics):
-
-- **Rust 1 kHz physics, affordance & memory suite:** **29 / 29 passing** (open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring, bimanual cross-arm swept guard).
-- **Python cross-process, hardware safety, bimanual, real-YCB & RSI suite:** **22 / 22 passing** (sub-ms POSIX SHM reads, dual-daemon `bimanual_parallel` execution & corridor conflict refusal, hardware joint-speed/heartbeat/drop-proof park guards, closed-container `STORED_INSIDE` permanence + demo sorting rule inference, lateral detour planning, AST-sandboxed executable composite skill RSI, real scanned YCB `google_16k` concentric plate stacking + curved banana waist grasping + rolling orange zero-drop containment, 3D containment predicates, 0–90° `SO(3)` wrist tilt, delayed-plan reconciliation, warm `agy` CLI provider).
-- **Real 3D Laser-Scanned YCB (`google_16k`) Manipulation + Robota-RSI Consolidation (pure RGB-D, zero ground-truth peeking):** Verified across multi-seed random spawns/rotations on official Yale-CMU-Berkeley textured 3D scans (`029_plate` ×2 concentric ceramic nesting with `6.9–35.0 mm` XY alignment & closed-loop RGB-D hover centering, `011_banana` medial-spine waist grasping where the OBB center sits `32.4 mm` in empty air, and `017_orange` zero-drop dish touchdown at `0.0–0.1 mm/s` residual roll), raising consolidated composite skill success from **`0%` (`v0`) -> `100%` (`v1`)** (`videos/ycb_real_plate_stack_banana_orange_1x.mp4`).
-- **Official `LIBERO-Long` (`libero_10`) with pure multi-view RGB-D perception:** **10 / 10 tasks verified (`env.check_success() == True`)**, including automatic 3D cavity/rim-grasp detection, complementary `agentview` + `wrist_cam` occlusion fusion, closed-loop `wrist_cam` XY servoing, and C11/NEON swept wrist-capsule clearance checks. Combined 10-task reel in `videos/fulcrum_libero_long_10of10_reel.mp4` and 1.0× real-time runs in `videos/libero_10_task_0_fast_1x.mp4` and `videos/libero_10_task_3_rim_async_1x.mp4`.
-- **Autonomous Frozen-VLM on unseen `LIBERO-Long` `seed=1` (zero human help):**
-  - Warm **`agy:gemini-4-neon-low`** solved **4 / 4 (`100%`)** unseen `LIBERO-Long` `seed=1` tasks (`Tasks 0, 1, 4, 5`) end-to-end (`official_check_success == True`), including `Task 4` where `yellow_white_mug` touches `plate` on spawn.
-  - On jointly solved multi-object episodes, **Async** cut wall-clock latency by **1.34×–1.61×** and VLM tokens by **50.9%–57.6%** (`Task 0` on `gemini-4-argon`: `2` calls / `7,951` tokens -> `1` call / `3,905` tokens; `Task 1` on `gemini-3-flash-preview`: `39.4 s` / `9,495` tokens -> `24.5 s` / `4,029` tokens).
