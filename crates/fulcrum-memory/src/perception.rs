@@ -9,7 +9,11 @@
 //! and real Intel RealSense / ZED cameras — also exported via C-ABI (`libfulcrum_memory.dylib`).
 
 use crate::ObservedCluster;
-use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA, unproject_depth_mask_robot};
+use crate::affordance::{ClusterAffordanceC, analyze_cluster_affordance};
+use fulcrum_simd::{
+    CapsuleSetSoA, DepthCameraSpec, PointCloudSoA, cloud_capsules_min_dist,
+    unproject_depth_mask_robot,
+};
 use std::collections::{HashMap, VecDeque};
 
 /// Tuning parameters derived from sensor spacing (zero hardcoded scene geometry).
@@ -73,6 +77,31 @@ pub fn estimate_table_z(cloud: &PointCloudSoA, bin_size_m: f32) -> Option<f32> {
     if n > 0 { Some((sum / n as f64) as f32) } else { Some(lo + 0.5 * bin) }
 }
 
+/// Yaw in `[0, pi/2)` minimizing the XY bounding-rectangle area of `pts` (coarse 3° sweep, then
+/// 0.25° refinement). A rectangle's area is periodic in a quarter turn, so this range is complete.
+fn min_area_rect_yaw(pts: &[[f32; 3]], mx: f64, my: f64) -> f64 {
+    let area = |yaw: f64| {
+        let (s, c) = yaw.sin_cos();
+        let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for p in pts {
+            let (dx, dy) = (p[0] as f64 - mx, p[1] as f64 - my);
+            let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
+            (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
+        }
+        (u1 - u0) * (v1 - v0)
+    };
+    let best_in = |lo: f64, step: f64, n: usize| {
+        (0..n)
+            .map(|i| lo + step * i as f64)
+            .min_by(|a, b| area(*a).total_cmp(&area(*b)))
+            .unwrap_or(0.0)
+    };
+    let coarse_step = 3f64.to_radians();
+    let coarse = best_in(0.0, coarse_step, 30);
+    let fine_step = 0.25f64.to_radians();
+    best_in(coarse - coarse_step, fine_step, 25)
+}
+
 /// Fit an oriented 3D bounding box (centroid, 2D PCA yaw quaternion, half-extents) to `pts`.
 /// Applies physically grounded tabletop completion down to `table_z` when single-view depth
 /// only sees an object's top/side surfaces.
@@ -109,10 +138,14 @@ pub fn fit_oriented_cluster(
         cyy += dy * dy;
     }
     let diff = cxx - cyy;
-    let yaw = if (diff * diff + 4.0 * cxy * cxy).sqrt() > 1e-6 * n {
+    let spread = (diff * diff + 4.0 * cxy * cxy).sqrt();
+    let trace = cxx + cyy;
+    // PCA yaw is only defined for an elongated footprint; for near-isotropic ones (squares,
+    // cylinders) it fits sensor noise, so fall back to the minimum-area bounding rectangle.
+    let yaw = if trace > 1e-12 && spread > 0.25 * trace {
         0.5 * (2.0 * cxy).atan2(diff)
     } else {
-        0.0
+        min_area_rect_yaw(pts, mx, my)
     };
     let (sy, cy) = yaw.sin_cos();
 
@@ -154,16 +187,377 @@ pub fn fit_oriented_cluster(
         half_extents: [hx, hy, hz],
         quat: Some(quat),
         point_count: pts.len() as u32,
+        mean_rgb: None,
     })
 }
 
-/// Extract disconnected 3D foreground object clusters above `table_z` via fast 26-neighbor voxel BFS.
+/// Project one 3D point into calibrated `(H, W, 3)` RGB image and return normalized `[r, g, b]`.
+#[inline]
+fn sample_point_rgb(p: [f32; 3], rgb_u8: &[u8], cam: &DepthCameraSpec) -> Option<[f32; 3]> {
+    let w = cam.width.max(0) as usize;
+    let h = cam.height.max(0) as usize;
+    if w == 0 || h == 0 || rgb_u8.len() < w * h * 3 {
+        return None;
+    }
+    let y_sign = if cam.z_sign < 0.0 { -1.0f32 } else { 1.0f32 };
+    let r = cam.cam_rot;
+    let t = cam.cam_pos;
+    let dx = p[0] - t[0];
+    let dy = p[1] - t[1];
+    let dz = p[2] - t[2];
+    let xc = r[0] * dx + r[3] * dy + r[6] * dz;
+    let yc = r[1] * dx + r[4] * dy + r[7] * dz;
+    let zc = r[2] * dx + r[5] * dy + r[8] * dz;
+    let d = cam.z_sign * zc;
+    if d <= 0.04 {
+        return None;
+    }
+    let u = (cam.fx * (xc / d) + cam.cx).round() as i32;
+    let v = (y_sign * cam.fy * (yc / d) + cam.cy).round() as i32;
+    if u >= 0 && u < cam.width && v >= 0 && v < cam.height {
+        let off = ((v as usize) * w + (u as usize)) * 3;
+        Some([
+            rgb_u8[off] as f32 / 255.0,
+            rgb_u8[off + 1] as f32 / 255.0,
+            rgb_u8[off + 2] as f32 / 255.0,
+        ])
+    } else {
+        None
+    }
+}
+
+/// Project 3D cluster points back into a calibrated `(H, W, 3)` RGB image to compute
+/// mean normalized color `[r, g, b]` AND internal chromatic std-dev `rgb_std` for appearance re-ID.
+pub fn sample_cluster_rgb_stats(
+    pts: &[[f32; 3]],
+    rgb_u8: &[u8],
+    cam: &DepthCameraSpec,
+) -> Option<([f32; 3], f32)> {
+    if pts.is_empty() {
+        return None;
+    }
+    let mut samples = Vec::with_capacity(pts.len());
+    let (mut sr, mut sg, mut sb) = (0.0f64, 0.0f64, 0.0f64);
+    for &p in pts {
+        if let Some(c) = sample_point_rgb(p, rgb_u8, cam) {
+            sr += c[0] as f64;
+            sg += c[1] as f64;
+            sb += c[2] as f64;
+            samples.push(c);
+        }
+    }
+    if samples.is_empty() {
+        return None;
+    }
+    let n = samples.len() as f64;
+    let mean = [(sr / n) as f32, (sg / n) as f32, (sb / n) as f32];
+    let var = samples
+        .iter()
+        .map(|c| {
+            ((c[0] - mean[0]).powi(2) + (c[1] - mean[1]).powi(2) + (c[2] - mean[2]).powi(2))
+                as f64
+                / 3.0
+        })
+        .sum::<f64>()
+        / n;
+    Some((mean, (var.sqrt() as f32).clamp(0.0, 1.0)))
+}
+
+/// Project 3D cluster points back into a calibrated `(H, W, 3)` RGB image to compute
+/// mean normalized color `[r, g, b]` in `[0.0, 1.0]` for appearance-aware global re-ID.
+pub fn sample_cluster_rgb(
+    pts: &[[f32; 3]],
+    rgb_u8: &[u8],
+    cam: &DepthCameraSpec,
+) -> Option<[f32; 3]> {
+    sample_cluster_rgb_stats(pts, rgb_u8, cam).map(|(m, _)| m)
+}
+
+/// Split two touching same-height objects of distinct color (e.g. a red can pressed flush against
+/// a blue can with 0 mm gap) across sharp 2D XY column-color boundaries, while preserving single
+/// two-tone objects (e.g. a half-yellow/half-white mug) by requiring every split sub-cluster to have
+/// full standalone 2D object thickness (`2 * min_he >= 4.8 cm`) and side-by-side separation.
+fn split_touching_color_plateaus(
+    comp_pts: &[[f32; 3]],
+    table_z: f32,
+    _cell: f32,
+    min_cluster_pts: usize,
+    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+) -> Vec<Vec<[f32; 3]>> {
+    let Some((rgb_u8, cam)) = rgb_cam else {
+        return vec![comp_pts.to_vec()];
+    };
+    let Some(whole) = fit_oriented_cluster(comp_pts, table_z) else {
+        return vec![comp_pts.to_vec()];
+    };
+    if 2.0 * whole.half_extents[0].max(whole.half_extents[1]) < 0.096 {
+        return vec![comp_pts.to_vec()];
+    }
+
+    let col_cell = 0.010f32;
+    let inv_col = 1.0 / col_cell;
+    let mut cols: HashMap<(i32, i32), ([f32; 3], u32, Vec<[f32; 3]>)> = HashMap::new();
+    for &p in comp_pts {
+        let Some(rgb) = sample_point_rgb(p, rgb_u8, cam) else {
+            return vec![comp_pts.to_vec()];
+        };
+        let key = ((p[0] * inv_col).floor() as i32, (p[1] * inv_col).floor() as i32);
+        let entry = cols.entry(key).or_insert(([0.0; 3], 0, Vec::new()));
+        entry.0[0] += rgb[0];
+        entry.0[1] += rgb[1];
+        entry.0[2] += rgb[2];
+        entry.1 += 1;
+        entry.2.push(p);
+    }
+    if cols.len() < 10 {
+        return vec![comp_pts.to_vec()];
+    }
+    for v in cols.values_mut() {
+        let inv = 1.0 / (v.1.max(1) as f32);
+        v.0[0] *= inv;
+        v.0[1] *= inv;
+        v.0[2] *= inv;
+    }
+
+    let color_dist = |a: [f32; 3], b: [f32; 3]| -> f32 {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+
+    let mut visited: HashMap<(i32, i32), bool> = HashMap::with_capacity(cols.len());
+    let mut parts: Vec<(Vec<[f32; 3]>, [f32; 3])> = Vec::new();
+    let mut q = VecDeque::new();
+    for &start in cols.keys() {
+        if visited.contains_key(&start) {
+            continue;
+        }
+        visited.insert(start, true);
+        q.push_back(start);
+        let mut pts = Vec::new();
+        let mut rgb_acc = [0.0f64; 3];
+        let mut col_cnt = 0usize;
+        while let Some(k) = q.pop_front() {
+            let (ck, _, ref k_pts) = cols[&k];
+            pts.extend_from_slice(k_pts);
+            rgb_acc[0] += ck[0] as f64;
+            rgb_acc[1] += ck[1] as f64;
+            rgb_acc[2] += ck[2] as f64;
+            col_cnt += 1;
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let nb = (k.0 + dx, k.1 + dy);
+                if visited.contains_key(&nb) {
+                    continue;
+                }
+                if let Some(&(cnb, _, _)) = cols.get(&nb)
+                    && color_dist(ck, cnb) <= 0.28
+                {
+                    visited.insert(nb, true);
+                    q.push_back(nb);
+                }
+            }
+        }
+        let inv = 1.0 / (col_cnt.max(1) as f64);
+        parts.push((
+            pts,
+            [(rgb_acc[0] * inv) as f32, (rgb_acc[1] * inv) as f32, (rgb_acc[2] * inv) as f32],
+        ));
+    }
+
+    let min_sub_pts = (min_cluster_pts * 4).max(32);
+    let major: Vec<(Vec<[f32; 3]>, [f32; 3])> = parts
+        .into_iter()
+        .filter(|(pts, _)| pts.len() >= min_sub_pts)
+        .collect();
+    if major.len() < 2 {
+        return vec![comp_pts.to_vec()];
+    }
+
+    let mut fitted = Vec::with_capacity(major.len());
+    for (pts, mean_c) in &major {
+        let Some(cl) = fit_oriented_cluster(pts, table_z) else {
+            return vec![comp_pts.to_vec()];
+        };
+        // Guard against splitting a single two-tone mug/box in half while allowing elongated
+        // curved fruit (e.g. 19 cm yellow banana touching a 26 cm plate rim) to separate cleanly.
+        let min_span = 2.0 * cl.half_extents[0].min(cl.half_extents[1]);
+        let max_span = 2.0 * cl.half_extents[0].max(cl.half_extents[1]);
+        if min_span < 0.036 || (max_span / min_span.max(1e-4)) > 3.4 {
+            return vec![comp_pts.to_vec()];
+        }
+        fitted.push((cl, *mean_c));
+    }
+    for i in 0..fitted.len() {
+        for j in (i + 1)..fitted.len() {
+            let (ref a, ca) = fitted[i];
+            let (ref b, cb) = fitted[j];
+            let dist_xy = (a.centroid[0] - b.centroid[0]).hypot(a.centroid[1] - b.centroid[1]);
+            let r_a = 0.5 * (a.half_extents[0] + a.half_extents[1]);
+            let r_b = 0.5 * (b.half_extents[0] + b.half_extents[1]);
+            if dist_xy < 0.76 * (r_a + r_b) || color_dist(ca, cb) < 0.25 {
+                return vec![comp_pts.to_vec()];
+            }
+        }
+    }
+    major.into_iter().map(|(pts, _)| pts).collect()
+}
+
+/// Split a 3D connected component when two side-by-side objects of sharply different heights
+/// physically touch (e.g. a tall mug resting against a flat plate rim), while keeping concentric
+/// open containers (tall rim surrounding a low interior floor) and small protrusions (mug handles)
+/// intact as a single cluster.
+fn split_side_by_side_height_regimes(
+    comp_pts: &[[f32; 3]],
+    table_z: f32,
+    cell: f32,
+    min_cluster_pts: usize,
+) -> Vec<Vec<[f32; 3]>> {
+    let col_cell = cell.max(0.010);
+    let inv_col = 1.0 / col_cell;
+    let mut cols: HashMap<(i32, i32), (f32, Vec<[f32; 3]>)> = HashMap::new();
+    let mut z_peak = table_z;
+    for &p in comp_pts {
+        let key = ((p[0] * inv_col).floor() as i32, (p[1] * inv_col).floor() as i32);
+        let entry = cols.entry(key).or_insert((f32::MIN, Vec::new()));
+        if p[2] > entry.0 {
+            entry.0 = p[2];
+        }
+        entry.1.push(p);
+        if p[2] > z_peak {
+            z_peak = p[2];
+        }
+    }
+    let h_peak = z_peak - table_z;
+    if h_peak < 0.050 || cols.len() < 8 {
+        return vec![comp_pts.to_vec()];
+    }
+
+    let cliff_dz = (0.42 * h_peak).max(0.030);
+    let mut visited: HashMap<(i32, i32), bool> = HashMap::with_capacity(cols.len());
+    let mut raw_parts: Vec<Vec<[f32; 3]>> = Vec::new();
+    let mut q = VecDeque::new();
+
+    for &start in cols.keys() {
+        if visited.contains_key(&start) {
+            continue;
+        }
+        visited.insert(start, true);
+        q.push_back(start);
+        let mut pts = Vec::new();
+        while let Some(k) = q.pop_front() {
+            let (zk, ref k_pts) = cols[&k];
+            pts.extend_from_slice(k_pts);
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let nb = (k.0 + dx, k.1 + dy);
+                if visited.contains_key(&nb) {
+                    continue;
+                }
+                if let Some(&(znb, _)) = cols.get(&nb)
+                    && (zk - znb).abs() <= cliff_dz
+                {
+                    visited.insert(nb, true);
+                    q.push_back(nb);
+                }
+            }
+        }
+        raw_parts.push(pts);
+    }
+
+    let min_sub_pts = (min_cluster_pts * 4).max(32);
+    let mut major: Vec<Vec<[f32; 3]>> = Vec::new();
+    let mut minor: Vec<Vec<[f32; 3]>> = Vec::new();
+    for part in raw_parts {
+        if part.len() >= min_sub_pts {
+            major.push(part);
+        } else {
+            minor.push(part);
+        }
+    }
+    if major.len() < 2 {
+        return vec![comp_pts.to_vec()];
+    }
+
+    // Reabsorb tiny boundary/rim fragments into their nearest major XY sub-cluster.
+    let centroids_xy: Vec<[f32; 2]> = major
+        .iter()
+        .map(|pts| {
+            let n = pts.len() as f32;
+            let sx: f32 = pts.iter().map(|p| p[0]).sum();
+            let sy: f32 = pts.iter().map(|p| p[1]).sum();
+            [sx / n, sy / n]
+        })
+        .collect();
+    for frag in minor {
+        for p in frag {
+            let mut best = 0usize;
+            let mut best_d2 = f32::MAX;
+            for (i, c) in centroids_xy.iter().enumerate() {
+                let d2 = (p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best = i;
+                }
+            }
+            major[best].push(p);
+        }
+    }
+
+    // Validate every sub-cluster has standalone object span (>= 4.5 cm) and sits side-by-side
+    // rather than concentrically inside another (protects basket/bowl/caddy interior floors).
+    let mut fitted = Vec::with_capacity(major.len());
+    for pts in &major {
+        let Some(cl) = fit_oriented_cluster(pts, table_z) else {
+            return vec![comp_pts.to_vec()];
+        };
+        let major_span = 2.0 * cl.half_extents[0].max(cl.half_extents[1]);
+        if major_span < 0.045 {
+            return vec![comp_pts.to_vec()];
+        }
+        fitted.push(cl);
+    }
+    let center_inside_obb_2d = |pt: [f32; 3], obb: &ObservedCluster| -> bool {
+        let q = obb.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+        let yaw = 2.0 * q[3].atan2(q[0]);
+        let (sy, cy) = yaw.sin_cos();
+        let dx = pt[0] - obb.centroid[0];
+        let dy = pt[1] - obb.centroid[1];
+        let lx = (dx * cy + dy * sy).abs();
+        let ly = (-dx * sy + dy * cy).abs();
+        lx <= obb.half_extents[0] + 0.015 && ly <= obb.half_extents[1] + 0.015
+    };
+    for i in 0..fitted.len() {
+        for j in (i + 1)..fitted.len() {
+            let a = &fitted[i];
+            let b = &fitted[j];
+            let dist_xy = (a.centroid[0] - b.centroid[0]).hypot(a.centroid[1] - b.centroid[1]);
+            let r_a = 0.5 * (a.half_extents[0] + a.half_extents[1]);
+            let r_b = 0.5 * (b.half_extents[0] + b.half_extents[1]);
+            if dist_xy < 0.62 * (r_a + r_b)
+                || center_inside_obb_2d(a.centroid, b)
+                || center_inside_obb_2d(b.centroid, a)
+            {
+                return vec![comp_pts.to_vec()];
+            }
+        }
+    }
+    major
+}
+
+/// Extract disconnected 3D foreground object clusters above `table_z` via fast voxel BFS.
 pub fn extract_foreground_clusters(
     cloud: &PointCloudSoA,
     table_z: f32,
     cfg: &DepthPerceptionConfig,
 ) -> Vec<ObservedCluster> {
-    let cell = (cfg.voxel_size_m * 1.45).max(0.012);
+    extract_foreground_clusters_rgb(cloud, table_z, cfg, None)
+}
+
+/// Extract disconnected 3D foreground clusters and optionally sample calibrated mean RGB color.
+pub fn extract_foreground_clusters_rgb(
+    cloud: &PointCloudSoA,
+    table_z: f32,
+    cfg: &DepthPerceptionConfig,
+    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+) -> Vec<ObservedCluster> {
+    let cell = (cfg.voxel_size_m * 1.40).max(0.009);
     let inv_cell = 1.0 / cell;
     let z_cut = table_z + cfg.table_margin_m.max(0.006);
 
@@ -219,10 +613,31 @@ pub fn extract_foreground_clusters(
         if comp_pts.len() < cfg.min_cluster_pts as usize {
             continue;
         }
-        if let Some(cl) = fit_oriented_cluster(&comp_pts, table_z) {
-            // Reject background walls/fixtures wider than 45 cm across a single axis.
-            if cl.half_extents[0] < 0.24 && cl.half_extents[1] < 0.24 && cl.half_extents[2] < 0.24 {
-                clusters.push(cl);
+        for h_pts in split_side_by_side_height_regimes(
+            &comp_pts,
+            table_z,
+            cell,
+            cfg.min_cluster_pts as usize,
+        ) {
+            for sub_pts in split_touching_color_plateaus(
+                &h_pts,
+                table_z,
+                cell,
+                cfg.min_cluster_pts as usize,
+                rgb_cam,
+            ) {
+                if sub_pts.len() < cfg.min_cluster_pts as usize {
+                    continue;
+                }
+                if let Some(mut cl) = fit_oriented_cluster(&sub_pts, table_z) {
+                    // Reject background walls/fixtures wider than 45 cm across a single axis.
+                    if cl.half_extents[0] < 0.24 && cl.half_extents[1] < 0.24 && cl.half_extents[2] < 0.24 {
+                        if let Some((rgb_u8, cam)) = rgb_cam {
+                            cl.mean_rgb = sample_cluster_rgb(&sub_pts, rgb_u8, cam);
+                        }
+                        clusters.push(cl);
+                    }
+                }
             }
         }
     }
@@ -316,16 +731,121 @@ pub struct RgbdClusterC {
     pub centroid: [f32; 3],
     pub half_extents: [f32; 3],
     pub quat_world: [f32; 4],
+    pub mean_rgb: [f32; 3],
+    pub rgb_std: f32,
     pub point_count: u32,
-    pub _pad: u32,
+    pub has_rgb: u32,
+    pub affordance: ClusterAffordanceC,
 }
 
-/// C-ABI entry point: process a single calibrated metric depth frame (+ optional 2D mask)
+/// Extract foreground clusters with rich per-cluster RGB stats and 3D concave/ridge affordances.
+fn extract_rich_clusters_c(
+    cloud: &PointCloudSoA,
+    tz: f32,
+    cfg: &DepthPerceptionConfig,
+    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+) -> Vec<RgbdClusterC> {
+    let cell = (cfg.voxel_size_m * 1.40).max(0.009);
+    let inv_cell = 1.0 / cell;
+    let z_cut = tz + cfg.table_margin_m.max(0.006);
+
+    let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+    for i in 0..cloud.len() {
+        let z = cloud.z[i];
+        if z < z_cut {
+            continue;
+        }
+        let key = (
+            (cloud.x[i] * inv_cell).floor() as i32,
+            (cloud.y[i] * inv_cell).floor() as i32,
+            (z * inv_cell).floor() as i32,
+        );
+        grid.entry(key).or_default().push(i);
+    }
+
+    let mut visited: HashMap<(i32, i32, i32), bool> = HashMap::with_capacity(grid.len());
+    let mut out = Vec::new();
+    let mut queue = VecDeque::new();
+    let mut comp_pts: Vec<[f32; 3]> = Vec::new();
+
+    for &start_key in grid.keys() {
+        if visited.contains_key(&start_key) {
+            continue;
+        }
+        visited.insert(start_key, true);
+        queue.push_back(start_key);
+        comp_pts.clear();
+
+        while let Some(k) = queue.pop_front() {
+            if let Some(indices) = grid.get(&k) {
+                for &idx in indices {
+                    comp_pts.push([cloud.x[idx], cloud.y[idx], cloud.z[idx]]);
+                }
+            }
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if dx == 0 && dy == 0 && dz == 0 {
+                            continue;
+                        }
+                        let nb = (k.0 + dx, k.1 + dy, k.2 + dz);
+                        if grid.contains_key(&nb) && !visited.contains_key(&nb) {
+                            visited.insert(nb, true);
+                            queue.push_back(nb);
+                        }
+                    }
+                }
+            }
+        }
+        if comp_pts.len() < cfg.min_cluster_pts as usize {
+            continue;
+        }
+        for h_pts in split_side_by_side_height_regimes(&comp_pts, tz, cell, cfg.min_cluster_pts as usize) {
+            for sub_pts in split_touching_color_plateaus(&h_pts, tz, cell, cfg.min_cluster_pts as usize, rgb_cam) {
+                if sub_pts.len() < cfg.min_cluster_pts as usize {
+                    continue;
+                }
+                if let Some(cl) = fit_oriented_cluster(&sub_pts, tz)
+                    && cl.half_extents[0] < 0.24
+                    && cl.half_extents[1] < 0.24
+                    && cl.half_extents[2] < 0.24
+                {
+                    let (mean_rgb, rgb_std, has_rgb) = match rgb_cam
+                        .and_then(|(rgb_u8, cam)| sample_cluster_rgb_stats(&sub_pts, rgb_u8, cam))
+                    {
+                        Some((m, s)) => (m, s, 1u32),
+                        None => ([0.0; 3], 0.0, 0u32),
+                    };
+                    let affordance = analyze_cluster_affordance(&sub_pts, tz);
+                    out.push(RgbdClusterC {
+                        centroid: cl.centroid,
+                        half_extents: cl.half_extents,
+                        quat_world: cl.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]),
+                        mean_rgb,
+                        rgb_std,
+                        point_count: cl.point_count,
+                        has_rgb,
+                        affordance,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        a.centroid[0]
+            .total_cmp(&b.centroid[0])
+            .then_with(|| a.centroid[1].total_cmp(&b.centroid[1]))
+    });
+    out
+}
+
+/// C-ABI entry point: process a single calibrated metric depth frame (+ optional RGB + optional 2D mask)
 /// directly in native Rust + C11/NEON and return discovered 3D oriented clusters + `table_z`.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn fulcrum_rgbd_extract_clusters(
     depth_m: *const f32,
+    rgb_u8: *const u8,
     mask_u8: *const u8,
     cam: *const DepthCameraSpec,
     ws_min: *const f32,
@@ -344,6 +864,11 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
         return 0;
     }
     let depth_slice = unsafe { std::slice::from_raw_parts(depth_m, n_px) };
+    let rgb_slice = if rgb_u8.is_null() {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(rgb_u8, n_px * 3) })
+    };
     let mask_slice = if mask_u8.is_null() {
         None
     } else {
@@ -361,11 +886,30 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
     }
     let empty_caps = CapsuleSetSoA::default();
     let mut cloud = PointCloudSoA::default();
-    let (tz, clusters) = perceive_from_depth_frames(
-        &[(depth_slice, mask_slice, cam_spec)],
+    unproject_depth_mask_robot(
+        depth_slice,
+        mask_slice,
+        &cam_spec,
+        cfg.ws_min,
+        cfg.ws_max,
         &empty_caps,
-        &cfg,
+        cfg.robot_pad_m,
         &mut cloud,
+    );
+    let caller_tz = if !mask_u8.is_null() && !out_table_z.is_null() {
+        let v = unsafe { *out_table_z };
+        if v.is_finite() { Some(v) } else { None }
+    } else {
+        None
+    };
+    let tz = caller_tz
+        .or_else(|| estimate_table_z(&cloud, 0.008))
+        .unwrap_or(cfg.ws_min[2]);
+    let clusters = extract_rich_clusters_c(
+        &cloud,
+        tz,
+        &cfg,
+        rgb_slice.map(|s| (s, &cam_spec)),
     );
     if !out_table_z.is_null() {
         unsafe {
@@ -375,14 +919,378 @@ pub extern "C" fn fulcrum_rgbd_extract_clusters(
     let count = clusters.len().min(max_clusters as usize);
     for (i, cl) in clusters.iter().take(count).enumerate() {
         unsafe {
-            *out_clusters.add(i) = RgbdClusterC {
-                centroid: cl.centroid,
-                half_extents: cl.half_extents,
-                quat_world: cl.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]),
-                point_count: cl.point_count,
-                _pad: 0,
-            };
+            *out_clusters.add(i) = *cl;
         }
     }
     count as i32
+}
+
+/// C-ABI multi-camera (`agentview` + `wrist_cam` + ...) 3D RGB-D fusion with live robot arm
+/// capsule subtraction (`cur_arm_caps`: `n_cur_caps * 7` floats `[ax, ay, az, bx, by, bz, rad]`).
+/// Eliminates single-camera 2.5D depth shadows while masking out robot fingers visible in wrist views.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn fulcrum_rgbd_extract_multiview(
+    depth_ptrs: *const *const f32,
+    rgb_ptrs: *const *const u8,
+    cams: *const DepthCameraSpec,
+    n_cams: u32,
+    cur_arm_caps: *const f32,
+    n_cur_caps: u32,
+    robot_pad_m: f32,
+    ws_min: *const f32,
+    ws_max: *const f32,
+    voxel_size_m: f32,
+    out_table_z: *mut f32,
+    out_clusters: *mut RgbdClusterC,
+    max_clusters: u32,
+) -> i32 {
+    if depth_ptrs.is_null() || cams.is_null() || out_clusters.is_null() || n_cams == 0 {
+        return -1;
+    }
+    let mut cfg = DepthPerceptionConfig::default();
+    if !ws_min.is_null() && !ws_max.is_null() {
+        let mn = unsafe { std::slice::from_raw_parts(ws_min, 3) };
+        let mx = unsafe { std::slice::from_raw_parts(ws_max, 3) };
+        cfg.ws_min = [mn[0], mn[1], mn[2]];
+        cfg.ws_max = [mx[0], mx[1], mx[2]];
+    }
+    if voxel_size_m > 0.002 {
+        cfg.voxel_size_m = voxel_size_m;
+    }
+    if robot_pad_m > 0.004 {
+        cfg.robot_pad_m = robot_pad_m;
+    }
+
+    let mut cur_set = CapsuleSetSoA::default();
+    if !cur_arm_caps.is_null() && n_cur_caps > 0 {
+        let s = unsafe { std::slice::from_raw_parts(cur_arm_caps, (n_cur_caps as usize) * 7) };
+        for i in 0..(n_cur_caps as usize) {
+            let b = i * 7;
+            cur_set.push([s[b], s[b + 1], s[b + 2]], [s[b + 3], s[b + 4], s[b + 5]], s[b + 6]);
+        }
+    }
+
+    let d_arr = unsafe { std::slice::from_raw_parts(depth_ptrs, n_cams as usize) };
+    let c_arr = unsafe { std::slice::from_raw_parts(cams, n_cams as usize) };
+    let r_arr = if rgb_ptrs.is_null() {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(rgb_ptrs, n_cams as usize) })
+    };
+
+    let mut cloud = PointCloudSoA::default();
+    let mut primary_rgb: Option<(&[u8], &DepthCameraSpec)> = None;
+    for idx in 0..(n_cams as usize) {
+        if d_arr[idx].is_null() {
+            continue;
+        }
+        let cam_spec = &c_arr[idx];
+        let n_px = (cam_spec.width.max(0) as usize) * (cam_spec.height.max(0) as usize);
+        if n_px == 0 {
+            continue;
+        }
+        let depth_slice = unsafe { std::slice::from_raw_parts(d_arr[idx], n_px) };
+        unproject_depth_mask_robot(
+            depth_slice,
+            None,
+            cam_spec,
+            cfg.ws_min,
+            cfg.ws_max,
+            &cur_set,
+            cfg.robot_pad_m,
+            &mut cloud,
+        );
+        if primary_rgb.is_none()
+            && let Some(rs) = r_arr
+            && !rs[idx].is_null()
+        {
+            let rgb_slice = unsafe { std::slice::from_raw_parts(rs[idx], n_px * 3) };
+            primary_rgb = Some((rgb_slice, cam_spec));
+        }
+    }
+
+    let tz = estimate_table_z(&cloud, 0.008).unwrap_or(cfg.ws_min[2]);
+    let clusters = extract_rich_clusters_c(&cloud, tz, &cfg, primary_rgb);
+    if !out_table_z.is_null() {
+        unsafe {
+            *out_table_z = tz;
+        }
+    }
+    let count = clusters.len().min(max_clusters as usize);
+    for (i, cl) in clusters.iter().take(count).enumerate() {
+        unsafe {
+            *out_clusters.add(i) = *cl;
+        }
+    }
+    count as i32
+}
+
+/// C-ABI whole-arm C11/NEON swept-capsule clearance check directly against a live calibrated depth frame.
+///
+/// Unprojects `depth_m` while masking out the robot's current body capsules (`cur_arm_caps`),
+/// strips the flat table surface (`z < table_z + 0.008`) and optional target/held exclusion AABBs,
+/// then computes exact minimum signed distance to every candidate `query_caps` via ARM64 NEON SIMD.
+/// Each capsule in `cur_arm_caps` / `query_caps` is packed as 7 floats: `[ax, ay, az, bx, by, bz, rad]`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn fulcrum_check_capsules_against_depth_cloud(
+    depth_m: *const f32,
+    cam: *const DepthCameraSpec,
+    ws_min: *const f32,
+    ws_max: *const f32,
+    table_z: f32,
+    robot_pad_m: f32,
+    cur_arm_caps: *const f32,
+    n_cur_caps: u32,
+    query_caps: *const f32,
+    n_query_caps: u32,
+    exclude_aabbs: *const f32,
+    n_exclude: u32,
+    out_worst_capsule: *mut i32,
+) -> f32 {
+    if depth_m.is_null() || cam.is_null() || query_caps.is_null() || n_query_caps == 0 {
+        return -1.0;
+    }
+    let cam_spec = unsafe { *cam };
+    let n_px = (cam_spec.width.max(0) as usize) * (cam_spec.height.max(0) as usize);
+    if n_px == 0 {
+        return f32::MAX;
+    }
+    let depth_slice = unsafe { std::slice::from_raw_parts(depth_m, n_px) };
+    let mn = if !ws_min.is_null() {
+        let s = unsafe { std::slice::from_raw_parts(ws_min, 3) };
+        [s[0], s[1], s[2]]
+    } else {
+        [-2.0, -2.0, -1.0]
+    };
+    let mx = if !ws_max.is_null() {
+        let s = unsafe { std::slice::from_raw_parts(ws_max, 3) };
+        [s[0], s[1], s[2]]
+    } else {
+        [2.0, 2.0, 2.5]
+    };
+
+    let mut cur_set = CapsuleSetSoA::default();
+    if !cur_arm_caps.is_null() && n_cur_caps > 0 {
+        let s = unsafe { std::slice::from_raw_parts(cur_arm_caps, (n_cur_caps as usize) * 7) };
+        for i in 0..(n_cur_caps as usize) {
+            let b = i * 7;
+            cur_set.push([s[b], s[b + 1], s[b + 2]], [s[b + 3], s[b + 4], s[b + 5]], s[b + 6]);
+        }
+    }
+
+    let mut cloud = PointCloudSoA::with_capacity(n_px / 4);
+    unproject_depth_mask_robot(
+        depth_slice,
+        None,
+        &cam_spec,
+        mn,
+        mx,
+        &cur_set,
+        robot_pad_m.max(0.012),
+        &mut cloud,
+    );
+
+    // Strip table plane and any caller-excluded target/held object AABBs (`[cx, cy, cz, hx, hy, hz]`).
+    let excl = if !exclude_aabbs.is_null() && n_exclude > 0 {
+        unsafe { std::slice::from_raw_parts(exclude_aabbs, (n_exclude as usize) * 6) }
+    } else {
+        &[]
+    };
+    let z_cut = table_z + 0.008;
+    let mut write = 0usize;
+    'pts: for r in 0..cloud.len() {
+        let (px, py, pz) = (cloud.x[r], cloud.y[r], cloud.z[r]);
+        if pz < z_cut {
+            continue;
+        }
+        for e in 0..(n_exclude as usize) {
+            let b = e * 6;
+            if (px - excl[b]).abs() <= excl[b + 3]
+                && (py - excl[b + 1]).abs() <= excl[b + 4]
+                && (pz - excl[b + 2]).abs() <= excl[b + 5]
+            {
+                continue 'pts;
+            }
+        }
+        cloud.x[write] = px;
+        cloud.y[write] = py;
+        cloud.z[write] = pz;
+        write += 1;
+    }
+    cloud.x.truncate(write);
+    cloud.y.truncate(write);
+    cloud.z.truncate(write);
+
+    let mut q_set = CapsuleSetSoA::default();
+    let qs = unsafe { std::slice::from_raw_parts(query_caps, (n_query_caps as usize) * 7) };
+    for i in 0..(n_query_caps as usize) {
+        let b = i * 7;
+        q_set.push([qs[b], qs[b + 1], qs[b + 2]], [qs[b + 3], qs[b + 4], qs[b + 5]], qs[b + 6]);
+    }
+    let (min_d, worst) = cloud_capsules_min_dist(&cloud, &q_set);
+    if !out_worst_capsule.is_null() {
+        unsafe {
+            *out_worst_capsule = if min_d == f32::MAX { -1 } else { worst as i32 };
+        }
+    }
+    min_d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touching_mug_and_plate_split_while_open_basket_stays_intact() {
+        let table_z = 0.42f32;
+        let cfg = DepthPerceptionConfig {
+            voxel_size_m: 0.007,
+            ..DepthPerceptionConfig::default()
+        };
+
+        // Case 1: Flat plate (12 cm wide, 1.5 cm tall) touching a tall mug (8 cm wide, 11 cm tall).
+        let mut cloud = PointCloudSoA::default();
+        for ix in 0..16 {
+            for iy in 0..16 {
+                let x = -0.02 + (ix as f32 - 7.5) * 0.007;
+                let y = -0.27 + (iy as f32 - 7.5) * 0.007;
+                if (x + 0.02).hypot(y + 0.27) <= 0.058 {
+                    cloud.push([x, y, table_z + 0.015]);
+                }
+            }
+        }
+        for ix in 0..14 {
+            for iy in 0..14 {
+                let x = -0.095 + (ix as f32 - 6.5) * 0.007;
+                let y = -0.220 + (iy as f32 - 6.5) * 0.007;
+                let r = (x + 0.095).hypot(y + 0.220);
+                if (0.030..=0.042).contains(&r) {
+                    for iz in 2..=14 {
+                        cloud.push([x, y, table_z + iz as f32 * 0.008]);
+                    }
+                }
+            }
+        }
+        let split = extract_foreground_clusters(&cloud, table_z, &cfg);
+        assert_eq!(split.len(), 2, "touching mug and plate must split into 2 clusters: {split:?}");
+
+        // Case 2: Concentric hollow basket (16 cm outer tall rim + 11 cm flat interior floor) stays 1 cluster.
+        let mut basket = PointCloudSoA::default();
+        for ix in 0..24 {
+            for iy in 0..24 {
+                let x = (ix as f32 - 11.5) * 0.007;
+                let y = 0.24 + (iy as f32 - 11.5) * 0.007;
+                let dx = x.abs();
+                let dy = (y - 0.24).abs();
+                if dx <= 0.08 && dy <= 0.08 {
+                    if dx >= 0.064 || dy >= 0.064 {
+                        for iz in 2..=18 {
+                            basket.push([x, y, table_z + iz as f32 * 0.008]);
+                        }
+                    } else {
+                        basket.push([x, y, table_z + 0.016]);
+                    }
+                }
+            }
+        }
+        let basket_cl = extract_foreground_clusters(&basket, table_z, &cfg);
+        assert_eq!(basket_cl.len(), 1, "concentric hollow basket must stay 1 intact cluster: {basket_cl:?}");
+    }
+
+    #[test]
+    fn touching_same_height_red_and_blue_cans_split_while_two_tone_mug_stays_intact() {
+        let table_z = 0.0f32;
+        let cfg = DepthPerceptionConfig {
+            voxel_size_m: 0.007,
+            ..DepthPerceptionConfig::default()
+        };
+        // Synthetic top-down camera at z = 0.60 looking straight down (-Z): cam_rot = diag(1, 1, 1), z_sign = -1.
+        let w = 160i32;
+        let h = 160i32;
+        let cam = DepthCameraSpec {
+            width: w,
+            height: h,
+            stride_px: 1,
+            fx: 220.0,
+            fy: 220.0,
+            cx: 80.0,
+            cy: 80.0,
+            z_sign: -1.0,
+            cam_rot: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            cam_pos: [0.0, 0.0, 0.60],
+        };
+
+        // 1. Two touching 6.4 cm cans (x in [-0.064, 0.0] red, x in [0.0, +0.064] blue, same 9 cm height).
+        let mut rgb_cans = vec![128u8; (w * h * 3) as usize];
+        for v in 0..h {
+            for u in 0..w {
+                let idx = ((v * w + u) * 3) as usize;
+                if u < 80 {
+                    rgb_cans[idx] = 230;
+                    rgb_cans[idx + 1] = 35;
+                    rgb_cans[idx + 2] = 30;
+                } else {
+                    rgb_cans[idx] = 30;
+                    rgb_cans[idx + 1] = 60;
+                    rgb_cans[idx + 2] = 235;
+                }
+            }
+        }
+        let mut cans_cloud = PointCloudSoA::default();
+        for &cx in &[-0.033f32, 0.033f32] {
+            for ix in -5..=5 {
+                for iy in -5..=5 {
+                    let x = cx + ix as f32 * 0.006;
+                    let y = iy as f32 * 0.006;
+                    if (x - cx).hypot(y) <= 0.033 {
+                        for iz in 2..=11 {
+                            cans_cloud.push([x, y, iz as f32 * 0.008]);
+                        }
+                    }
+                }
+            }
+        }
+        let split_cans = extract_foreground_clusters_rgb(
+            &cans_cloud,
+            table_z,
+            &cfg,
+            Some((&rgb_cans, &cam)),
+        );
+        assert_eq!(
+            split_cans.len(),
+            2,
+            "touching same-height red and blue cans must split: {split_cans:?}"
+        );
+
+        // 2. Single 8.4 cm two-tone mug (left half yellow, right half white) must NOT split into thin crescents!
+        let mut rgb_mug = vec![240u8; (w * h * 3) as usize];
+        for v in 0..h {
+            for u in 0..80 {
+                let idx = ((v * w + u) * 3) as usize;
+                rgb_mug[idx] = 240;
+                rgb_mug[idx + 1] = 205;
+                rgb_mug[idx + 2] = 25;
+            }
+        }
+        let mut mug_cloud = PointCloudSoA::default();
+        for k in 0..48 {
+            let ang = (k as f32) * std::f32::consts::TAU / 48.0;
+            for iz in 2..=12 {
+                mug_cloud.push([0.042 * ang.cos(), 0.042 * ang.sin(), iz as f32 * 0.008]);
+            }
+        }
+        let single_mug = extract_foreground_clusters_rgb(
+            &mug_cloud,
+            table_z,
+            &cfg,
+            Some((&rgb_mug, &cam)),
+        );
+        assert_eq!(
+            single_mug.len(),
+            1,
+            "single two-tone yellow-and-white mug must stay 1 cluster: {single_mug:?}"
+        );
+    }
 }

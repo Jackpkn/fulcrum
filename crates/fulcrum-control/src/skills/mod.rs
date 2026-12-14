@@ -1,5 +1,6 @@
 pub mod advance;
 pub mod carry;
+pub mod executor;
 pub mod flip;
 pub mod pick;
 pub mod place;
@@ -10,10 +11,9 @@ pub mod rearrange;
 pub mod stack;
 
 use crate::backend::{RobotBackend, copy_slice_to_fixed};
-use crate::blocker::BlockerAnalyzer;
 use crate::fabric::GeometricFabricController;
-use crate::observer::{ContactReflex, MomentumObserver};
-use crate::planner::{GlobalPlanner, rotation_error_vec};
+use crate::observer::MomentumObserver;
+use crate::planner::GlobalPlanner;
 use crate::swept::{HeldVolume, SweptVerifier};
 use fulcrum_memory::WorldMemory;
 use fulcrum_shm::ShmBus;
@@ -23,7 +23,6 @@ use fulcrum_types::{
     SafetyFault, StageTiming,
 };
 use nalgebra::{Matrix3, Rotation3, Unit, Vector3};
-use std::time::Instant;
 
 /// Lightweight per-command timing & jitter collector (zero allocation on hot path after reserve).
 #[derive(Default)]
@@ -58,6 +57,7 @@ impl TraceRecorder {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn finalize(
         &mut self,
         cmd_id: u64,
@@ -118,6 +118,8 @@ pub struct SkillContext<'a> {
     pub verifier: &'a mut SweptVerifier,
     pub observer: &'a mut MomentumObserver,
     pub shm: Option<&'a ShmBus>,
+    /// Command being executed; motions abort with `Cancelled` when a client cancels it.
+    pub cmd_id: u64,
     pub held: Option<HeldVolume>,
     pub peak_force_n: f32,
     pub min_clearance_m: f32,
@@ -225,243 +227,68 @@ impl<'a> SkillContext<'a> {
         self.publish_telemetry(backend, ControllerMode::SafeHold, Vector3::zeros(), fault);
     }
 
-    /// Plan a provably collision-free path to `(target_pos, target_rot)` with automatic
-    /// `BlockedBy` attribution if no collision-free corridor exists.
-    pub fn plan_verified_to_pose(
-        &mut self,
-        backend: &dyn RobotBackend,
-        target_pos: Vector3<f64>,
-        target_rot: Matrix3<f64>,
-        subject: ObjectKey,
-        excluded: &[ObjectKey],
-    ) -> Result<(Vec<Vec<f64>>, f32), SafetyFault> {
-        let t_plan = Instant::now();
-        let q_start = backend.state().q;
-        let q_goal = self.planner.solve_target_config(
-            backend,
-            &q_start,
-            target_pos,
-            target_rot,
-            self.cfg.spatial.safety_clearance_m as f64 * 0.5,
-            0.06,
-        )?;
-        match self.planner.plan_path(
-            backend,
-            self.mem,
-            self.verifier,
-            &self.cfg.motion,
-            &q_start,
-            &q_goal,
-            excluded,
-            self.held,
-        ) {
-            Ok(path) => {
-                let clear =
-                    self.verifier
-                        .verify_path(backend, self.mem, &path, excluded, self.held)?;
-                self.min_clearance_m = self.min_clearance_m.min(clear);
-                self.trace.plan_us += t_plan.elapsed().as_micros() as u64;
-                Ok((path, clear))
-            }
-            Err(fault) => {
-                self.trace.plan_us += t_plan.elapsed().as_micros() as u64;
-                if !subject.is_empty() {
-                    let t_blk = Instant::now();
-                    let diag = BlockerAnalyzer::diagnose(
-                        backend,
-                        self.mem,
-                        self.planner,
-                        self.verifier,
-                        &self.cfg.motion,
-                        &q_start,
-                        &q_goal,
-                        subject,
-                        self.held,
-                    );
-                    self.trace.blocker_diag_us += t_blk.elapsed().as_micros() as u64;
-                    if let Some(diag) = diag {
-                        return Err(SafetyFault::blocked_by(
-                            subject,
-                            diag.blocker,
-                            diag.unlocked_clearance_m,
-                            diag.suggested_park_xyz,
-                        ));
-                    }
-                }
-                Err(fault)
-            }
-        }
+    /// Back straight up (jaws open) far enough that the fingers clear anything they were touching,
+    /// so perception sees the workspace unoccluded and a fresh plan can start from free space.
+    pub fn retreat_up(&mut self, backend: &mut dyn RobotBackend, contact: &[ObjectKey]) -> Result<(), SafetyFault> {
+        let fk = backend.forward_kinematics(&backend.state().q);
+        let lift = self.cfg.robot.gripper_finger_length_m + 4.0 * self.cfg.spatial.safety_clearance_m as f64;
+        let goal = fk.ee_pos + Vector3::new(0.0, 0.0, lift);
+        let (path, _) = self.plan_verified_to_pose(backend, goal, fk.ee_rot, ObjectKey::EMPTY, contact)?;
+        let open_w = self.cfg.robot.gripper_max_width_m;
+        self.execute_verified_path(backend, &path, open_w, contact, None, false, self.cfg.safety.default_force_limit_n)
+            .map(|_| ())
     }
 
-    /// Execute a verified C-space path using the 1 kHz G3F controller with smooth waypoint blending,
-    /// fast live `M(q)/h(q,qdot)` reads, MIHC reflexes, and live System 2 disturbance tracking.
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_verified_path(
-        &mut self,
-        backend: &mut dyn RobotBackend,
-        path: &[Vec<f64>],
-        gripper_width_m: f64,
-        excluded: &[ObjectKey],
-        live_track_key: Option<(ObjectKey, Vector3<f64>)>,
-        expect_touchdown: bool,
-        force_limit_n: f64,
-        max_steps_per_wp: usize,
-    ) -> Result<ContactReflex, SafetyFault> {
-        self.execute_verified_path_at_speed(
-            backend,
-            path,
-            gripper_width_m,
-            excluded,
-            live_track_key,
-            expect_touchdown,
-            force_limit_n,
-            max_steps_per_wp,
-            None,
-        )
+    /// Open the jaws and forget the payload (failed lift plan, slip, snatch). Its pose stays
+    /// unconfirmed until perception re-acquires it, so a retry re-grasps where it really is.
+    pub fn abandon_payload(&mut self, backend: &mut dyn RobotBackend) {
+        let Some(held) = self.held.take() else { return };
+        self.mem.objects.set_held(held.key, false, backend.state().timestamp_ns);
+        self.settle_gripper(backend, self.cfg.robot.gripper_max_width_m, 35, 100, false);
     }
 
-    /// Same as `execute_verified_path`, with an optional speed cap for low-impulse contact skills
-    /// (e.g., compliant pushing or articulated pulling).
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_verified_path_at_speed(
-        &mut self,
-        backend: &mut dyn RobotBackend,
-        path: &[Vec<f64>],
-        gripper_width_m: f64,
-        excluded: &[ObjectKey],
-        live_track_key: Option<(ObjectKey, Vector3<f64>)>,
-        expect_touchdown: bool,
-        force_limit_n: f64,
-        max_steps_per_wp: usize,
-        max_speed_m_s: Option<f64>,
-    ) -> Result<ContactReflex, SafetyFault> {
-        let mut motion_cfg = self.cfg.motion;
-        if let Some(v_cap) = max_speed_m_s {
-            motion_cfg.fabric_max_speed_m_s = motion_cfg.fabric_max_speed_m_s.min(v_cap);
+    /// Attribute unowned measured voxels inside the attached payload volume to the payload.
+    pub fn claim_payload_voxels(&mut self, backend: &dyn RobotBackend) {
+        let Some(h) = self.held else { return };
+        let fk = backend.forward_kinematics(&backend.state().q);
+        let off = Vector3::new(
+            h.offset_ee_local[0] as f64,
+            h.offset_ee_local[1] as f64,
+            h.offset_ee_local[2] as f64,
+        );
+        let center = fk.ee_pos + fk.ee_rot * off;
+        let axis = fk.ee_rot * Vector3::new(0.0, 0.0, (h.half_z_m - h.radius_m).max(0.0) as f64);
+        let (pa, pb) = (center - axis, center + axis);
+        self.mem.esdf.claim_unowned_within_capsule(
+            [pa.x as f32, pa.y as f32, pa.z as f32],
+            [pb.x as f32, pb.y as f32, pb.z as f32],
+            h.radius_m,
+            h.key,
+        );
+    }
+
+    /// Sync the held object's world position and orientation from live robot FK before perception.
+    pub fn sync_held_slot_pose(&mut self, backend: &dyn RobotBackend) {
+        let Some(h) = self.held else { return };
+        let fk = backend.forward_kinematics(&backend.state().q);
+        let off = Vector3::new(
+            h.offset_ee_local[0] as f64,
+            h.offset_ee_local[1] as f64,
+            h.offset_ee_local[2] as f64,
+        );
+        let center = fk.ee_pos + fk.ee_rot * off;
+        let q_ee = nalgebra::UnitQuaternion::from_matrix(&fk.ee_rot);
+        let q_rel = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+            h.quat_ee_local[0] as f64,
+            h.quat_ee_local[1] as f64,
+            h.quat_ee_local[2] as f64,
+            h.quat_ee_local[3] as f64,
+        ));
+        let q_w = q_ee * q_rel;
+        if let Some(hslot) = self.mem.objects.get_mut(h.key) {
+            hslot.pos_world = [center.x as f32, center.y as f32, center.z as f32];
+            hslot.quat_world = [q_w.w as f32, q_w.i as f32, q_w.j as f32, q_w.k as f32];
         }
-        let dt = self.cfg.robot.control_dt_s;
-        let holding = self.held.is_some();
-        // Smooth lookahead blend radius on intermediate RRT waypoints (avoids stop-and-go braking).
-        let blend_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 2.5).max(0.022);
-        let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.0045);
-        self.observer.reset();
-
-        for (wp_idx, q_wp) in path.iter().enumerate().skip(1) {
-            let fk_cur_start = backend.forward_kinematics(&backend.state().q);
-            let fk_wp = backend.forward_kinematics(q_wp);
-            let mut tgt_pos = fk_wp.ee_pos;
-            let tgt_rot = fk_wp.ee_rot;
-            let is_last = wp_idx + 1 == path.len();
-            let pos_tol = if is_last { final_pos_tol } else { blend_pos_tol };
-            let rot_tol = if is_last { 0.12 } else { 0.25 };
-            let seg_dist = (tgt_pos - fk_cur_start.ee_pos).norm();
-            let dyn_steps =
-                ((seg_dist / motion_cfg.fabric_max_speed_m_s.max(0.05)) * 2.2 / dt) as usize + 450;
-            let step_budget = max_steps_per_wp.max(dyn_steps);
-
-            for step in 0..step_budget {
-                // Live System 2 perception tick during transit (~16 Hz: fast even under CPU depth raycast,
-                // while still re-locking human disturbances mid-motion with ZERO VLM calls!).
-                if step % 64 == 0 {
-                    if let Some(h) = self.held {
-                        let fk_cur = backend.forward_kinematics(&backend.state().q);
-                        let off_local = Vector3::new(
-                            h.offset_ee_local[0] as f64,
-                            h.offset_ee_local[1] as f64,
-                            h.offset_ee_local[2] as f64,
-                        );
-                        let obj_center = fk_cur.ee_pos + fk_cur.ee_rot * off_local;
-                        if let Some(hslot) = self.mem.objects.get_mut(h.key) {
-                            hslot.pos_world = [
-                                obj_center.x as f32,
-                                obj_center.y as f32,
-                                obj_center.z as f32,
-                            ];
-                        }
-                    }
-                    backend.perceive_into_memory(self.mem, self.cloud_scratch);
-                    if let Some((track_key, offset)) = live_track_key {
-                        if is_last {
-                            let now_ns = backend.state().timestamp_ns;
-                            let slot = self.mem.objects.require_tracked(
-                                track_key,
-                                now_ns,
-                                self.cfg.spatial.tracking_max_age_ns,
-                            )?;
-                            tgt_pos = Vector3::new(
-                                slot.pos_world[0] as f64 + offset.x,
-                                slot.pos_world[1] as f64 + offset.y,
-                                slot.pos_world[2] as f64 + offset.z,
-                            );
-                        }
-                    }
-                    if let Some(bus) = self.shm {
-                        self.mem.publish_to_shm(bus);
-                    }
-                }
-
-                // Measure pure 1 kHz control tick (zero-reset live state + FK + dynamics + G3F torque).
-                let tick_t0 = Instant::now();
-                let (st, fk, m_mat, h_bias) = backend.live_kin_and_dyn();
-                let tau = GeometricFabricController::compute_torque(
-                    &self.cfg.robot,
-                    &motion_cfg,
-                    &fk,
-                    &m_mat,
-                    &h_bias,
-                    &st.q,
-                    &st.qdot,
-                    tgt_pos,
-                    tgt_rot,
-                    Some(q_wp),
-                    self.mem,
-                    excluded,
-                );
-                let compute_us = tick_t0.elapsed().as_micros() as u32;
-                self.trace.tick_us_samples.push(compute_us);
-                self.trace.exec_wall_us += compute_us as u64;
-
-                backend.step_torque(&tau, gripper_width_m);
-
-                let st_next = backend.state();
-                let f_ext = self
-                    .observer
-                    .update(&m_mat, &h_bias, &fk.jac_p, &st_next.qdot, &tau, dt);
-                self.peak_force_n = self.peak_force_n.max(f_ext.norm() as f32);
-
-                if step % 8 == 0 {
-                    self.publish_telemetry(
-                        backend,
-                        ControllerMode::Executing,
-                        f_ext,
-                        SafetyFault::NONE,
-                    );
-                }
-
-                match self.observer.evaluate_reflex(
-                    f_ext,
-                    st.jaw_width_m,
-                    holding,
-                    expect_touchdown,
-                    force_limit_n,
-                    &self.cfg.safety,
-                ) {
-                    Ok(ContactReflex::Touchdown) => return Ok(ContactReflex::Touchdown),
-                    Ok(ContactReflex::None) => {}
-                    Err(fault) => {
-                        self.enter_safe_hold(backend, fault);
-                        return Err(fault);
-                    }
-                }
-
-                let pos_err = (tgt_pos - fk.ee_pos).norm();
-                let rot_err = rotation_error_vec(&(tgt_rot * fk.ee_rot.transpose())).norm();
-                if pos_err <= pos_tol && rot_err <= rot_tol {
-                    break;
-                }
-            }
-        }
-        Ok(ContactReflex::None)
     }
 }
 

@@ -9,6 +9,7 @@ use fulcrum_types::{
 pub struct ObjectRegistry {
     slots: [ObjectSlot; MAX_OBJECT_SLOTS],
     count: usize,
+    next_track_id: u32,
 }
 
 impl Default for ObjectRegistry {
@@ -22,6 +23,7 @@ impl ObjectRegistry {
         Self {
             slots: [ObjectSlot::default(); MAX_OBJECT_SLOTS],
             count: 0,
+            next_track_id: 1,
         }
     }
 
@@ -41,16 +43,23 @@ impl ObjectRegistry {
         timestamp_ns: u64,
     ) -> Result<ObjectKey, SafetyFault> {
         let key = ObjectKey::new(class_hash(label), instance_id);
-        let idx = match self.find_index(key) {
-            Some(i) => i,
+        let (idx, is_new) = match self.find_index(key) {
+            Some(i) => (i, false),
             None => {
                 if self.count >= MAX_OBJECT_SLOTS {
                     return Err(SafetyFault::invalid_target(key));
                 }
                 let i = self.count;
                 self.count += 1;
-                i
+                (i, true)
             }
+        };
+        let assigned_track = if is_new {
+            let tid = self.next_track_id;
+            self.next_track_id = self.next_track_id.saturating_add(1).max(1);
+            tid
+        } else {
+            self.slots[idx].track_id.max(1)
         };
         let slot = &mut self.slots[idx];
         slot.key = key;
@@ -68,6 +77,8 @@ impl ObjectRegistry {
         slot.occluded_by_slot = -1;
         slot.visibility = VisibilityState::Visible as u8;
         slot.is_container = u8::from(is_container);
+        slot.track_id = assigned_track;
+        slot.visual_sig = crate::tracker::compute_shape_signature(pos_world, half_extents);
         Ok(key)
     }
 
@@ -84,6 +95,14 @@ impl ObjectRegistry {
     #[inline]
     pub fn get_mut(&mut self, key: ObjectKey) -> Option<&mut ObjectSlot> {
         self.find_index(key).map(|i| &mut self.slots[i])
+    }
+
+    /// Attach calibrated RGB appearance (`[0..1]`) to an existing slot's `visual_sig[8]`.
+    pub fn set_visual_rgb(&mut self, key: ObjectKey, rgb: [f32; 3]) {
+        if let Some(slot) = self.get_mut(key) {
+            slot.visual_sig =
+                crate::tracker::compute_visual_signature(slot.pos_world, slot.half_extents, Some(rgb));
+        }
     }
 
     /// Strict lookup: fails fast if object is missing or its tracking confidence is lost.
@@ -107,6 +126,22 @@ impl ObjectRegistry {
         Ok(slot)
     }
 
+    /// Like `require_tracked`, but the pose must be confirmed by perception (not belief): use it
+    /// for postconditions, where trusting a stale pose turns a failure into a silent success.
+    pub fn require_observed(
+        &self,
+        key: ObjectKey,
+        now_ns: u64,
+        max_age_ns: u64,
+    ) -> Result<&ObjectSlot, SafetyFault> {
+        let slot = self.require_tracked(key, now_ns, max_age_ns)?;
+        if slot.visibility != VisibilityState::Visible as u8 {
+            let age_ms = now_ns.saturating_sub(slot.last_seen_ns) as f32 / 1e6;
+            return Err(SafetyFault::tracking_lost(key, age_ms));
+        }
+        Ok(slot)
+    }
+
     #[inline]
     pub fn active_slots(&self) -> &[ObjectSlot] {
         &self.slots[..self.count]
@@ -117,15 +152,18 @@ impl ObjectRegistry {
         &mut self.slots[..self.count]
     }
 
+    /// Grasping is verified by the jaws, so it confirms the object. Releasing is not an
+    /// observation: the object may have been snatched or dropped, so it stays unconfirmed until
+    /// perception sees it again (see `require_observed`).
     pub fn set_held(&mut self, key: ObjectKey, held: bool, now_ns: u64) {
         if let Some(slot) = self.get_mut(key) {
-            slot.visibility = if held {
-                VisibilityState::HeldByGripper as u8
+            if held {
+                slot.visibility = VisibilityState::HeldByGripper as u8;
+                slot.last_seen_ns = now_ns;
+                slot.confidence = 1.0;
             } else {
-                VisibilityState::Visible as u8
-            };
-            slot.last_seen_ns = now_ns;
-            slot.confidence = 1.0;
+                slot.visibility = VisibilityState::MovedUnconfirmed as u8;
+            }
         }
     }
 

@@ -10,7 +10,7 @@ use crate::scene::{
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
 use fulcrum_memory::{
-    DepthPerceptionConfig, ObservedCluster, WorldMemory, perceive_from_depth_frames,
+    DepthPerceptionConfig, ObservedCluster, VisibilityGrid, WorldMemory, perceive_from_depth_frames,
     rotate_vec_by_quat,
 };
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
@@ -134,7 +134,11 @@ struct FulcrumMjLimits {
     gripper_palm_radius_m: f64,
     wrist_length_m: f64,
     palm_half_width_m: f64,
+    base_pos: [f64; 3],
+    max_reach_m: f64,
     capsules: [FulcrumMjCapsuleMeta; MAX_LINK_CAPSULES],
+    joint_sweep_radius_m: [f64; MAX_DOF],
+    joint_ee_radius_m: [f64; MAX_DOF],
 }
 
 impl Default for FulcrumMjLimits {
@@ -142,19 +146,23 @@ impl Default for FulcrumMjLimits {
         Self {
             dof: 0,
             n_capsules: 0,
-            dt: 0.001,
+            dt: 0.0,
             q_min: [0.0; MAX_DOF],
             q_max: [0.0; MAX_DOF],
             torque_limit: [0.0; MAX_DOF],
             gripper_min_width_m: 0.0,
-            gripper_max_width_m: 0.08,
-            gripper_finger_length_m: 0.05,
-            gripper_tip_overhang_m: 0.015,
-            gripper_finger_half_thick_m: 0.006,
-            gripper_palm_radius_m: 0.035,
-            wrist_length_m: 0.16,
-            palm_half_width_m: 0.06,
+            gripper_max_width_m: 0.0,
+            gripper_finger_length_m: 0.0,
+            gripper_tip_overhang_m: 0.0,
+            gripper_finger_half_thick_m: 0.0,
+            gripper_palm_radius_m: 0.0,
+            wrist_length_m: 0.0,
+            palm_half_width_m: 0.0,
+            base_pos: [0.0; 3],
+            max_reach_m: 0.0,
             capsules: [FulcrumMjCapsuleMeta::default(); MAX_LINK_CAPSULES],
+            joint_sweep_radius_m: [0.0; MAX_DOF],
+            joint_ee_radius_m: [0.0; MAX_DOF],
         }
     }
 }
@@ -267,6 +275,11 @@ unsafe extern "C" {
         out_cy: *mut f32,
         out_cam_pos: *mut f32,
         out_cam_rot: *mut f32,
+    ) -> i32;
+    fn fulcrum_mj_list_fixed_cameras(
+        ctx: *const FulcrumMj,
+        out_names: *mut [c_char; 32],
+        max_count: i32,
     ) -> i32;
 }
 
@@ -451,6 +464,11 @@ impl MujocoBackend {
             })
             .collect();
 
+        let r = lim.max_reach_m;
+        if !(r.is_finite() && r > 0.05) {
+            return Err(format!("invalid kinematic reach from MuJoCo model: {r}"));
+        }
+        let bp = lim.base_pos;
         let spec = RobotSpec {
             name: name.to_string(),
             dof,
@@ -468,8 +486,10 @@ impl MujocoBackend {
             wrist_length_m: lim.wrist_length_m,
             palm_half_width_m: lim.palm_half_width_m,
             link_capsules: capsules,
-            workspace_min_m: [0.22, -0.36, 0.0],
-            workspace_max_m: [0.68, 0.36, 0.58],
+            joint_sweep_radius_m: lim.joint_sweep_radius_m[..dof].to_vec(),
+            joint_ee_radius_m: lim.joint_ee_radius_m[..dof].to_vec(),
+            workspace_min_m: [bp[0] + 0.22 * r, bp[1] - 0.42 * r, bp[2]],
+            workspace_max_m: [bp[0] + 0.78 * r, bp[1] + 0.42 * r, bp[2] + 0.66 * r],
         };
         spec.validate()?;
 
@@ -481,6 +501,32 @@ impl MujocoBackend {
             pace_steps: 0,
             perception_mode: PerceptionMode::SimOracle,
         })
+    }
+
+    /// Integrate depth frames into sparse occlusion-shadow memory over the monitored workspace box.
+    fn update_visibility(
+        &self,
+        mem: &mut WorldMemory,
+        frames: &[(Vec<f32>, DepthCameraSpec)],
+        robot_caps: &CapsuleSetSoA,
+        now_ns: u64,
+    ) {
+        if mem.visibility.is_none() {
+            let lo = self.spec.workspace_min_m.map(|v| v as f32);
+            let hi = self.spec.workspace_max_m.map(|v| v as f32);
+            // The workspace box and voxel size are validated at startup; failure is an invariant
+            // violation, not a runtime condition to skip.
+            mem.visibility = Some(
+                VisibilityGrid::new(lo, hi, mem.cfg.voxel_size_m, mem.cfg.tracking_max_age_ns)
+                    .expect("validated workspace box and voxel size"),
+            );
+        }
+        let sigma = mem.cfg.tracking_sigma_m;
+        if let Some(vis) = mem.visibility.as_mut() {
+            let cam_frames: Vec<(&[f32], DepthCameraSpec)> =
+                frames.iter().map(|(d, c)| (d.as_slice(), *c)).collect();
+            vis.update_shadows(&mem.esdf, &cam_frames, robot_caps, sigma, now_ns);
+        }
     }
 
     pub fn model_xml(&self) -> &str {
@@ -546,6 +592,20 @@ impl MujocoBackend {
                 cam_pos,
             },
         ))
+    }
+
+    pub fn list_fixed_cameras(&self) -> Vec<String> {
+        let mut buf = [[0 as c_char; 32]; 16];
+        let n = unsafe { fulcrum_mj_list_fixed_cameras(self.ptr, buf.as_mut_ptr(), 16) };
+        (0..(n.max(0) as usize).min(16))
+            .filter_map(|i| {
+                unsafe { CStr::from_ptr(buf[i].as_ptr()) }
+                    .to_str()
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+            .collect()
     }
 
     pub fn inspect_scene_bodies(&self) -> Vec<SceneBodyPose> {
@@ -745,18 +805,27 @@ impl RobotBackend for MujocoBackend {
     }
 
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
-        if self.perception_mode == PerceptionMode::DepthRaycast {
-            let st = self.state();
-            let mut robot_caps = CapsuleSetSoA::default();
-            self.forward_kinematics_capsules(&st.q, &mut robot_caps);
+        match self.perception_mode {
+            PerceptionMode::DepthRaycast => {
+                let st = self.state();
+                let mut robot_caps = CapsuleSetSoA::default();
+                self.forward_kinematics_capsules(&st.q, &mut robot_caps);
 
-            let mut owned_frames: Vec<(Vec<f32>, DepthCameraSpec)> = Vec::with_capacity(2);
-            for cam in ["overhead_cam", "front_cam"] {
-                if let Some(frame) = self.render_depth_raycast(cam, 96, 72) {
-                    owned_frames.push(frame);
+                let cams = self.list_fixed_cameras();
+                let mut owned_frames: Vec<(Vec<f32>, DepthCameraSpec)> =
+                    Vec::with_capacity(cams.len());
+                for cam in &cams {
+                    if let Some(frame) = self.render_depth_raycast(cam, 96, 72) {
+                        owned_frames.push(frame);
+                    }
                 }
-            }
-            if !owned_frames.is_empty() {
+                if owned_frames.is_empty() {
+                    // ZERO silent fallback to ground-truth body peeking: emit empty perception
+                    // so downstream tracking fails fast with `TrackingLost`.
+                    cloud_scratch.clear();
+                    mem.tick(cloud_scratch, &[], st.timestamp_ns, None);
+                    return;
+                }
                 let refs: Vec<(&[f32], Option<&[u8]>, DepthCameraSpec)> = owned_frames
                     .iter()
                     .map(|(d, c)| (d.as_slice(), None, *c))
@@ -781,50 +850,54 @@ impl RobotBackend for MujocoBackend {
                     perceive_from_depth_frames(&refs, &robot_caps, &cfg, cloud_scratch);
                 mem.esdf.set_table_z(table_z);
                 mem.tick(cloud_scratch, &clusters, st.timestamp_ns, None);
-                return;
+                self.update_visibility(mem, &owned_frames, &robot_caps, st.timestamp_ns);
             }
-        }
+            PerceptionMode::SimOracle => {
+                let bodies = self.inspect_scene_bodies();
+                cloud_scratch.clear();
+                let mut clusters = Vec::with_capacity(bodies.len());
+                let step = mem.cfg.voxel_size_m.max(0.005);
 
-        let bodies = self.inspect_scene_bodies();
-        cloud_scratch.clear();
-        let mut clusters = Vec::with_capacity(bodies.len());
-        let step = mem.cfg.voxel_size_m.max(0.005);
-
-        for b in &bodies {
-            let mut pts = 0u32;
-            let nx = ((2.0 * b.half_extents[0] / step).ceil() as i32).max(2);
-            let ny = ((2.0 * b.half_extents[1] / step).ceil() as i32).max(2);
-            let nz = ((2.0 * b.half_extents[2] / step).ceil() as i32).max(2);
-            for ix in 0..=nx {
-                let lx = -b.half_extents[0] + 2.0 * b.half_extents[0] * (ix as f32 / nx as f32);
-                for iy in 0..=ny {
-                    let ly = -b.half_extents[1] + 2.0 * b.half_extents[1] * (iy as f32 / ny as f32);
-                    for iz in 0..=nz {
-                        if ix > 0 && ix < nx && iy > 0 && iy < ny && iz > 0 && iz < nz {
-                            continue;
+                for b in &bodies {
+                    let mut pts = 0u32;
+                    let nx = ((2.0 * b.half_extents[0] / step).ceil() as i32).max(2);
+                    let ny = ((2.0 * b.half_extents[1] / step).ceil() as i32).max(2);
+                    let nz = ((2.0 * b.half_extents[2] / step).ceil() as i32).max(2);
+                    for ix in 0..=nx {
+                        let lx =
+                            -b.half_extents[0] + 2.0 * b.half_extents[0] * (ix as f32 / nx as f32);
+                        for iy in 0..=ny {
+                            let ly = -b.half_extents[1]
+                                + 2.0 * b.half_extents[1] * (iy as f32 / ny as f32);
+                            for iz in 0..=nz {
+                                if ix > 0 && ix < nx && iy > 0 && iy < ny && iz > 0 && iz < nz {
+                                    continue;
+                                }
+                                let lz = -b.half_extents[2]
+                                    + 2.0 * b.half_extents[2] * (iz as f32 / nz as f32);
+                                let off = rotate_vec_by_quat(b.quat, [lx, ly, lz]);
+                                cloud_scratch.push([
+                                    b.center[0] + off[0],
+                                    b.center[1] + off[1],
+                                    b.center[2] + off[2],
+                                ]);
+                                pts += 1;
+                            }
                         }
-                        let lz =
-                            -b.half_extents[2] + 2.0 * b.half_extents[2] * (iz as f32 / nz as f32);
-                        let off = rotate_vec_by_quat(b.quat, [lx, ly, lz]);
-                        cloud_scratch.push([
-                            b.center[0] + off[0],
-                            b.center[1] + off[1],
-                            b.center[2] + off[2],
-                        ]);
-                        pts += 1;
                     }
+                    clusters.push(ObservedCluster {
+                        centroid: b.center,
+                        half_extents: b.half_extents,
+                        quat: Some(b.quat),
+                        point_count: pts,
+                        mean_rgb: None,
+                    });
                 }
-            }
-            clusters.push(ObservedCluster {
-                centroid: b.center,
-                half_extents: b.half_extents,
-                quat: Some(b.quat),
-                point_count: pts,
-            });
-        }
 
-        mem.esdf.set_table_z(0.0);
-        let now_ns = self.state().timestamp_ns;
-        mem.tick(cloud_scratch, &clusters, now_ns, None);
+                mem.esdf.set_table_z(self.spec.workspace_min_m[2] as f32);
+                let now_ns = self.state().timestamp_ns;
+                mem.tick(cloud_scratch, &clusters, now_ns, None);
+            }
+        }
     }
 }

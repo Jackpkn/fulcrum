@@ -9,8 +9,8 @@
 //!   and retracts straight up.
 
 use crate::backend::RobotBackend;
-use crate::skills::pick::execute_pick;
 use crate::skills::SkillContext;
+use crate::skills::pick::execute_pick;
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, SafetyFault};
 use nalgebra::Vector3;
 use std::time::Instant;
@@ -33,7 +33,11 @@ pub fn execute_press(
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
 
-    let ax_raw = Vector3::new(press_axis[0] as f64, press_axis[1] as f64, press_axis[2] as f64);
+    let ax_raw = Vector3::new(
+        press_axis[0] as f64,
+        press_axis[1] as f64,
+        press_axis[2] as f64,
+    );
     let axis = if ax_raw.norm() > 1e-4 {
         ax_raw.normalize()
     } else {
@@ -44,7 +48,11 @@ pub fn execute_press(
     let surface_pt = Vector3::new(
         slot.pos_world[0] as f64 - axis.x * (slot.half_extents[0] as f64),
         slot.pos_world[1] as f64 - axis.y * (slot.half_extents[1] as f64),
-        if axis.z < -0.5 { top_z } else { slot.pos_world[2] as f64 },
+        if axis.z < -0.5 {
+            top_z
+        } else {
+            slot.pos_world[2] as f64
+        },
     );
     let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
     let min_safe_z = table_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.008;
@@ -67,16 +75,15 @@ pub fn execute_press(
     let sim_p = backend.state().timestamp_ns;
 
     // 1. Move closed-finger probe to pre-contact approach pose.
-    let (ap_path, _) = ctx.plan_verified_to_pose(backend, approach_pt, rot, target_key, &excluded)?;
+    let (ap_path, _) = ctx.plan_verified_to_pose(backend, approach_pt, rot, target_key, &[])?;
     ctx.execute_verified_path(
         backend,
         &ap_path,
         closed_w,
-        &excluded,
+        &[],
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
 
     // 2. Compliant 0.10 m/s advance until MomentumObserver registers contact touchdown/force!
@@ -89,7 +96,6 @@ pub fn execute_press(
         None,
         true, // stop cleanly on upward/opposing contact!
         force_stop_n.max(ctx.cfg.safety.default_force_limit_n),
-        700,
         Some(0.10),
     )?;
 
@@ -119,7 +125,6 @@ pub fn execute_press(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            600,
         );
     }
 
@@ -193,16 +198,15 @@ pub fn execute_insert(
     let sim_ins = backend.state().timestamp_ns;
 
     // 1. Align coaxially above receptacle opening.
-    let (al_path, _) = ctx.plan_verified_to_pose(backend, align_pos, rot, source_key, &excluded)?;
+    let (al_path, _) = ctx.plan_verified_to_pose(backend, align_pos, rot, source_key, &[])?;
     ctx.execute_verified_path(
         backend,
         &al_path,
         jaw_hold,
-        &excluded,
+        &[],
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        1000,
     )?;
 
     // 2. Compliant low-velocity coaxial descent until 1 kHz MomentumObserver detects seating.
@@ -215,7 +219,6 @@ pub fn execute_insert(
         None,
         true,
         ctx.cfg.safety.default_force_limit_n,
-        900,
         Some(0.10),
     )?;
 
@@ -248,7 +251,6 @@ pub fn execute_insert(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            700,
         );
     }
 

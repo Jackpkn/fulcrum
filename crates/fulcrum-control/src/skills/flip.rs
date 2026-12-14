@@ -15,7 +15,11 @@ use crate::skills::{SkillContext, rotate_around_axis};
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, SafetyFault};
 use nalgebra::Vector3;
 
-fn release_and_settle(ctx: &mut SkillContext<'_>, backend: &mut dyn RobotBackend, target_key: ObjectKey) {
+fn release_and_settle(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+) {
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     ctx.settle_gripper(backend, open_w, 50, 120, true);
     ctx.held = None;
@@ -24,38 +28,35 @@ fn release_and_settle(ctx: &mut SkillContext<'_>, backend: &mut dyn RobotBackend
         .set_held(target_key, false, backend.state().timestamp_ns);
 }
 
-fn update_slot_orientation(
-    ctx: &mut SkillContext<'_>,
+/// Verify from System 2 perception that the object's top face turned by `angle` about `axis`.
+/// A face-settled rigid body either landed on the expected face or on another one, so the
+/// decision boundary is half a quarter turn. Unobservable orientation is reported, never assumed.
+fn verify_quarter_turn(
+    ctx: &SkillContext<'_>,
     target_key: ObjectKey,
+    quat_before: [f32; 4],
     axis: Vector3<f64>,
     angle: f64,
-    pos: [f32; 3],
-) {
-    if let Some(s) = ctx.mem.objects.get_mut(target_key) {
-        let q_flip = nalgebra::UnitQuaternion::from_axis_angle(
-            &nalgebra::Unit::new_normalize(if axis.norm() > 1e-6 {
-                axis
-            } else {
-                Vector3::x()
-            }),
-            angle,
-        );
-        let q_cur = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
-            s.quat_world[0] as f64,
-            s.quat_world[1] as f64,
-            s.quat_world[2] as f64,
-            s.quat_world[3] as f64,
-        ));
-        let q_next = q_flip * q_cur;
-        s.quat_world = [
-            q_next.w as f32,
-            q_next.i as f32,
-            q_next.j as f32,
-            q_next.k as f32,
-        ];
-        s.top_normal_world = fulcrum_memory::rotate_vec_by_quat(s.quat_world, [0.0, 0.0, 1.0]);
-        s.pos_world = pos;
+) -> Result<(), SafetyFault> {
+    let slot = ctx
+        .mem
+        .objects
+        .get(target_key)
+        .ok_or_else(|| SafetyFault::tracking_lost(target_key, 0.0))?;
+    let n_before = fulcrum_memory::rotate_vec_by_quat(quat_before, [0.0, 0.0, 1.0]);
+    let n_before = Vector3::new(n_before[0] as f64, n_before[1] as f64, n_before[2] as f64);
+    let expected = rotate_around_axis(nalgebra::Matrix3::identity(), axis, angle) * n_before;
+    let n_obs = fulcrum_memory::rotate_vec_by_quat(slot.quat_world, [0.0, 0.0, 1.0]);
+    let observed = Vector3::new(n_obs[0] as f64, n_obs[1] as f64, n_obs[2] as f64);
+    let err = expected.angle(&observed);
+    if err <= std::f64::consts::FRAC_PI_4 {
+        return Ok(());
     }
+    let mut fault = SafetyFault::invalid_target(target_key);
+    fault.metric_a = err as f32;
+    fault.metric_b = std::f64::consts::FRAC_PI_4 as f32;
+    fault.vec_a = [observed.x as f32, observed.y as f32, observed.z as f32];
+    Err(fault)
 }
 
 /// Construct a top-down grasp frame whose wide palm Y-axis aligns with `axis_world` so
@@ -88,7 +89,14 @@ fn execute_quarter_flip_stage(
 ) -> Result<[f32; 3], SafetyFault> {
     let aligned_rot = flip_aligned_top_down(axis);
     if ctx.held.map(|h| h.key) != Some(target_key) {
-        execute_pick_with_rot(ctx, backend, target_key, GraspMode::TopPinch, aligned_rot)?;
+        execute_pick_with_rot(
+            ctx,
+            backend,
+            target_key,
+            GraspMode::TopPinch,
+            aligned_rot,
+            false,
+        )?;
     }
     let held = ctx
         .held
@@ -110,7 +118,8 @@ fn execute_quarter_flip_stage(
     let tilt_angle = sign * (62.0_f64.to_radians());
     let rot_tilt = rotate_around_axis(aligned_rot, axis, tilt_angle);
 
-    let (tilt_path, _) = ctx.plan_verified_to_pose(backend, lift_pos, rot_tilt, target_key, &excluded)?;
+    let (tilt_path, _) =
+        ctx.plan_verified_to_pose(backend, lift_pos, rot_tilt, target_key, &excluded)?;
     ctx.execute_verified_path(
         backend,
         &tilt_path,
@@ -119,7 +128,6 @@ fn execute_quarter_flip_stage(
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        700,
     )?;
 
     // 2. Descend gently to low release height (~1.4 cm above table) so the object settles cleanly
@@ -137,7 +145,6 @@ fn execute_quarter_flip_stage(
         None,
         true,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
 
     // 3. Release cleanly and let gravity settle the object flat onto its 90° face!
@@ -157,7 +164,6 @@ fn execute_quarter_flip_stage(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            700,
         );
     }
 
@@ -169,7 +175,11 @@ fn execute_quarter_flip_stage(
         .objects
         .get(target_key)
         .map(|s| s.pos_world)
-        .unwrap_or([center_xy[0] as f32, center_xy[1] as f32, (table_z + obj_half_extents[2] as f64) as f32]);
+        .unwrap_or([
+            center_xy[0] as f32,
+            center_xy[1] as f32,
+            (table_z + obj_half_extents[2] as f64) as f32,
+        ]);
     Ok(settled)
 }
 
@@ -185,7 +195,11 @@ pub fn execute_flip(
     } else {
         std::f64::consts::PI
     };
-    let axis = Vector3::new(axis_world[0] as f64, axis_world[1] as f64, axis_world[2] as f64);
+    let axis = Vector3::new(
+        axis_world[0] as f64,
+        axis_world[1] as f64,
+        axis_world[2] as f64,
+    );
 
     let now_ns = backend.state().timestamp_ns;
     let slot = *ctx.mem.objects.require_tracked(
@@ -216,7 +230,11 @@ pub fn execute_flip(
             .ok_or_else(|| SafetyFault::simple(FaultKind::GripperEmpty))?;
         let excluded = [target_key];
         let flip_clear_z = table_z + inverted_palm_margin + (held.half_z_m as f64) * 2.0 + 0.04;
-        let flip_pos = Vector3::new(slot.pos_world[0] as f64, slot.pos_world[1] as f64, flip_clear_z);
+        let flip_pos = Vector3::new(
+            slot.pos_world[0] as f64,
+            slot.pos_world[1] as f64,
+            flip_clear_z,
+        );
         let base_rot = SkillContext::top_down_rot();
         let jaw_hold = held.grip_cmd_width_m;
 
@@ -246,10 +264,13 @@ pub fn execute_flip(
             }
         }
         if ok_arc {
-            if let Ok(clear) = ctx
-                .verifier
-                .verify_path(backend, ctx.mem, &arc_waypoints, &excluded, ctx.held)
-            {
+            if let Ok(clear) = ctx.verifier.verify_path(
+                backend,
+                ctx.mem,
+                &arc_waypoints,
+                crate::swept::ObstacleScope::contact(&excluded),
+                ctx.held,
+            ) {
                 ctx.min_clearance_m = ctx.min_clearance_m.min(clear);
                 ctx.execute_verified_path(
                     backend,
@@ -259,7 +280,6 @@ pub fn execute_flip(
                     None,
                     false,
                     ctx.cfg.safety.default_force_limit_n,
-                    600,
                 )?;
                 let land_pos = [
                     slot.pos_world[0],
@@ -282,10 +302,10 @@ pub fn execute_flip(
                     None,
                     true,
                     ctx.cfg.safety.default_force_limit_n,
-                    600,
                 )?;
                 release_and_settle(ctx, backend, target_key);
-                update_slot_orientation(ctx, target_key, axis, angle, land_pos);
+                backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+                verify_quarter_turn(ctx, target_key, slot.quat_world, axis, angle)?;
                 ctx.mem.deltas.push(
                     backend.state().timestamp_ns,
                     DeltaEventKind::FlipSucceeded,
@@ -319,10 +339,7 @@ pub fn execute_flip(
         table_z,
         slot.half_extents,
     )?;
-    // If the perception backend doesn't report live orientation quaternions, advance orientation analytically.
-    if ctx.mem.objects.get(target_key).map(|s| s.quat_world) == Some(q_before_1) {
-        update_slot_orientation(ctx, target_key, axis, quarter, p1);
-    }
+    verify_quarter_turn(ctx, target_key, q_before_1, axis, quarter)?;
 
     let q_before_2 = ctx
         .mem
@@ -340,9 +357,7 @@ pub fn execute_flip(
         table_z,
         slot.half_extents,
     )?;
-    if ctx.mem.objects.get(target_key).map(|s| s.quat_world) == Some(q_before_2) {
-        update_slot_orientation(ctx, target_key, axis, quarter, p2);
-    }
+    verify_quarter_turn(ctx, target_key, q_before_2, axis, quarter)?;
 
     ctx.mem.deltas.push(
         backend.state().timestamp_ns,

@@ -87,6 +87,12 @@ pub struct ObjectSlot {
     pub has_liquid: u8,
     /// UTF-8 short human label (truncated to 32 bytes, null-padded) for agent inspection.
     pub label: [u8; 32],
+    /// Monotonic persistent System 2 track ID (survives synonym drift and workspace jumps).
+    pub track_id: u32,
+    pub _pad_sig: u32,
+    /// Rotation-invariant 8-float physical signature for sub-2us re-identification:
+    /// [major_xy, minor_xy, hz, 0.02*ln(vol), 0.05*aspect_xy, 0.05*aspect_zx, 0.1*top_z, height].
+    pub visual_sig: [f32; 8],
 }
 
 impl ObjectSlot {

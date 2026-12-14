@@ -9,10 +9,10 @@ use fulcrum_mujoco::{
     SceneObjectSpec, default_kernel_config,
 };
 use fulcrum_shm::ShmBus;
-use fulcrum_types::{MaterialClass, TraceSummaryJson};
+use fulcrum_types::{EpisodeRecord, HarnessReport, MaterialClass, SkillEntry};
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -34,8 +34,8 @@ struct Args {
     /// Randomize object XY positions and yaw orientations (0 = deterministic).
     #[arg(long, default_value_t = 0)]
     randomize_seed: u64,
-    /// Perception pipeline: oracle (direct surface sampling) | rgbd (real pinhole depth + NEON robot masking).
-    #[arg(long, default_value = "oracle")]
+    /// Perception pipeline: rgbd (real pinhole depth + NEON robot masking) | oracle (test surface sampling).
+    #[arg(long, default_value = "rgbd")]
     perception: String,
     /// Path to export exact MJCF XML for live 3D viewer sync.
     #[arg(long, default_value = "/tmp/fulcrum_scene.xml")]
@@ -49,6 +49,49 @@ struct Args {
     /// Maximum runtime seconds (0 = run until Ctrl-C).
     #[arg(long, default_value_t = 0)]
     max_seconds: u64,
+    /// Learned per-object skill priors, loaded at start and saved after every command so grasp
+    /// learning survives restarts. Empty string disables persistence.
+    #[arg(long, default_value_t = default_skill_memory())]
+    skill_memory: String,
+    /// Print the harness failure report built from `--trace-log` and exit.
+    #[arg(long, default_value_t = false)]
+    report: bool,
+}
+
+fn default_skill_memory() -> String {
+    std::env::var("HOME").map(|h| format!("{h}/.fulcrum/skills.json")).unwrap_or_default()
+}
+
+/// Missing file = fresh start. An unreadable file is moved aside to `*.bak` (never fatal, and
+/// never silently overwritten by the next save).
+fn load_skills(path: &Path) -> Vec<SkillEntry> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        let backup = path.with_extension("json.bak");
+        let moved = std::fs::rename(path, &backup);
+        let _ = writeln!(
+            std::io::stderr(),
+            "unreadable skill memory {} ({e}); moved to {} ({moved:?}), starting fresh",
+            path.display(),
+            backup.display()
+        );
+        Vec::new()
+    })
+}
+
+/// Atomic replace (write temp, rename) so a crash never leaves a half-written file.
+fn save_skills(path: &Path, entries: &[SkillEntry]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(entries)?)?;
+    std::fs::rename(tmp, path)
+}
+
+fn append_episode(path: &Path, rec: &EpisodeRecord) -> std::io::Result<()> {
+    let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(f, "{}", serde_json::to_string(rec)?)
 }
 
 fn parse_robot(name: &str) -> RobotPreset {
@@ -68,6 +111,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
                 rgba: [0.18, 0.48, 0.88, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
@@ -75,6 +119,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.95, 0.78, 0.15, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "brick_a".into(),
@@ -82,6 +127,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.92, 0.45, 0.16, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "top_cube".into(),
@@ -89,6 +135,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.24, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "base_block".into(),
@@ -96,6 +143,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.042, 0.042, 0.025],
                 mass_kg: 0.40,
                 rgba: [0.20, 0.68, 0.42, 1.0],
+                ..Default::default()
             },
         ],
         "flip" => vec![SceneObjectSpec {
@@ -104,6 +152,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
             half_extents: [0.024, 0.024, 0.024],
             mass_kg: 0.12,
             rgba: [0.92, 0.45, 0.16, 1.0],
+            ..Default::default()
         }],
         "blocker" => vec![
             SceneObjectSpec {
@@ -112,6 +161,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
                 rgba: [0.18, 0.48, 0.88, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
@@ -119,6 +169,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.95, 0.78, 0.15, 1.0],
+                ..Default::default()
             },
         ],
         _ => vec![
@@ -128,6 +179,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.045, 0.045, 0.025],
                 mass_kg: 0.35,
                 rgba: [0.20, 0.68, 0.42, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "top_cube".into(),
@@ -135,6 +187,7 @@ fn scene_objects(name: &str) -> Vec<SceneObjectSpec> {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.24, 0.22, 1.0],
+                ..Default::default()
             },
         ],
     }
@@ -149,6 +202,7 @@ fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, 
                 half_extents: [0.052, 0.018, 0.024],
                 mass_kg: 0.14,
                 rgba: [0.90, 0.28, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "wide_crate".into(),
@@ -156,6 +210,7 @@ fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, 
                 half_extents: [0.068, 0.058, 0.028],
                 mass_kg: 0.38,
                 rgba: [0.55, 0.36, 0.85, 1.0],
+                ..Default::default()
             },
         ],
         _ => scene_objects(name),
@@ -199,17 +254,28 @@ fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, 
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if args.report {
+        let log = std::fs::read_to_string(&args.trace_log)
+            .map_err(|e| format!("cannot read trace log {}: {e}", args.trace_log.display()))?;
+        print!("{}", HarnessReport::from_jsonl(&log).to_markdown());
+        return Ok(());
+    }
     let preset = parse_robot(&args.robot);
     let (objs, yaws, extras) = build_scene_setup(&args.scene, args.randomize_seed);
     let mut backend = MujocoBackend::new_benchmark(preset, &objs, &yaws, &extras, 0.001)?;
-    if args.perception.eq_ignore_ascii_case("rgbd") || args.perception.eq_ignore_ascii_case("depth")
-    {
-        backend.set_perception_mode(PerceptionMode::DepthRaycast);
+    match args.perception.to_ascii_lowercase().as_str() {
+        "rgbd" | "depth" => backend.set_perception_mode(PerceptionMode::DepthRaycast),
+        "oracle" => backend.set_perception_mode(PerceptionMode::SimOracle),
+        other => return Err(format!("unknown --perception mode '{other}' (expected 'rgbd' or 'oracle')").into()),
     }
     backend.set_realtime_scale(args.realtime_scale);
     std::fs::write(&args.export_xml, backend.model_xml())?;
     let cfg = default_kernel_config(backend.spec().clone())?;
     let mut kernel = ManipulationKernel::new(cfg, 42)?;
+    let skill_memory = (!args.skill_memory.is_empty()).then(|| PathBuf::from(&args.skill_memory));
+    if let Some(path) = &skill_memory {
+        kernel.mem.skills.restore(&load_skills(path));
+    }
 
     let untagged = args.start_untagged || args.scene == "benchmark";
     if !untagged {
@@ -281,11 +347,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let start = std::time::Instant::now();
+    let mut idle_ticks: u32 = 0;
     loop {
         if let Some(cmd) = bus.pop_command() {
+            idle_ticks = 0;
             let receipt = kernel.execute_command(&mut backend, cmd, Some(&bus));
             let tr = &kernel.last_trace;
-            println!(
+            // Never panic on a closed/broken stdout: a log write must not kill the control loop.
+            let _ = writeln!(
+                std::io::stdout().lock(),
                 "[TRACE] cmd={} op={} ok={} dof={} wall={}ms sim={}ms plan={}us blk={}us tick(avg/p99/max)={}/{}/{}us ccd={} force={:.1}N fault={} link={}",
                 receipt.cmd_id,
                 cmd.op,
@@ -303,20 +373,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 receipt.fault,
                 tr.fault_link_str(),
             );
-            if let Ok(mut f) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&args.trace_log)
-            {
-                let summary = TraceSummaryJson::from(tr);
-                if let Ok(line) = serde_json::to_string(&summary) {
-                    let _ = writeln!(f, "{line}");
+            let subject = kernel.mem.objects.get(cmd.primary).map_or("", |s| s.label_str());
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let episode = EpisodeRecord::new(subject, &receipt, tr, unix_ms);
+            if let Err(e) = append_episode(&args.trace_log, &episode) {
+                let _ = writeln!(std::io::stderr(), "episode log write failed: {e}");
+            }
+            if let Some(path) = &skill_memory {
+                if let Err(e) = save_skills(path, kernel.mem.skills.entries()) {
+                    let _ = writeln!(std::io::stderr(), "skill memory save failed: {e}");
                 }
             }
         } else {
-            backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
-            kernel.mem.publish_to_shm(&bus);
-            thread::sleep(Duration::from_millis(5));
+            if idle_ticks % 12 == 0 {
+                backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+                kernel.mem.publish_to_shm(&bus);
+            }
+            idle_ticks = idle_ticks.wrapping_add(1);
+            thread::sleep(Duration::from_millis(2));
         }
         if args.max_seconds > 0 && start.elapsed().as_secs() >= args.max_seconds {
             break;

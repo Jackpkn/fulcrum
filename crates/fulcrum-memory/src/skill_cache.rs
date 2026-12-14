@@ -93,6 +93,38 @@ impl SkillCache {
         entry.last_fault_kind = FaultKind::ForceLimitExceeded as u32;
     }
 
+    /// Learn from a physical contact jam, stall, or clearance fault on `class_hash` by storing the
+    /// exact fault and stepping `approach_clearance_m` up by one voxel (bounded by `max_clearance_m`).
+    pub fn record_contact_fault(
+        &mut self,
+        class_hash: u64,
+        fault_kind: FaultKind,
+        default_force_n: f32,
+        default_clearance_m: f32,
+        step_m: f32,
+        max_clearance_m: f32,
+    ) {
+        let entry = self.get_or_init(class_hash, default_force_n, default_clearance_m);
+        entry.jams = entry.jams.saturating_add(1);
+        entry.last_fault_kind = fault_kind as u32;
+        if step_m > 0.0 && max_clearance_m > default_clearance_m {
+            entry.approach_clearance_m =
+                (entry.approach_clearance_m + step_m).min(max_clearance_m);
+        }
+    }
+
+    /// Learned entries, for persisting across daemon restarts.
+    pub fn entries(&self) -> &[SkillEntry] {
+        &self.entries[..self.count]
+    }
+
+    /// Replace the cache with previously persisted entries (extra entries beyond capacity are dropped).
+    pub fn restore(&mut self, entries: &[SkillEntry]) {
+        let n = entries.len().min(MAX_SKILL_ENTRIES);
+        self.entries[..n].copy_from_slice(&entries[..n]);
+        self.count = n;
+    }
+
     pub fn snapshot(&self) -> SkillTableSnapshot {
         SkillTableSnapshot {
             count: self.count as u32,

@@ -20,6 +20,9 @@ pub struct SparseEsdf {
     voxel_size: f32,
     inv_voxel: f32,
     trunc_dist: f32,
+    /// Distance outside a tracked OBB within which a measured point is still attributed to that
+    /// object: voxel quantization plus the 3-sigma measurement noise.
+    ownership_pad: f32,
     occupied: HashMap<(i32, i32, i32), VoxelEntry>,
     table_z: Option<f32>,
 }
@@ -31,6 +34,7 @@ impl SparseEsdf {
             voxel_size,
             inv_voxel: 1.0 / voxel_size,
             trunc_dist: voxel_size * (cfg.esdf_truncation_cells.max(1) as f32),
+            ownership_pad: 0.5 * 3.0f32.sqrt() * voxel_size + 3.0 * cfg.tracking_sigma_m,
             occupied: HashMap::with_capacity(4096),
             table_z: None,
         }
@@ -68,6 +72,20 @@ impl SparseEsdf {
         ]
     }
 
+    #[inline]
+    pub fn cell_center_of(&self, c: (i32, i32, i32)) -> [f32; 3] {
+        self.cell_center(c)
+    }
+
+    #[inline]
+    pub fn has_cell(&self, c: (i32, i32, i32)) -> bool {
+        self.occupied.contains_key(&c)
+    }
+
+    pub fn occupied_entries(&self) -> impl Iterator<Item = ((i32, i32, i32), &VoxelEntry)> {
+        self.occupied.iter().map(|(&k, v)| (k, v))
+    }
+
     pub fn clear(&mut self) {
         self.occupied.clear();
     }
@@ -89,10 +107,10 @@ impl SparseEsdf {
                 }
             }
             let cell = self.quantize(p);
-            let vs = self.voxel_size;
+            let pad = self.ownership_pad;
             let center = self.cell_center(cell);
             self.occupied.entry(cell).or_insert_with(|| {
-                let owner = find_owning_slot(p, slots, vs);
+                let owner = find_owning_slot(p, slots, pad);
                 VoxelEntry {
                     center,
                     owner,
@@ -153,6 +171,98 @@ impl SparseEsdf {
             }
             out.push(entry.center);
         }
+    }
+
+    /// Partition obstacle voxel centers into a `strict` cloud (must be cleared by every robot
+    /// capsule) and a `contact` cloud (objects the end-effector contact geometry may touch),
+    /// dropping `ignore`d owners entirely (attached payload or counterfactual hypotheses).
+    pub fn partition_obstacles(
+        &self,
+        ignore: &[ObjectKey],
+        contact: &[ObjectKey],
+        strict_out: &mut PointCloudSoA,
+        contact_out: &mut PointCloudSoA,
+    ) {
+        strict_out.clear();
+        contact_out.clear();
+        for entry in self.occupied.values() {
+            if entry.owner.is_empty() {
+                strict_out.push(entry.center);
+            } else if ignore.contains(&entry.owner) {
+                continue;
+            } else if contact.contains(&entry.owner) {
+                contact_out.push(entry.center);
+            } else {
+                strict_out.push(entry.center);
+            }
+        }
+    }
+
+    /// Attribute unowned (clutter) voxels lying inside the capsule `a-b` of radius `radius_m`
+    /// (plus the ownership pad) to `owner`. Called at grasp time with the attached payload volume:
+    /// unowned measurements inside the payload are the payload itself (partial-view OBB misfit).
+    /// Voxels owned by other tracked objects are never reassigned.
+    pub fn claim_unowned_within_capsule(&mut self, a: [f32; 3], b: [f32; 3], radius_m: f32, owner: ObjectKey) -> usize {
+        let r = radius_m + self.ownership_pad;
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        let mut n = 0;
+        for e in self.occupied.values_mut() {
+            if !e.owner.is_empty() {
+                continue;
+            }
+            let ap = [e.center[0] - a[0], e.center[1] - a[1], e.center[2] - a[2]];
+            let t = if ab2 > f32::EPSILON {
+                ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / ab2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let d = [ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]];
+            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= r * r {
+                e.owner = owner;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Tracked object that a measured or inferred point at `p` belongs to (`EMPTY` if none).
+    pub fn owner_of(&self, p: [f32; 3], slots: &[ObjectSlot]) -> ObjectKey {
+        find_owning_slot(p, slots, self.ownership_pad)
+    }
+
+    /// Worst-case distance between a voxel center and the true surface point it represents.
+    #[inline]
+    pub fn quantization_error_m(&self) -> f32 {
+        0.5 * 3.0f32.sqrt() * self.voxel_size
+    }
+
+    /// Extra clearance margin (m) derived from an object's live tracking uncertainty:
+    ///   - kinematic drift `|v| * dt_stale` since the last direct observation,
+    ///   - 3-sigma measurement inflation `3 * sigma * (1/conf - 1)` when `confidence < 1`,
+    ///   - one voxel of occlusion uncertainty while `Occluded` or `MovedUnconfirmed`.
+    /// Returns `0.0` for a fresh, stationary, high-confidence visible object.
+    pub fn object_uncertainty_margin_m(
+        slot: &ObjectSlot,
+        now_ns: u64,
+        cfg: &SpatialConfig,
+    ) -> f32 {
+        let dt_s = now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9;
+        let speed = (slot.vel_world[0] * slot.vel_world[0]
+            + slot.vel_world[1] * slot.vel_world[1]
+            + slot.vel_world[2] * slot.vel_world[2])
+            .sqrt();
+        let drift = speed * dt_s;
+        let conf = slot.confidence.clamp(0.1, 1.0);
+        let sigma_extra = 3.0 * cfg.tracking_sigma_m * (1.0 / conf - 1.0);
+        let occ_extra = if slot.visibility == fulcrum_types::VisibilityState::Occluded as u8
+            || slot.visibility == fulcrum_types::VisibilityState::MovedUnconfirmed as u8
+        {
+            cfg.voxel_size_m
+        } else {
+            0.0
+        };
+        drift + sigma_extra + occ_extra
     }
 
     /// Query `(distance_m, unit_gradient_away)` at a single 3D point against non-excluded voxels

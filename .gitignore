@@ -7,3 +7,5 @@ __pycache__/
 runs/
 third_party/
 *.mp4
+MUJOCO_LOG.TXT
+.pytest_cache/

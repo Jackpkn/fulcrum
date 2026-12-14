@@ -30,7 +30,73 @@ pub fn object_grasp_yaw_rad(quat_world: [f32; 4], half_extents: [f32; 3]) -> f64
     yaw
 }
 
+/// Pick with bounded recovery: when an attempt fails on contact/stall/miss AND perception shows
+/// the target moved meanwhile (someone nudged it), back off, re-observe and re-plan once. Faults
+/// with a static target are returned immediately, so real obstructions still fail fast.
 pub fn execute_pick(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+) -> Result<(), SafetyFault> {
+    let now_ns = backend.state().timestamp_ns;
+    let before = ctx
+        .mem
+        .objects
+        .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?
+        .pos_world;
+    let t_fail = std::time::Instant::now();
+    let fault = match pick_once(ctx, backend, target_key, requested_mode) {
+        Err(f) if ctx.held.is_none() && disturbance_recoverable(f.kind) => f,
+        done => return done,
+    };
+    // Back off; a cancel during the retreat wins, any other retreat problem reports the original.
+    match ctx.retreat_up(backend, &[target_key]) {
+        Err(f) if f.kind == FaultKind::Cancelled => return Err(f),
+        Err(_) => return Err(fault),
+        Ok(()) => {}
+    }
+    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    let now_ns = backend.state().timestamp_ns;
+    let Ok(after) = ctx
+        .mem
+        .objects
+        .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)
+        .map(|s| s.pos_world)
+    else {
+        return Err(fault);
+    };
+    let moved_m = (0..3).map(|i| (after[i] - before[i]).powi(2)).sum::<f32>().sqrt();
+    if moved_m <= 2.0 * ctx.cfg.spatial.voxel_size_m {
+        return Err(fault);
+    }
+    // Keep the first failure visible to the episode log even if the retry succeeds (it may be
+    // the arm's own shove rather than a human): the report counts `retry:*` stages.
+    ctx.mem.deltas.push(
+        now_ns,
+        DeltaEventKind::SafetyFaultRaised,
+        target_key,
+        ObjectKey::EMPTY,
+        after,
+        moved_m,
+        fault.kind,
+    );
+    ctx.trace.push_stage(&format!("retry:{:?}", fault.kind), t_fail.elapsed().as_micros() as u64, 0);
+    pick_once(ctx, backend, target_key, requested_mode)
+}
+
+fn disturbance_recoverable(kind: FaultKind) -> bool {
+    matches!(
+        kind,
+        FaultKind::MotionStalled
+            | FaultKind::SweptCollision
+            | FaultKind::ForceLimitExceeded
+            | FaultKind::GripperEmpty
+            | FaultKind::SlipDetected
+    )
+}
+
+fn pick_once(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,
@@ -44,12 +110,9 @@ pub fn execute_pick(
     )?;
     // Automatically align gripper yaw to the object's live orientation (handles arbitrary human rotation!).
     let yaw = object_grasp_yaw_rad(slot.quat_world, slot.half_extents);
-    let aligned = crate::skills::rotate_around_axis(
-        SkillContext::top_down_rot(),
-        Vector3::z(),
-        yaw,
-    );
-    execute_pick_with_rot(ctx, backend, target_key, requested_mode, aligned)
+    let aligned =
+        crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
+    execute_pick_with_rot(ctx, backend, target_key, requested_mode, aligned, true)
 }
 
 pub fn execute_pick_with_rot(
@@ -58,6 +121,7 @@ pub fn execute_pick_with_rot(
     target_key: ObjectKey,
     requested_mode: GraspMode,
     rot: nalgebra::Matrix3<f64>,
+    allow_yaw_alternatives: bool,
 ) -> Result<(), SafetyFault> {
     if ctx.held.is_some() {
         return Err(SafetyFault::simple(FaultKind::GripperOccupied));
@@ -70,49 +134,46 @@ pub fn execute_pick_with_rot(
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
 
-    let grasp_width = (2.0 * slot.half_extents[0].min(slot.half_extents[1])) as f64;
-    if grasp_width > ctx.cfg.robot.gripper_max_width_m {
-        return Err(SafetyFault::unreachable(10, slot.pos_world));
-    }
-
-    // Consult object-centric SkillCache[class_hash] for local offset & learned grip force.
-    let default_force = (ctx.cfg.safety.default_force_limit_n as f32) * (1.0 - 0.5 * slot.fragility);
-    let skill = *ctx.mem.skills.get_or_init(
-        target_key.class_hash,
-        default_force,
-        ctx.cfg.spatial.safety_clearance_m,
-    );
-    let max_insert = 0.65 * ctx.cfg.robot.gripper_finger_length_m;
-    let table_floor_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
-    let top_z = slot.pos_world[2] as f64 + slot.half_extents[2] as f64;
-    let min_safe_ee_z = (table_floor_z
-        + ctx.cfg.robot.gripper_tip_overhang_m
-        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64)
-        .min((top_z - 0.35 * slot.half_extents[2] as f64).max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005));
-    let approach_clear = (skill.approach_clearance_m as f64)
-        .max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
-    let grasp_z = (slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
-        .max(top_z - max_insert)
-        .max(min_safe_ee_z);
-    let grasp_pos = Vector3::new(
-        (slot.pos_world[0] + skill.local_grasp_offset[0]) as f64,
-        (slot.pos_world[1] + skill.local_grasp_offset[1]) as f64,
-        grasp_z,
-    );
-    let pre_pos = Vector3::new(grasp_pos.x, grasp_pos.y, top_z + approach_clear);
+    let GraspPose {
+        grasp_width,
+        use_rim_grasp,
+        skill,
+        max_insert,
+        min_safe_ee_z,
+        approach_clear,
+        rim_offset_xy,
+        base_rot,
+        grasp_pos,
+        pre_pos,
+    } = plan_grasp_pose(ctx, &slot, target_key, requested_mode, rot)?;
     let excluded = [target_key];
 
     // If default grasp yaw clips a neighbor with open fingers, try a 90° wrist-yaw grasp
     // (still strictly swept-CCD verified — zero unsafe fallback!).
-    let yaw90_rot = crate::skills::rotate_around_axis(rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
+    let yaw90_rot =
+        crate::skills::rotate_around_axis(base_rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
     let alt_width = (2.0 * slot.half_extents[0].max(slot.half_extents[1])) as f64;
-    let can_try_yaw90 = alt_width <= ctx.cfg.robot.gripper_max_width_m;
+    // Callers that mandate a wrist frame (e.g. flips that need the palm aligned with the flip axis)
+    // disable the antipodal yaw alternatives.
+    let can_try_yaw90 =
+        allow_yaw_alternatives && !use_rim_grasp && alt_width <= ctx.cfg.robot.gripper_max_width_m;
+    // Grasp selection as search: rank the antipodal yaw candidates by the certified clearance of
+    // their grasp configuration (fingers may touch only the target) and try the best first.
+    let (base_rot, yaw90_rot) = if can_try_yaw90
+        && ctx.grasp_clearance_margin(backend, grasp_pos, yaw90_rot, &excluded)
+            > ctx.grasp_clearance_margin(backend, grasp_pos, base_rot, &excluded)
+    {
+        (yaw90_rot, base_rot)
+    } else {
+        (base_rot, yaw90_rot)
+    };
 
-    let mut chosen_rot = rot;
-    let (pre_path, _) = match ctx.plan_verified_to_pose(backend, pre_pos, rot, target_key, &excluded) {
+    let mut chosen_rot = base_rot;
+    let (pre_path, _) = match ctx.plan_verified_to_pose(backend, pre_pos, base_rot, target_key, &[])
+    {
         Ok(p) => p,
         Err(first_err) if can_try_yaw90 => {
-            match ctx.plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &excluded) {
+            match ctx.plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[]) {
                 Ok(p90) => {
                     chosen_rot = yaw90_rot;
                     p90
@@ -131,14 +192,17 @@ pub fn execute_pick_with_rot(
         backend,
         &pre_path,
         open_w,
-        &excluded,
+        &[],
         Some((
             target_key,
-            Vector3::new(0.0, 0.0, slot.half_extents[2] as f64 + approach_clear),
+            Vector3::new(
+                rim_offset_xy.x,
+                rim_offset_xy.y,
+                slot.half_extents[2] as f64 + approach_clear,
+            ),
         )),
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
     ctx.trace.push_stage(
         "pick_pre",
@@ -155,53 +219,53 @@ pub fn execute_pick_with_rot(
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
     let live_top_z = live_slot.pos_world[2] as f64 + live_slot.half_extents[2] as f64;
-    let live_grasp_z = (live_slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
-        .max(live_top_z - max_insert)
-        .max(min_safe_ee_z);
+    let live_grasp_z = if use_rim_grasp {
+        (live_top_z - 0.022).max(min_safe_ee_z)
+    } else {
+        (live_slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
+            .max(live_top_z - max_insert)
+            .max(min_safe_ee_z)
+    };
     let live_grasp = Vector3::new(
-        (live_slot.pos_world[0] + skill.local_grasp_offset[0]) as f64,
-        (live_slot.pos_world[1] + skill.local_grasp_offset[1]) as f64,
+        (live_slot.pos_world[0] + skill.local_grasp_offset[0]) as f64 + rim_offset_xy.x,
+        (live_slot.pos_world[1] + skill.local_grasp_offset[1]) as f64 + rim_offset_xy.y,
         live_grasp_z,
     );
     let grasp_z_above_center = (live_grasp_z - live_slot.pos_world[2] as f64).max(0.0);
-    let (desc_path, _) = match ctx.plan_verified_to_pose(
-        backend,
-        live_grasp,
-        chosen_rot,
-        target_key,
-        &excluded,
-    ) {
-        Ok(p) => p,
-        Err(first_err) if can_try_yaw90 && chosen_rot == rot => {
-            // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
-            let (rot_path, _) = ctx
-                .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &excluded)
-                .map_err(|_| first_err)?;
-            ctx.execute_verified_path(
-                backend,
-                &rot_path,
-                open_w,
-                &excluded,
-                None,
-                false,
-                ctx.cfg.safety.default_force_limit_n,
-                500,
-            )?;
-            chosen_rot = yaw90_rot;
-            ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded)
-                .map_err(|_| first_err)?
-        }
-        Err(e) => return Err(e),
-    };
+    let (desc_path, _) =
+        match ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded) {
+            Ok(p) => p,
+            Err(first_err) if can_try_yaw90 && chosen_rot == base_rot => {
+                // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
+                let (rot_path, _) = ctx
+                    .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[])
+                    .map_err(|_| first_err)?;
+                ctx.execute_verified_path(
+                    backend,
+                    &rot_path,
+                    open_w,
+                    &[],
+                    None,
+                    false,
+                    ctx.cfg.safety.default_force_limit_n,
+                )?;
+                chosen_rot = yaw90_rot;
+                ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded)
+                    .map_err(|_| first_err)?
+            }
+            Err(e) => return Err(e),
+        };
     ctx.execute_verified_path(
         backend,
         &desc_path,
         open_w,
         &excluded,
-        Some((target_key, Vector3::new(0.0, 0.0, grasp_z_above_center))),
+        Some((
+            target_key,
+            Vector3::new(rim_offset_xy.x, rim_offset_xy.y, grasp_z_above_center),
+        )),
         false,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
     ctx.trace.push_stage(
         "pick_desc",
@@ -212,7 +276,11 @@ pub fn execute_pick_with_rot(
     // 3. Close gripper compliantly (early-exit settle once jaws grip) and verify engagement.
     let t_grip = std::time::Instant::now();
     let sim_grip = backend.state().timestamp_ns;
-    let close_w = (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m);
+    let close_w = if use_rim_grasp {
+        ctx.cfg.robot.gripper_min_width_m.max(0.004)
+    } else {
+        (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m)
+    };
     ctx.settle_gripper(backend, close_w, 45, 160, false);
     ctx.trace.push_stage(
         "pick_close",
@@ -221,46 +289,66 @@ pub fn execute_pick_with_rot(
     );
 
     let post_jaw = backend.state().jaw_width_m;
-    if post_jaw < ctx.cfg.safety.slip_jaw_collapse_m {
-        ctx.mem.skills.record_slip(
-            target_key.class_hash,
-            ctx.cfg.safety.default_force_limit_n as f32,
-            ctx.cfg.spatial.safety_clearance_m,
-        );
-        let fault = SafetyFault::slip_detected(post_jaw as f32, 0.0);
-        ctx.enter_safe_hold(backend, fault);
+    // Empty jaws reach `close_w`; an object stalls them measurably wider. The measured held width
+    // is latched as the reference, and the slip threshold is the max-margin midpoint between the
+    // two (gripper-agnostic: no assumption that the jaw reading equals the object width).
+    let jaw_noise_m = ctx.cfg.safety.slip_jaw_collapse_m;
+    let (holds_object, empty_jaw_m) = if use_rim_grasp {
+        (post_jaw >= jaw_noise_m * 0.5, jaw_noise_m * 0.5)
+    } else {
+        (post_jaw > close_w + jaw_noise_m, 0.5 * (close_w + post_jaw))
+    };
+    if !holds_object {
+        let mut fault = SafetyFault::simple(FaultKind::GripperEmpty);
+        fault.subject = target_key;
+        fault.metric_a = post_jaw as f32;
+        fault.metric_b = empty_jaw_m as f32;
+        ctx.settle_gripper(backend, open_w, 35, 100, false);
         return Err(fault);
     }
 
-    // 4. Register held volume (true vertical capsule: lateral half-width radius + full half_z) & lift clear.
+    // 4. Register held volume with exact EE-local center offset (handles both center & rim grasps!).
     let fk_grasp = backend.forward_kinematics(&backend.state().q);
-    let actual_z_above_center = (fk_grasp.ee_pos.z - live_slot.pos_world[2] as f64).max(0.0);
+    let world_center_off = Vector3::new(
+        live_slot.pos_world[0] as f64 - fk_grasp.ee_pos.x,
+        live_slot.pos_world[1] as f64 - fk_grasp.ee_pos.y,
+        live_slot.pos_world[2] as f64 - fk_grasp.ee_pos.z,
+    );
+    let local_off = fk_grasp.ee_rot.transpose() * world_center_off;
+    let q_ee = nalgebra::UnitQuaternion::from_matrix(&fk_grasp.ee_rot);
+    let q_obj = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+        live_slot.quat_world[0] as f64,
+        live_slot.quat_world[1] as f64,
+        live_slot.quat_world[2] as f64,
+        live_slot.quat_world[3] as f64,
+    ));
+    let q_rel = q_ee.inverse() * q_obj;
     let obj_rad = live_slot.half_extents[0].max(live_slot.half_extents[1]);
     ctx.held = Some(HeldVolume {
         key: target_key,
         radius_m: obj_rad,
         half_z_m: live_slot.half_extents[2],
         grip_cmd_width_m: close_w,
-        offset_ee_local: [0.0, 0.0, actual_z_above_center as f32],
+        empty_jaw_m,
+        offset_ee_local: [local_off.x as f32, local_off.y as f32, local_off.z as f32],
+        quat_ee_local: [q_rel.w as f32, q_rel.i as f32, q_rel.j as f32, q_rel.k as f32],
     });
     ctx.mem
         .objects
         .set_held(target_key, true, backend.state().timestamp_ns);
+    ctx.claim_payload_voxels(backend);
 
     let t_lift = std::time::Instant::now();
     let sim_lift = backend.state().timestamp_ns;
     let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, live_top_z + approach_clear);
-    let (lift_path, _) = match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
-        Ok(p) => p,
-        Err(fault) => {
-            ctx.settle_gripper(backend, open_w, 35, 100, false);
-            ctx.held = None;
-            ctx.mem
-                .objects
-                .set_held(target_key, false, backend.state().timestamp_ns);
-            return Err(fault);
-        }
-    };
+    let (lift_path, _) =
+        match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
+            Ok(p) => p,
+            Err(fault) => {
+                ctx.abandon_payload(backend);
+                return Err(fault);
+            }
+        };
     if let Err(fault) = ctx.execute_verified_path(
         backend,
         &lift_path,
@@ -269,13 +357,9 @@ pub fn execute_pick_with_rot(
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     ) {
+        ctx.abandon_payload(backend);
         if fault.kind == FaultKind::SlipDetected {
-            ctx.held = None;
-            ctx.mem
-                .objects
-                .set_held(target_key, false, backend.state().timestamp_ns);
             ctx.mem.skills.record_slip(
                 target_key.class_hash,
                 ctx.cfg.safety.default_force_limit_n as f32,
@@ -306,4 +390,127 @@ pub fn execute_pick_with_rot(
         FaultKind::None,
     );
     Ok(())
+}
+
+/// Geometry of one planned grasp (shared by `pick` and feasibility dry-runs such as `carry`).
+#[derive(Clone, Copy, Debug)]
+pub struct GraspPose {
+    pub grasp_width: f64,
+    pub use_rim_grasp: bool,
+    pub skill: fulcrum_types::SkillEntry,
+    pub max_insert: f64,
+    pub min_safe_ee_z: f64,
+    pub approach_clear: f64,
+    pub rim_offset_xy: Vector3<f64>,
+    pub base_rot: nalgebra::Matrix3<f64>,
+    pub grasp_pos: Vector3<f64>,
+    pub pre_pos: Vector3<f64>,
+}
+
+/// Compute the grasp and pre-grasp poses for `slot` under `requested_mode` and wrist frame `rot`.
+pub fn plan_grasp_pose(
+    ctx: &mut SkillContext<'_>,
+    slot: &fulcrum_types::ObjectSlot,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+    rot: nalgebra::Matrix3<f64>,
+) -> Result<GraspPose, SafetyFault> {
+    let grasp_width = (2.0 * slot.half_extents[0].min(slot.half_extents[1])) as f64;
+    let use_rim_grasp = (requested_mode == GraspMode::RimGrasp || slot.is_container != 0)
+        && grasp_width > ctx.cfg.robot.gripper_max_width_m;
+    if !use_rim_grasp && grasp_width > ctx.cfg.robot.gripper_max_width_m {
+        return Err(SafetyFault::unreachable(10, slot.pos_world));
+    }
+
+    // Consult object-centric SkillCache[class_hash] for local offset & learned grip force.
+    let default_force =
+        (ctx.cfg.safety.default_force_limit_n as f32) * (1.0 - 0.5 * slot.fragility);
+    let skill = *ctx.mem.skills.get_or_init(
+        target_key.class_hash,
+        default_force,
+        ctx.cfg.spatial.safety_clearance_m,
+    );
+    let max_insert = if slot.is_container != 0 {
+        0.52 * ctx.cfg.robot.gripper_finger_length_m
+    } else {
+        0.65 * ctx.cfg.robot.gripper_finger_length_m
+    };
+    // The fingertips must clear whatever the object rests on. Fingers may graze the table, but an
+    // object underneath (stacked) is an obstacle, so it gets the full certified clearance.
+    let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    let bottom_z = slot.pos_world[2] as f64 - slot.half_extents[2] as f64;
+    let on_object = bottom_z > table_z + ctx.cfg.spatial.voxel_size_m as f64;
+    let table_floor_z = table_z.max(bottom_z);
+    let top_z = slot.pos_world[2] as f64 + slot.half_extents[2] as f64;
+    let support_clear_z = table_floor_z
+        + ctx.cfg.robot.gripper_tip_overhang_m
+        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64;
+    let min_safe_ee_z = if on_object {
+        // Clearance is certified from capsule surfaces, so add the finger capsules' radius.
+        let finger_radius = ctx
+            .cfg
+            .robot
+            .link_capsules
+            .iter()
+            .filter(|c| c.is_finger != 0)
+            .map(|c| c.radius_m as f64)
+            .fold(0.0, f64::max);
+        support_clear_z + finger_radius
+    } else {
+        support_clear_z.min(
+            (top_z - 0.35 * slot.half_extents[2] as f64)
+                .max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005),
+        )
+    };
+    let approach_clear =
+        (skill.approach_clearance_m as f64).max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
+
+    // For wide open containers (bowls, mugs > jaw width), grasp the robot-facing rim wall so
+    // one finger enters the interior while the other grips the exterior.
+    let (rim_offset_xy, base_rot) = if use_rim_grasp {
+        let mut dir = Vector3::new(
+            -(slot.pos_world[0] as f64),
+            -(slot.pos_world[1] as f64),
+            0.0,
+        );
+        if dir.norm() < 1e-4 {
+            dir = Vector3::new(-1.0, 0.0, 0.0);
+        } else {
+            dir /= dir.norm();
+        }
+        let radius = (slot.half_extents[0].max(slot.half_extents[1]) as f64 - 0.012).max(0.015);
+        // Align gripper Y jaw opening along radial `dir` so fingers straddle the rim wall.
+        let rim_yaw = dir.y.atan2(dir.x) - std::f64::consts::FRAC_PI_2;
+        let rim_rot =
+            crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), rim_yaw);
+        (dir * radius, rim_rot)
+    } else {
+        (Vector3::zeros(), rot)
+    };
+
+    let grasp_z = if use_rim_grasp {
+        (top_z - 0.022).max(min_safe_ee_z)
+    } else {
+        (slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
+            .max(top_z - max_insert)
+            .max(min_safe_ee_z)
+    };
+    let grasp_pos = Vector3::new(
+        (slot.pos_world[0] + skill.local_grasp_offset[0]) as f64 + rim_offset_xy.x,
+        (slot.pos_world[1] + skill.local_grasp_offset[1]) as f64 + rim_offset_xy.y,
+        grasp_z,
+    );
+    let pre_pos = Vector3::new(grasp_pos.x, grasp_pos.y, top_z + approach_clear);
+    Ok(GraspPose {
+        grasp_width,
+        use_rim_grasp,
+        skill,
+        max_insert,
+        min_safe_ee_z,
+        approach_clear,
+        rim_offset_xy,
+        base_rot,
+        grasp_pos,
+        pre_pos,
+    })
 }

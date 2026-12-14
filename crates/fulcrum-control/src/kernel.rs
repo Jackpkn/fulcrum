@@ -62,6 +62,9 @@ impl ManipulationKernel {
     ) -> CommandReceipt {
         let t0 = Instant::now();
         let sim_start_ns = backend.state().timestamp_ns;
+        if let Some(bus) = shm {
+            bus.set_active_cmd(cmd.cmd_id);
+        }
         self.verifier.reset_counters();
         backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
         if let Some(bus) = shm {
@@ -75,6 +78,7 @@ impl ManipulationKernel {
             verifier: &mut self.verifier,
             observer: &mut self.observer,
             shm,
+            cmd_id: cmd.cmd_id,
             held: self.held,
             peak_force_n: 0.0,
             min_clearance_m: f32::MAX,
@@ -90,9 +94,15 @@ impl ManipulationKernel {
             _ => GraspMode::TopPinch,
         };
 
+        let cancelled_in_queue = shm.is_some_and(|b| b.is_cancelled(cmd.cmd_id));
         let outcome: Result<bool, SafetyFault> = match cmd.op {
+            _ if cancelled_in_queue => Err(SafetyFault::simple(FaultKind::Cancelled)),
             x if x == CommandOp::TagObject as u32 => {
-                let len = cmd.label.iter().position(|&b| b == 0).unwrap_or(cmd.label.len());
+                let len = cmd
+                    .label
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(cmd.label.len());
                 let label = std::str::from_utf8(&cmd.label[..len]).unwrap_or("object");
                 let now_ns = backend.state().timestamp_ns;
                 let mat = match cmd.grasp_mode {
@@ -183,19 +193,27 @@ impl ManipulationKernel {
                     execute_pour(c, b, cmd.primary, cmd.secondary, cmd.angle_rad)
                 })
             }
-            x if x == CommandOp::PullArticulated as u32 => {
-                execute_pull_articulated(&mut ctx, backend, cmd.primary, cmd.target_axis, cmd.angle_rad)
-                    .map(|()| false)
-            }
+            x if x == CommandOp::PullArticulated as u32 => execute_pull_articulated(
+                &mut ctx,
+                backend,
+                cmd.primary,
+                cmd.target_axis,
+                cmd.angle_rad,
+            )
+            .map(|()| false),
             x if x == CommandOp::Carry as u32 => {
                 run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
                     execute_carry(c, b, cmd.primary, cmd.secondary, cmd.target_pos, grasp_mode)
                 })
             }
-            x if x == CommandOp::Press as u32 => {
-                execute_press(&mut ctx, backend, cmd.primary, cmd.target_axis, cmd.angle_rad)
-                    .map(|()| false)
-            }
+            x if x == CommandOp::Press as u32 => execute_press(
+                &mut ctx,
+                backend,
+                cmd.primary,
+                cmd.target_axis,
+                cmd.angle_rad,
+            )
+            .map(|()| false),
             x if x == CommandOp::Insert as u32 => {
                 run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
                     execute_insert(c, b, cmd.primary, cmd.secondary)
@@ -260,6 +278,23 @@ impl ManipulationKernel {
                 )
             }
             Err(fault) => {
+                if !cmd.primary.is_empty()
+                    && matches!(
+                        fault.kind,
+                        FaultKind::ForceLimitExceeded
+                            | FaultKind::MotionStalled
+                            | FaultKind::SweptCollision
+                    )
+                {
+                    ctx.mem.skills.record_contact_fault(
+                        cmd.primary.class_hash,
+                        fault.kind,
+                        self.cfg.safety.default_force_limit_n as f32,
+                        self.cfg.spatial.safety_clearance_m,
+                        self.cfg.spatial.voxel_size_m,
+                        self.cfg.robot.gripper_finger_length_m as f32 * 2.0,
+                    );
+                }
                 ctx.mem.deltas.push(
                     backend.state().timestamp_ns,
                     DeltaEventKind::SafetyFaultRaised,
@@ -313,7 +348,8 @@ impl ManipulationKernel {
         if let Some(bus) = shm {
             self.mem.publish_to_shm(bus);
             bus.publish_trace(&trace);
-            let _ = bus.push_receipt(receipt);
+            bus.publish_receipt(receipt);
+            bus.set_active_cmd(0);
         }
         receipt
     }

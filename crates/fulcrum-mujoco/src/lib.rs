@@ -1,13 +1,15 @@
 pub mod backend;
 pub mod scene;
 pub mod scene_extras;
+pub mod viewer;
 
 pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
 pub use scene::{
-    RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
+    ObjectShape, RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
     build_workcell_xml_full, default_home_q,
 };
 pub use scene_extras::{DrawerSpec, PourSpec, SceneExtras};
+pub use viewer::{RenderedCameraFrame, SceneViewer};
 
 use fulcrum_types::{KernelConfig, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
 
@@ -42,6 +44,8 @@ pub fn default_kernel_config(robot: RobotSpec) -> Result<KernelConfig, String> {
         rrt_max_iters: 180,
         rrt_step_rad: 0.25,
         rrt_shortcut_iters: 24,
+        ik_restarts: 8,
+        ik_rot_tol_rad: 0.06,
     };
     let cfg = KernelConfig {
         robot,
@@ -77,6 +81,7 @@ mod tests {
                 half_extents: [0.015, 0.015, 0.025],
                 mass_kg: 0.20,
                 rgba: [0.2, 0.6, 0.4, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "wide_slab".into(),
@@ -84,6 +89,7 @@ mod tests {
                 half_extents: [0.036, 0.036, 0.020],
                 mass_kg: 0.18,
                 rgba: [0.85, 0.3, 0.2, 1.0],
+                ..Default::default()
             },
         ];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
@@ -138,6 +144,7 @@ mod tests {
             half_extents: [0.026, 0.026, 0.025],
             mass_kg: 0.14,
             rgba: [0.85, 0.35, 0.20, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
         let cfg = default_kernel_config(backend.spec().clone()).unwrap();
@@ -191,6 +198,7 @@ mod tests {
                 half_extents: [0.042, 0.042, 0.025],
                 mass_kg: 0.40,
                 rgba: [0.22, 0.62, 0.42, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "top_cube".into(),
@@ -198,6 +206,7 @@ mod tests {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.28, 0.20, 1.0],
+                ..Default::default()
             },
         ];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
@@ -257,6 +266,7 @@ mod tests {
             half_extents: [0.024, 0.024, 0.024],
             mass_kg: 0.12,
             rgba: [0.85, 0.30, 0.20, 1.0],
+            ..Default::default()
         }];
         let mut f_backend = MujocoBackend::new(&flip_objs, 0.001).unwrap();
         let f_cfg = default_kernel_config(f_backend.spec().clone()).unwrap();
@@ -315,6 +325,7 @@ mod tests {
                 half_extents: [0.032, 0.032, 0.085],
                 mass_kg: 0.16,
                 rgba: [0.22, 0.55, 0.85, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "target_cube".into(),
@@ -322,6 +333,7 @@ mod tests {
                 half_extents: [0.024, 0.024, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.88, 0.25, 0.22, 1.0],
+                ..Default::default()
             },
         ];
         let mut backend = MujocoBackend::new(&objs, 0.001).unwrap();
@@ -435,6 +447,7 @@ mod tests {
             half_extents: [0.024, 0.024, 0.024],
             mass_kg: 0.12,
             rgba: [0.85, 0.30, 0.20, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new_with_preset(RobotPreset::Ur6Dof, &objs, 0.001).unwrap();
         assert_eq!(backend.spec().dof, 6, "expected auto-discovered 6-DoF arm");
@@ -496,6 +509,7 @@ mod tests {
             half_extents: [0.052, 0.018, 0.024], // 10.4 cm long x 3.6 cm wide: MUST align yaw!
             mass_kg: 0.14,
             rgba: [0.9, 0.3, 0.2, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new_benchmark(
             RobotPreset::FrankaPanda,
@@ -541,6 +555,7 @@ mod tests {
             half_extents: [0.068, 0.058, 0.028], // 13.6cm x 11.6cm (> 8cm gripper max!)
             mass_kg: 0.35,
             rgba: [0.55, 0.36, 0.85, 1.0],
+            ..Default::default()
         }];
         let mut backend = MujocoBackend::new_benchmark(
             RobotPreset::FrankaPanda,
@@ -713,6 +728,7 @@ mod tests {
                 half_extents: [0.052, 0.018, 0.024],
                 mass_kg: 0.14,
                 rgba: [0.90, 0.28, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "unknown_cube".into(),
@@ -720,6 +736,7 @@ mod tests {
                 half_extents: [0.026, 0.026, 0.024],
                 mass_kg: 0.12,
                 rgba: [0.20, 0.68, 0.42, 1.0],
+                ..Default::default()
             },
         ];
         let yaws = vec![34.0_f64.to_radians(), 0.0];
@@ -800,6 +817,7 @@ mod tests {
                 half_extents: [0.020, 0.020, 0.024],
                 mass_kg: 0.10,
                 rgba: [0.90, 0.24, 0.22, 1.0],
+                ..Default::default()
             },
             SceneObjectSpec {
                 name: "button_pad".into(),
@@ -807,6 +825,7 @@ mod tests {
                 half_extents: [0.030, 0.030, 0.018],
                 mass_kg: 0.80,
                 rgba: [0.22, 0.72, 0.32, 1.0],
+                ..Default::default()
             },
         ];
         let extras = SceneExtras {
@@ -879,5 +898,74 @@ mod tests {
             "red_peg did not seat inside yellow_bowl: dist={dist_to_bowl:.3}m pos={:?}",
             peg_after.center
         );
+    }
+
+    #[test]
+    fn global_signature_40cm_workspace_jump_reid_and_pick_in_mujoco() {
+        let objects = vec![
+            SceneObjectSpec {
+                name: "red_bar".into(),
+                pos: [0.46, -0.20, 0.025],
+                half_extents: [0.055, 0.018, 0.025],
+                mass_kg: 0.14,
+                rgba: [0.85, 0.20, 0.20, 1.0],
+                ..Default::default()
+            },
+            SceneObjectSpec {
+                name: "big_crate".into(),
+                pos: [0.44, 0.04, 0.045],
+                half_extents: [0.068, 0.062, 0.045],
+                mass_kg: 0.50,
+                rgba: [0.55, 0.30, 0.80, 1.0],
+                ..Default::default()
+            },
+        ];
+        let extras = SceneExtras {
+            drawer: None,
+            pour: None,
+        };
+        let mut backend = MujocoBackend::new_benchmark(
+            RobotPreset::FrankaPanda,
+            &objects,
+            &[0.0, 0.0],
+            &extras,
+            0.001,
+        )
+        .expect("mujoco init");
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let max_age_ns = cfg.spatial.tracking_max_age_ns;
+        let mut kernel = ManipulationKernel::new(cfg, 107).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(4096);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        let bar_cl = kernel
+            .mem
+            .clusters
+            .iter()
+            .find(|c| (c.centroid[1] + 0.20).abs() < 0.05)
+            .expect("red_bar cluster")
+            .cluster_id;
+        let tag_rec = kernel.execute_command(&mut backend, tag_cmd(bar_cl, "red_bar", false), None);
+        assert_eq!(tag_rec.ok, 1);
+        let key = ObjectKey::from_label("red_bar", 1);
+        let orig_track = kernel.mem.objects.get(key).unwrap().track_id;
+
+        // Human relocates `red_bar` 40 cm to the opposite side of the table AND rotates it 90 deg!
+        backend
+            .simulate_human_nudge_pose("red_bar", [0.46, 0.20, 0.026], std::f64::consts::FRAC_PI_2)
+            .expect("nudge red_bar 40cm across table");
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        let slot = kernel
+            .mem
+            .objects
+            .require_tracked(key, backend.state().timestamp_ns, max_age_ns)
+            .expect("global visual_sig re-ID must preserve tracking across 40cm jump");
+        assert_eq!(slot.track_id, orig_track, "track_id must persist across relocation");
+        assert!((slot.pos_world[1] - 0.20).abs() < 0.025, "re-locked wrong pos: {:?}", slot.pos_world);
+
+        // Pick at the NEW relocated + rotated pose with ZERO VLM calls!
+        let pick_rec = kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, key), None);
+        assert_eq!(pick_rec.ok, 1, "pick after 40cm global re-ID failed: {}", pick_rec.fault);
     }
 }

@@ -10,7 +10,45 @@ use fulcrum_types::{DeltaEventKind, FaultKind, ObjectKey, SafetyFault};
 use nalgebra::Vector3;
 use std::time::Instant;
 
+/// Push, then verify the object's perceived final position. Objects can roll on, stop short, or
+/// spin away, so one corrective push from wherever it ended is allowed before reporting a fault.
 pub fn execute_push(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    target_pos: [f32; 3],
+) -> Result<(), SafetyFault> {
+    let spatial = ctx.cfg.spatial;
+    let tol_m = 2.0 * (spatial.safety_clearance_m + ctx.mem.esdf.quantization_error_m());
+    let mut last = SafetyFault::invalid_target(target_key);
+    for _ in 0..2 {
+        push_once(ctx, backend, target_key, target_pos)?;
+        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+        let now_ns = backend.state().timestamp_ns;
+        let slot = *ctx.mem.objects.require_observed(target_key, now_ns, spatial.tracking_max_age_ns)?;
+        let err_m = (slot.pos_world[0] - target_pos[0]).hypot(slot.pos_world[1] - target_pos[1]);
+        if err_m <= tol_m {
+            ctx.mem.deltas.push(
+                now_ns,
+                DeltaEventKind::PushSucceeded,
+                target_key,
+                ObjectKey::EMPTY,
+                slot.pos_world,
+                err_m,
+                FaultKind::None,
+            );
+            return Ok(());
+        }
+        last = SafetyFault::invalid_target(target_key);
+        last.link_or_code = 1;
+        last.metric_a = err_m;
+        last.metric_b = tol_m;
+        last.vec_a = slot.pos_world;
+    }
+    Err(last)
+}
+
+fn push_once(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,
@@ -38,7 +76,8 @@ pub fn execute_push(
     let rows = fulcrum_memory::quat_to_world_to_local_rows(slot.quat_world);
     let lx = rows[0] as f64 * dir.x + rows[1] as f64 * dir.y;
     let ly = rows[3] as f64 * dir.x + rows[4] as f64 * dir.y;
-    let proj_r = lx.abs() * (slot.half_extents[0] as f64) + ly.abs() * (slot.half_extents[1] as f64);
+    let proj_r =
+        lx.abs() * (slot.half_extents[0] as f64) + ly.abs() * (slot.half_extents[1] as f64);
 
     let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
     let min_safe_ee_z = table_z
@@ -71,20 +110,20 @@ pub fn execute_push(
     // 1. Move closed bumper cleanly to hover behind the object.
     let t_s = Instant::now();
     let sim_s = backend.state().timestamp_ns;
-    let (h_path, _) = ctx.plan_verified_to_pose(backend, hover_pos, push_rot, target_key, &excluded)?;
+    let (h_path, _) = ctx.plan_verified_to_pose(backend, hover_pos, push_rot, target_key, &[])?;
     ctx.execute_verified_path(
         backend,
         &h_path,
         closed_w,
-        &excluded,
+        &[],
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
 
     // 2. Descend behind the object cleanly.
-    let (d_path, _) = ctx.plan_verified_to_pose(backend, contact_start, push_rot, target_key, &excluded)?;
+    let (d_path, _) =
+        ctx.plan_verified_to_pose(backend, contact_start, push_rot, target_key, &excluded)?;
     ctx.execute_verified_path(
         backend,
         &d_path,
@@ -93,7 +132,6 @@ pub fn execute_push(
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
 
     // 3. Smooth incremental compliant slide at low contact velocity (0.14 m/s prevents rigid impact spikes).
@@ -105,7 +143,8 @@ pub fn execute_push(
             behind_xy.y + (end_xy.y - behind_xy.y) * u,
             push_z,
         );
-        let (p_path, _) = ctx.plan_verified_to_pose(backend, wp, push_rot, target_key, &excluded)?;
+        let (p_path, _) =
+            ctx.plan_verified_to_pose(backend, wp, push_rot, target_key, &excluded)?;
         ctx.execute_verified_path_at_speed(
             backend,
             &p_path,
@@ -114,7 +153,6 @@ pub fn execute_push(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            700,
             Some(0.14),
         )?;
     }
@@ -124,36 +162,17 @@ pub fn execute_push(
         backend.state().timestamp_ns.saturating_sub(sim_s) / 1_000_000,
     );
 
-    // 4. Retract cleanly upward and refresh System 2 memory.
-    if let Ok((r_path, _)) =
-        ctx.plan_verified_to_pose(backend, retract_pos, push_rot, ObjectKey::EMPTY, &excluded)
-    {
-        let _ = ctx.execute_verified_path(
-            backend,
-            &r_path,
-            ctx.cfg.robot.gripper_max_width_m,
-            &excluded,
-            None,
-            false,
-            ctx.cfg.safety.default_force_limit_n,
-            600,
-        );
-    }
-    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-    let final_pos = ctx
-        .mem
-        .objects
-        .get(target_key)
-        .map(|s| s.pos_world)
-        .unwrap_or(target_pos);
-    ctx.mem.deltas.push(
-        backend.state().timestamp_ns,
-        DeltaEventKind::PushSucceeded,
-        target_key,
-        ObjectKey::EMPTY,
-        final_pos,
-        dist as f32,
-        FaultKind::None,
-    );
-    Ok(())
+    // 4. Retract upward (fallback: straight up). A failed retract leaves the arm against the
+    // object, so it is reported rather than ignored.
+    let force_limit = ctx.cfg.safety.default_force_limit_n;
+    let open_w = ctx.cfg.robot.gripper_max_width_m;
+    ctx.plan_verified_to_pose(backend, retract_pos, push_rot, ObjectKey::EMPTY, &excluded)
+        .and_then(|(path, _)| {
+            ctx.execute_verified_path(backend, &path, open_w, &excluded, None, false, force_limit)
+                .map(|_| ())
+        })
+        .or_else(|f| match f.kind {
+            FaultKind::Cancelled => Err(f),
+            _ => ctx.retreat_up(backend, &excluded),
+        })
 }

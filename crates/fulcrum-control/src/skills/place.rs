@@ -14,21 +14,13 @@ pub fn execute_place(
     let held = ctx
         .held
         .ok_or_else(|| SafetyFault::simple(FaultKind::GripperEmpty))?;
-    // Sync held object pose from robot proprioception before ESDF perception so held voxels stay owned by held.key.
-    let fk_cur = backend.forward_kinematics(&backend.state().q);
     let off_local = Vector3::new(
         held.offset_ee_local[0] as f64,
         held.offset_ee_local[1] as f64,
         held.offset_ee_local[2] as f64,
     );
-    let held_center_world = fk_cur.ee_pos + fk_cur.ee_rot * off_local;
-    if let Some(hslot) = ctx.mem.objects.get_mut(held.key) {
-        hslot.pos_world = [
-            held_center_world.x as f32,
-            held_center_world.y as f32,
-            held_center_world.z as f32,
-        ];
-    }
+    // Sync held object position & orientation from robot proprioception before ESDF perception.
+    ctx.sync_held_slot_pose(backend);
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
     let mut excluded = vec![held.key];
     excluded.extend_from_slice(extra_excluded);
@@ -42,9 +34,11 @@ pub fn execute_place(
         + ctx.cfg.robot.gripper_tip_overhang_m
         + (ctx.cfg.spatial.safety_clearance_m as f64)
         + 0.003;
-    let mut place_vec =
-        Vector3::new(target_pos[0] as f64, target_pos[1] as f64, target_pos[2] as f64)
-            - ee_offset_world;
+    let mut place_vec = Vector3::new(
+        target_pos[0] as f64,
+        target_pos[1] as f64,
+        target_pos[2] as f64,
+    ) - ee_offset_world;
     place_vec.z = place_vec.z.max(min_safe_ee_z);
     let hover_vec = place_vec + Vector3::new(0.0, 0.0, hover_h);
     let jaw_hold = held.grip_cmd_width_m;
@@ -52,16 +46,15 @@ pub fn execute_place(
     // 1. Swept-verified transit to hover above placement spot.
     let t_tr = std::time::Instant::now();
     let sim_tr = backend.state().timestamp_ns;
-    let (hover_path, _) = ctx.plan_verified_to_pose(backend, hover_vec, rot, held.key, &excluded)?;
+    let (hover_path, _) = ctx.plan_verified_to_pose(backend, hover_vec, rot, held.key, &[])?;
     ctx.execute_verified_path(
         backend,
         &hover_path,
         jaw_hold,
-        &excluded,
+        &[],
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        900,
     )?;
     ctx.trace.push_stage(
         "place_transit",
@@ -81,7 +74,6 @@ pub fn execute_place(
         None,
         true,
         ctx.cfg.safety.default_force_limit_n,
-        600,
     )?;
     ctx.trace.push_stage(
         "place_down",
@@ -93,27 +85,33 @@ pub fn execute_place(
     let open_w = ctx.cfg.robot.gripper_max_width_m;
     ctx.settle_gripper(backend, open_w, 35, 120, false);
 
-    let now_ns = backend.state().timestamp_ns;
     ctx.held = None;
-    ctx.mem.objects.set_held(held.key, false, now_ns);
     if let Some(slot) = ctx.mem.objects.get_mut(held.key) {
         slot.pos_world = target_pos;
     }
 
-    // 4. Retract cleanly to hover height.
-    if let Ok((ret_path, _)) =
-        ctx.plan_verified_to_pose(backend, hover_vec, rot, ObjectKey::EMPTY, &excluded)
-    {
-        let _ = ctx.execute_verified_path(
-            backend,
-            &ret_path,
-            open_w,
-            &excluded,
-            None,
-            false,
-            ctx.cfg.safety.default_force_limit_n,
-            500,
-        );
+    // 4. Retract to hover height before releasing `HeldByGripper` mask protection so the open
+    // fingers clear the placed object's depth footprint before System 2 re-observes it. Fallback:
+    // straight-up retreat. If both fail the object is down but the arm is parked against it, and
+    // the next command would start in contact, so the failure is reported, never swallowed.
+    let t_ret = std::time::Instant::now();
+    let force_limit = ctx.cfg.safety.default_force_limit_n;
+    let retract = ctx
+        .plan_verified_to_pose(backend, hover_vec, rot, ObjectKey::EMPTY, &excluded)
+        .and_then(|(path, _)| {
+            ctx.execute_verified_path(backend, &path, open_w, &excluded, None, false, force_limit)
+                .map(|_| ())
+        })
+        .or_else(|f| match f.kind {
+            FaultKind::Cancelled => Err(f),
+            _ => ctx.retreat_up(backend, &excluded),
+        });
+    ctx.trace.push_stage("place_retract", t_ret.elapsed().as_micros() as u64, 0);
+
+    let now_ns = backend.state().timestamp_ns;
+    ctx.mem.objects.set_held(held.key, false, now_ns);
+    if let Some(slot) = ctx.mem.objects.get_mut(held.key) {
+        slot.pos_world = target_pos;
     }
 
     ctx.mem.deltas.push(
@@ -125,5 +123,5 @@ pub fn execute_place(
         0.0,
         FaultKind::None,
     );
-    Ok(())
+    retract
 }

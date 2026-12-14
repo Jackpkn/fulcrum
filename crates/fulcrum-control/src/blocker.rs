@@ -7,7 +7,7 @@
 
 use crate::backend::RobotBackend;
 use crate::planner::GlobalPlanner;
-use crate::swept::{HeldVolume, SweptVerifier};
+use crate::swept::{HeldVolume, ObstacleScope, SweptVerifier};
 use fulcrum_memory::WorldMemory;
 use fulcrum_types::{MotionConfig, ObjectKey, VisibilityState};
 
@@ -57,18 +57,17 @@ impl BlockerAnalyzer {
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
 
         for (cand_key, _, _, cand_ext) in candidates {
-            let excluded = [target_key, cand_key];
-            if let Ok(path) = planner.plan_path(
-                backend,
-                mem,
-                verifier,
-                motion,
-                q_start,
-                q_goal,
-                &excluded,
-                held,
-            ) {
-                if let Ok(clear) = verifier.verify_path(backend, mem, &path, &excluded, held) {
+            // Counterfactual: the candidate is removed entirely; the target stays contact-only.
+            let ignore = [cand_key];
+            let contact = [target_key];
+            let scope = ObstacleScope {
+                ignore: &ignore,
+                contact: &contact,
+            };
+            if let Ok(path) =
+                planner.plan_path(backend, mem, verifier, motion, q_start, q_goal, scope, held)
+            {
+                if let Ok(clear) = verifier.verify_path(backend, mem, &path, scope, held) {
                     if let Some(park_xyz) =
                         find_free_parking_spot(backend, mem, cand_key, cand_ext, target_pos)
                     {
@@ -124,7 +123,8 @@ pub fn find_free_parking_spot(
                     continue;
                 }
                 let s_rad = slot.half_extents[0].hypot(slot.half_extents[1]);
-                let gap = (cx - slot.pos_world[0]).hypot(cy - slot.pos_world[1]) - (mover_rad + s_rad);
+                let gap =
+                    (cx - slot.pos_world[0]).hypot(cy - slot.pos_world[1]) - (mover_rad + s_rad);
                 if gap < min_obj_gap {
                     min_obj_gap = gap;
                 }

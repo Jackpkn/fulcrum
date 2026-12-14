@@ -34,11 +34,10 @@ pub fn execute_pour(
         now_ns,
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
-    let _ = ctx.mem.objects.require_tracked(
-        target_key,
-        now_ns,
-        ctx.cfg.spatial.tracking_max_age_ns,
-    )?;
+    let _ =
+        ctx.mem
+            .objects
+            .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?;
 
     if ctx.held.map(|h| h.key) != Some(source_key) {
         execute_pick(ctx, backend, source_key, GraspMode::RimGrasp)?;
@@ -94,14 +93,26 @@ pub fn execute_pour(
             pour_z,
         );
         // Verify full upright + final tilted IK reachability before committing to this pour side.
-        match ctx.planner.solve_target_config(backend, &q_cur, cand_pos, base_rot, 0.008, 0.08) {
+        match ctx
+            .planner
+            .solve_target_config(backend, &q_cur, cand_pos, base_rot, 0.008, 0.08)
+        {
             Ok(q_up) => {
                 let rot_end = rotate_around_axis(base_rot, pour_axis, tilt_mag);
-                match ctx.planner.solve_target_config(backend, &q_up, cand_pos, rot_end, 0.008, 0.08) {
+                match ctx
+                    .planner
+                    .solve_target_config(backend, &q_up, cand_pos, rot_end, 0.008, 0.08)
+                {
                     Ok(q_end) => {
                         if ctx
                             .verifier
-                            .verify_path(backend, ctx.mem, &[q_up, q_end], &excluded, ctx.held)
+                            .verify_path(
+                                backend,
+                                ctx.mem,
+                                &[q_up, q_end],
+                                crate::swept::ObstacleScope::contact(&excluded),
+                                ctx.held,
+                            )
                             .is_ok()
                         {
                             chosen = Some((cand_pos, base_rot, pour_axis));
@@ -119,7 +130,8 @@ pub fn execute_pour(
     // 1. Swept-verified transit above target container rim.
     let t_tr = Instant::now();
     let sim_tr = backend.state().timestamp_ns;
-    let (tr_path, _) = ctx.plan_verified_to_pose(backend, pour_pos, base_rot, source_key, &excluded)?;
+    let (tr_path, _) =
+        ctx.plan_verified_to_pose(backend, pour_pos, base_rot, source_key, &excluded)?;
     ctx.execute_verified_path(
         backend,
         &tr_path,
@@ -128,7 +140,6 @@ pub fn execute_pour(
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
-        1000,
     )?;
     ctx.trace.push_stage(
         "pour_transit",
@@ -150,7 +161,6 @@ pub fn execute_pour(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            600,
         )?;
     }
 
@@ -189,7 +199,6 @@ pub fn execute_pour(
             None,
             false,
             ctx.cfg.safety.default_force_limit_n,
-            700,
         )?;
     }
     ctx.trace.push_stage(

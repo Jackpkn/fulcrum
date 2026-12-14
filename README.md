@@ -1,125 +1,139 @@
 # Fulcrum
 
-**Fulcrum** is a fast, safety-first manipulation kernel for agentic robotics.
+**Fulcrum** lets any vision-language model or coding agent (Claude Code, Antigravity, Cursor, Gemini, GPT, or local models) control a robot arm through simple MCP tools while a fast Rust/C11 engine handles 3D perception, collision checking, tracking, and 1 kHz torque control locally.
 
-Any coding agent or vision-language model (Claude Code, Gemini CLI, Codex, OpenAI, Anthropic, Google Gemini, or a local model) can see the workspace, discover unknown objects by sight, and run verified physical skills through clean MCP tools (`observe_world`, `capture_view`, `tag_object`, `carry`, `pick`, `place`, `stack`, `flip`, `push`, `pour`, `pull_articulated`, `press`, `insert`, `emergency_stop`, `get_trace`), while Fulcrum handles real RGB-D 3D memory, live translation/rotation tracking, whole-arm collision checks, and 1 kHz torque control locally.
-
----
-
-## Core Design Principles
-
-1. **Zero silent fallbacks.** Physical robots cannot guess when safety cannot be proven. Every trajectory is swept-volume checked across the full arm (including upper wrist housing, wide palm, live fingers, and held object) before any torque is sent. If a path is blocked, tracking is lost, force exceeds limits, or a stack would tip over, Fulcrum returns a typed `SafetyFault` and holds safely in gravity-compensated `SafeHold`.
-2. **Zero hardcoded geometry or object poses.** Voxel resolution, safety margins, and CCD step sizes derive from sensor spacing and uncertainty (`SpatialConfig::derive_from_sensor`). Robot DoF (`1..=8`), wrist/palm capsules, and finger geometry are auto-extracted from the MuJoCo model (`mjModel`). In open-world mode (`--scene benchmark` or `--start-untagged`), the kernel starts with zero pre-registered object labels — unlabeled 3D clusters (`[1], [2], ...`) are projected onto live RGB cameras (`overhead_cam`, `wrist_cam`) so any VLM can discover and tag unknown objects on the fly.
-3. **Zero HTTP, WebSocket, or UDP on the robot bus.** Agents talk to the 1 kHz Rust kernel over a POSIX `mmap` shared-memory blackboard (`fulcrum-shm` SeqLock + lock-free SPSC rings via `libfulcrum_shm.dylib` / `.so`). Cross-process Python reads take ~30–70 µs; native Rust reads take < 1 µs.
-4. **System 2 absorbs live moves and rotations without waking the VLM.** Each tagged object gets a stable 64-bit `ObjectKey(class_hash, instance_id)`. If a human slides or rotates an object mid-task, System 2 re-locks its live 6D pose (`pos_world` + `quat_world`) in < 1 ms using ARM64 NEON SIMD, and orientation-aware grasps align the gripper automatically without asking the VLM to replan.
-5. **Automatic blocker attribution and clearing.** If clutter blocks a grasp corridor, counterfactual ESDF masking identifies the exact blocking object (`FaultKind::BlockedBy`) and a free parking spot. With `allow_auto_clear=true`, Fulcrum parks the blocker aside and completes the task cleanly.
+The VLM decides *what* to do. Fulcrum handles *how* to move safely without hitting anything.
 
 ---
 
-## Architecture
+## Why Fulcrum Exists
 
-```
-Claude Code / Gemini CLI / Codex / Any VLM (OpenAI, Anthropic, Gemini, local)
-        │  stdio MCP (agent/mcp_server.py) or direct SDK (agent/run_agent.py)
-        ▼
-  Zero-Copy POSIX mmap Blackboard (crates/fulcrum-shm -> libfulcrum_shm.dylib)
-  SeqLock snapshots (telemetry, objects, unlabeled clusters, traces) + lock-free SPSC rings
-        │
-        ├── System 2: Physical Memory (crates/fulcrum-memory, 60–200 Hz)
-        │     ├── UnlabeledCluster discovery ([1], [2], ... from live 3D sensors)
-        │     ├── ObjectRegistry (128 slots, ObjectKey = FNV-1a class_hash + instance_id)
-        │     ├── SparseEsdf (sensor-derived voxel pitch + counterfactual masking)
-        │     ├── SkillCache (object-local grasp offsets & slip-tuned force priors)
-        │     ├── EpisodicDeltaLog (compact event ring for low-token VLM turns)
-        │     └── LiveDisturbanceTracker (NEON OBB check + live 6D translation/rotation re-lock)
-        │
-        └── System 1: 1 kHz Manipulation Kernel (crates/fulcrum-control + crates/fulcrum-simd)
-              ├── C11 + ARM64 NEON SIMD multi-capsule-vs-point-cloud & OBB kernels
-              ├── SweptVerifier (continuous full-arm + wrist/palm + held-object CCD)
-              ├── GlobalPlanner (DOF-generic nullspace DLS IK + RRT-Connect + shortcutting)
-              ├── BlockerAnalyzer (counterfactual blocker diagnosis & parking synthesis)
-              ├── GeometricFabricController (1 kHz operational-space torque + ESDF elbow repulsion)
-              ├── MomentumObserver (1 kHz sensorless touchdown, jam & slip reflexes)
-              ├── BimanualCoordinator (cross-arm swept clearance + coupled two-hand carry)
-              └── Skills: pick (yaw-aligned), place, stack, flip, push, pour, pull_articulated, rearrange
-        │
-        ▼
-  Direct MuJoCo C-API Backend (crates/fulcrum-mujoco/csrc/mj_bridge.c — DOF-generic, zero Python on control loop)
+Large VLMs are great at understanding messy scenes ("put the wide black bowl in the bottom drawer and shut it") and terrible at 1,000 Hz motor control and millimeter geometry.
+
+Fulcrum splits the work cleanly into three layers:
+
+1. **System 3 — Any Frozen VLM (0.1–2 Hz over MCP):** Looks at live overhead + wrist images with numbered `[1], [2], ...` Set-of-Mark badges, reads plain 3D scene facts (`alphabet_soup INSIDE basket`, `GRIPPER: EMPTY / OPEN`), tags objects once, and sends high-level skill plans (`carry`, `stack`, `flip`, `push`, `pour`, `pull_articulated`, `press`, `insert`, `execute_plan`).
+2. **System 2 — Physical & Episodic Memory (60–200 Hz, Rust + C11/NEON over POSIX `mmap`):** Fuses calibrated multi-camera RGB-D (`agentview` + `wrist_cam`) into robot-free 3D point clouds with zero simulator ground-truth peeking. Splits touching objects across height cliffs and color plateaus, extracts 3D non-convex affordances (open cavities/rims, side handles, curved C-arc medial spines, wide thin-lip plate bevels, crumpled cloth ridges), tracks every tagged object with a 3D topple-invariant shape + RGB + contrast signature (`visual_sig`), and preserves object permanence across closed drawers and opaque containers (`STORED_INSIDE`).
+3. **System 1 — 1 kHz Manipulation Kernel (Rust + C11/NEON + MuJoCo C-API / Physical Hardware):** Extracts exact robot link capsules (including wide wrist housings, palms, and sliding fingers), plans lateral C11/NEON obstacle detours (`BlockedBy` + auto-park-aside), refines final grasps with closed-loop `wrist_cam` depth servoing and spiral insertion search, runs 1 kHz operational-space torque control (single-arm or dual-arm bimanual), and enforces hardware velocity/heartbeat/drop-proof park guards.
+
+### Hard Rules Built Into the Code
+- **No silent fallbacks or fake defaults.** If a path is blocked, tracking is lost, jaws close on empty air (`GripperEmpty`), a stack would tip (`UnstableStack`), or a direction vector is invalid (`InvalidTarget`), Fulcrum stops and returns an explicit `SafetyFault`.
+- **No hardcoded robot or table dimensions.** Joint count (`1..=8` DoF), link capsules, kinematic reach, finger opening limits, camera lists, and table height are discovered live from `mjModel` and depth data.
+- **No HTTP, WebSocket, or UDP on the robot control bus.** Processes talk over a zero-copy POSIX shared-memory blackboard (`libfulcrum_shm`) with sub-millisecond reads.
+
+---
+
+## Repo Layout
+
+```text
+crates/
+  fulcrum-types/    C-compatible structs, ObjectSlot (track_id + visual_sig), SafetyFault
+  fulcrum-simd/     C11 + ARM64 NEON SIMD capsule-vs-cloud, OBB, and depth-unproject kernels
+  fulcrum-shm/      Zero-copy POSIX mmap SeqLock + lock-free SPSC ring buffers
+  fulcrum-memory/   Multi-view RGB-D clustering, 3D affordances, SparseEsdf, SkillCache, 3D re-ID
+  fulcrum-control/  1 kHz torque controller, swept CCD, RRT-Connect, blocker clearing, skills
+  fulcrum-mujoco/   Direct MuJoCo C-API backend (`mj_bridge.c`, `mj_viewer.c`) + `fulcrum_daemon` binary
+  fulcrum-mcp/      Native Rust stdio MCP server (`fulcrum_mcp`) with native Set-of-Mark `capture_view`,
+                    bimanual coordination over SHM, and cross-process E2E tests (`tests/e2e_daemon_mcp.rs`)
+scripts/
+  install_mcp.py    One-command MCP config generator/installer for Claude Code, Antigravity, Cursor
 ```
 
 ---
 
 ## Quick Start
 
-### 1. Build and run all Rust tests (1 kHz MuJoCo physics)
+### 1. Build and Test the Pure Rust/C11 Workspace
 
 ```bash
-cargo build --release
-cargo test --release
+cargo build --release --workspace
+cargo test --release --workspace -- --test-threads=4
 ```
 
-What the Rust test suite verifies live in 1 kHz MuJoCo physics:
-- Open-world untagged cluster discovery (`0` pre-registered labels -> `tag_object` -> human slides + rotates object `+36° -> -28°` -> wrist-aligned pick)
-- Non-prehensile `push` for crates wider than the gripper jaws
-- Compliant `pull_articulated` opening a rotated wooden drawer at unknown yaw (`+18°`)
-- Physical `pour` transferring real liquid spheres from a hollow pitcher into a catching bowl
-- Bimanual cross-arm swept collision guard and coupled two-hand carry
-- Stable `stack`, hard `UnstableStack` refusal, physical 180° `flip`, strict `BlockedBy` attribution + auto-clear, and 6-DoF (`ur6`) compatibility
-
-### 2. Start the 1 kHz daemon and live 60 FPS 3D viewer
-
-Open-world benchmark scene (starts 100% untagged with rotated bar, wide crate, rotated wooden drawer, hollow pitcher with physical liquid spheres, and catching bowl):
+### 2. Start the 1 kHz Daemon (Pure RGB-D Depth Mode by Default)
 
 ```bash
 ./target/release/fulcrum_daemon \
   --robot panda \
   --scene benchmark \
-  --realtime-scale 0.45 \
-  --shm-path /tmp/fulcrum_bus.shm
+  --realtime-scale 0.5 \
+  --shm-path /tmp/fulcrum_bus.shm \
+  --export-xml /tmp/fulcrum_scene.xml
 ```
 
-Useful flags:
-- `--robot panda | ur6 | capsule` (default: real 67-mesh 7-DoF Franka Emika Panda)
+Flags:
+- `--robot panda | ur6 | capsule`
 - `--scene benchmark | arena | stack | flip | blocker`
-- `--perception rgbd | oracle` (`rgbd` uses calibrated pinhole depth cameras + C11/NEON robot-capsule masking + PCA clustering with zero ground-truth peeking)
-- `--start-untagged` (force zero pre-registered labels on any scene)
-- `--randomize-seed <N>` (randomize object XY positions and yaw orientations)
+- `--perception rgbd | oracle` (default: `rgbd`, calibrated depth raycast with zero ground-truth peeking)
+- `--start-untagged` / `--randomize-seed <N>`
+- `--trace-log <path>` episode log, one JSON line per command (default `/tmp/fulcrum_trace.jsonl`)
+- `--skill-memory <path>` learned per-object grasp priors, persisted across restarts (default `~/.fulcrum/skills.json`, `""` disables)
+- `--report` print the failure report from `--trace-log` and exit
 
-Watch live at 60 FPS on macOS:
+### 3. Connect Claude Code, Antigravity, or Cursor in One Command
 
-```bash
-PYTHONPATH=/Users/pawankumar/Projects/fulcrum mjpython -m agent.live_viewer \
-  --shm-path /tmp/fulcrum_bus.shm --xml-path /tmp/fulcrum_scene.xml
-```
-
-Structured timing traces (`plan_us`, `tick_avg_us`, `tick_p99_us`, `ccd_checks`, per-stage wall/sim breakdown) are readable via MCP `get_trace` and appended to `/tmp/fulcrum_trace.jsonl`.
-
-### 3. Connect Claude Code / Gemini CLI / Antigravity / Codex via MCP
-
-```json
-{
-  "mcpServers": {
-    "fulcrum": {
-      "command": "python3",
-      "args": ["-m", "agent.mcp_server", "--shm-path", "/tmp/fulcrum_bus.shm"],
-      "cwd": "/Users/pawankumar/Projects/fulcrum"
-    }
-  }
-}
-```
-
-Open-world loop from any VLM:
-1. Call `capture_view(camera="overhead_cam")` (or `"wrist_cam"`) to see the live RGB image with `[1], [2], ...` badges on discovered 3D clusters.
-2. Call `tag_object(cluster_id=..., label=...)` to name the objects you care about.
-3. Call `pick`, `place`, `stack`, `flip`, `push`, `pour`, or `pull_articulated` — System 2 tracks them live even if moved or rotated.
-
-### 4. Platform Adapters (`FulcrumShmAdapter`, `LiberoAdapter`) & Trace-Driven RSI
-
-- **Platform adapters (`agent/platforms/`):** Unified `PlatformAdapter` + `RobotProfile` interface backed by Fulcrum's native C11/NEON RGB-D library (`libfulcrum_memory.dylib`). Includes `FulcrumShmAdapter` (local 1 kHz daemon) and `LiberoAdapter` (drop-in adapter for public LIBERO-Long / LIBERO-100 benchmarks on Franka Panda).
-- **Trace-driven RSI (`agent/rsi/`):** Run randomized per-skill microbenchmarks backed by `CommandTrace` (`python -m agent.rsi.microbench --skill carry --seeds 0,1,2 --perception rgbd`) and evolve strategy prompts under strict safety & cost/success-rate gates (`RsiEvolutionLoop`).
-
-### 5. Run all cross-process Python tests
+Print the ready-to-paste MCP config:
 
 ```bash
-pytest agent/tests/ -v
+python3 scripts/install_mcp.py --client claude
 ```
+
+Or install it directly into your client config (`claude`, `antigravity`, or `cursor`):
+
+```bash
+python3 scripts/install_mcp.py --client antigravity --write
+```
+
+---
+
+## Async Control: Think While the Arm Moves
+
+Skill tools block until the motion finishes. To keep reasoning while the robot moves, use:
+
+- `submit` — `{skill, args}` or `{steps: [...]}`; returns a `job_id` immediately.
+- `status` — `queued | running | succeeded | failed | cancelled`, current step, per-step receipts.
+- `cancel` — stops the motion in flight within one control tick and holds; drops remaining steps.
+
+Before every step (in `submit` jobs and `execute_plan`) the live world is re-checked and steps whose
+goal already holds are skipped (`pick` of an already-held object, `carry`/`stack` already ON/INSIDE
+the target), so a plan made from a stale observation does not redo or undo work. `emergency_stop`
+bypasses the queue and cancels everything issued before it.
+
+## Self-Improvement Loop
+
+1. **Score:** `cargo test --release -p fulcrum-mujoco --test disturbance_matrix -- --nocapture`
+   moves objects while the VLM is thinking and mid-skill (approach, grasp, carry). It fails on any
+   silent failure (a success receipt the simulator disagrees with) and on a score below the
+   `MIN_ADAPTED` ratchet (currently 24/32; the other 8 are out of reach and must fault honestly).
+2. **Diagnose:** `fulcrum_daemon --report` (or the `get_harness_report` MCP tool) ranks failure
+   clusters `(skill → fault, link, failing stage)` from the persistent episode log.
+3. **Improve** the harness, keep the change only if the suite stays green, then raise `MIN_ADAPTED`.
+
+Per-object grasp learning (`SkillCache`) persists in `--skill-memory`, so experience survives restarts.
+
+## Everyday Objects: Current Capability (honest)
+
+`cargo test --release -p fulcrum-mujoco --test object_zoo -- --nocapture` drives depth-only
+perception + skills on primitive stand-ins for real objects. Every case either succeeds or stops
+with a typed fault (zero silent failures); `MIN_SUCCEEDED` ratchets the score.
+
+| object (stand-in) | pick | carry | push | stack | first failure to fix |
+|---|---|---|---|---|---|
+| cube (box) | ✅ | ✅ | ✗ ForceLimit | – | push contact force limit too tight |
+| orange (sphere r=3.7 cm) | ✅ | ✗ rolls after release | ✗ rolls past goal | – | release/push strategy for rolling objects |
+| lime (sphere r=2.4 cm) | ✗ TrackingLost | ✗ | – | – | small objects drop out of tracking |
+| banana (lying capsule) | ✗ GripperEmpty | ✗ SweptCollision | ✗ off goal | – | grasp round sections at centerline height |
+| soda can (cylinder) | ✗ ForceLimit | ✗ | – | – | tall-cylinder grasp height / contact |
+| dinner plate (22 cm) | ✗ too wide | – | ✗ SweptCollision | ✗ | needs an edge/slide-to-edge grasp skill |
+| saucer (1.2 cm thin) | ✗ clearance | – | – | ✗ | flat-object pinch grasp |
+
+Not supported yet: deformables (cloth folding needs a cloth simulation, cloth state estimation
+and fold/bimanual primitives) and real hardware (implement `RobotBackend` for the arm).
+
+---
+
+## Verified Results
+
+All numbers below come from live runs on Apple Silicon (no mocked physics):
+
+- **Rust 1 kHz physics, affordance, memory & native MCP workspace:** **48 / 48 passing** (everyday-object zoo with zero silent failures, unstacking, human-disturbance matrix 24/32 adapted with zero silent failures, async submit/status/cancel with plan reconciliation, skill memory surviving daemon restart, native `fulcrum_mcp` stdio JSON-RPC over SHM, native C11/Rust Set-of-Mark `capture_view`, dual-daemon `bimanual_parallel` execution & `SweptCollision` refusal, pure DepthRaycast `carry` dry-run refusal with `tick_count=0`, open-world RGB-D cluster discovery, height-cliff & same-height color-plateau splitting, 3D open-cavity/side-handle/cloth-ridge affordances, 3D topple-invariant shape + RGB + contrast re-ID across 45 cm moves and 90° falls, identical-clone ambiguity refusal, 6-DoF & 7-DoF arms, 180° flip, unstable-stack refusal, blocker auto-clear, rotated drawer pull, physical bead pouring).
