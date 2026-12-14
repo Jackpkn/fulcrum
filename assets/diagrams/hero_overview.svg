@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#131922"/>
+    </linearGradient>
+    <linearGradient id="flowLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#a371f7"/>
+      <stop offset="50%" stop-color="#58a6ff"/>
+      <stop offset="100%" stop-color="#3fb950"/>
+    </linearGradient>
+    <filter id="softGlow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- Outer container -->
+  <rect x="2" y="2" width="1196" height="316" rx="16" fill="url(#bgGrad)" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Top header bar -->
+  <text x="40" y="38" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.4">ZERO-TRAINING ARCHITECTURE  |  ANY FROZEN VLM  ->  NATIVE RUST ENGINE  ->  VERIFIED MOTION</text>
+  <rect x="975" y="22" width="185" height="24" rx="12" fill="#161b22" stroke="#30363d"/>
+  <circle cx="991" cy="34" r="4" fill="#3fb950"/>
+  <text x="1003" y="38" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">1,000 HZ SHM CORE</text>
+
+  <!-- Top connector track -->
+  <line x1="160" y1="74" x2="1040" y2="74" stroke="url(#flowLine)" stroke-width="2.5"/>
+  <rect x="255" y="61" width="130" height="26" rx="13" fill="#1c1932" stroke="#a371f7" stroke-width="1.2"/>
+  <text x="320" y="78" text-anchor="middle" fill="#d2a8ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600">MCP Tool Calls</text>
+
+  <rect x="572" y="61" width="138" height="26" rx="13" fill="#122138" stroke="#58a6ff" stroke-width="1.2"/>
+  <text x="641" y="78" text-anchor="middle" fill="#79c0ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600">Zero-Copy SHM</text>
+
+  <rect x="868" y="61" width="144" height="26" rx="13" fill="#10291c" stroke="#3fb950" stroke-width="1.2"/>
+  <text x="940" y="78" text-anchor="middle" fill="#56d364" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600">Verified Receipts</text>
+
+  <!-- Card 1: Frozen AI -->
+  <g filter="url(#softGlow)">
+    <rect x="40" y="104" width="250" height="178" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <circle cx="64" cy="130" r="10" fill="#231c3d" stroke="#a371f7" stroke-width="1.4"/>
+    <text x="64" y="134" text-anchor="middle" fill="#d2a8ff" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">1</text>
+    <text x="84" y="135" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="700">Any VLM / Agent</text>
+    <rect x="56" y="152" width="218" height="66" rx="8" fill="#0d1117" stroke="#262c36"/>
+    <text x="68" y="173" fill="#d2a8ff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Claude · Antigravity · Cursor</text>
+    <text x="68" y="191" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Gemini · GPT · Open Weights</text>
+    <text x="68" y="209" fill="#7ee787" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">observe_world() / submit()</text>
+    <text x="56" y="242" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Chooses what happens next.</text>
+    <text x="56" y="264" fill="#a371f7" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600">FROZEN WEIGHTS · 0.1–2 HZ</text>
+  </g>
+
+  <!-- Card 2: Harness & Consolidated Skills -->
+  <g filter="url(#softGlow)">
+    <rect x="330" y="104" width="250" height="178" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <circle cx="354" cy="130" r="10" fill="#13253e" stroke="#58a6ff" stroke-width="1.4"/>
+    <text x="354" y="134" text-anchor="middle" fill="#79c0ff" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">2</text>
+    <text x="374" y="135" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="700">MCP Skills + RSI</text>
+    <rect x="346" y="152" width="218" height="66" rx="8" fill="#0d1117" stroke="#262c36"/>
+    <text x="358" y="173" fill="#79c0ff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">carry(obj, target)</text>
+    <text x="358" y="191" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">stack / pour / pull / flip</text>
+    <text x="358" y="209" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">bimanual_handoff + retry</text>
+    <text x="346" y="242" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Pre-checks reach &amp; recovers.</text>
+    <text x="346" y="264" fill="#58a6ff" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600">SKILL CACHE · SELF-CHECKING</text>
+  </g>
+
+  <!-- Card 3: 3D Memory & Whole-Arm Planner -->
+  <g filter="url(#softGlow)">
+    <rect x="620" y="104" width="250" height="178" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <circle cx="644" cy="130" r="10" fill="#13253e" stroke="#58a6ff" stroke-width="1.4"/>
+    <text x="644" y="134" text-anchor="middle" fill="#79c0ff" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">3</text>
+    <text x="664" y="135" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="700">3D Memory + Plan</text>
+    <rect x="636" y="152" width="218" height="66" rx="8" fill="#0d1117" stroke="#262c36"/>
+    <text x="648" y="173" fill="#ffa657" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">LiveDisturbanceTracker</text>
+    <text x="648" y="191" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">SparseEsdf + Visibility</text>
+    <text x="648" y="209" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">RRT-Connect + SIMD swept</text>
+    <text x="636" y="242" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Tracks toppled / bumped items.</text>
+    <text x="636" y="264" fill="#ffa657" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600">RUST + C11/NEON · 60–200 HZ</text>
+  </g>
+
+  <!-- Card 4: 1 kHz Safety & Force Observer -->
+  <g filter="url(#softGlow)">
+    <rect x="910" y="104" width="250" height="178" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <circle cx="934" cy="130" r="10" fill="#10291c" stroke="#3fb950" stroke-width="1.4"/>
+    <text x="934" y="134" text-anchor="middle" fill="#56d364" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700">4</text>
+    <text x="954" y="135" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="700">1 kHz Safety Shield</text>
+    <rect x="926" y="152" width="218" height="66" rx="8" fill="#0d1117" stroke="#262c36"/>
+    <text x="938" y="173" fill="#56d364" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">fabric.rs + shield.rs</text>
+    <text x="938" y="191" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">observer.rs (no F/T needed)</text>
+    <text x="938" y="209" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">1 ms brake / typed fault</text>
+    <text x="926" y="242" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Brakes cleanly before contact.</text>
+    <text x="926" y="264" fill="#3fb950" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600">REAL-TIME LOOP · 1,000 HZ</text>
+  </g>
+</svg>
