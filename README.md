@@ -4,18 +4,36 @@ Fulcrum lets any pretrained vision-language model or coding agent (Claude Code, 
 
 The AI decides what needs to happen. Fulcrum handles how to move safely, track changes, recover from disturbances, and verify physical results.
 
+## Live Demos
+
+Two-arm bottle opening (left arm holds the bottle steady against spin while the right arm ratchets the cap and sets it down clear):
+
+<video src="videos/open_bottle/two_arm_success.mp4" controls autoplay loop muted playsinline width="100%"></video>
+
+LIBERO-Long 10-task benchmark reel with pure RGB-D perception:
+
+<video src="videos/fulcrum_libero_long_10of10_reel.mp4" controls autoplay loop muted playsinline width="100%"></video>
+
+Scanned YCB manipulation (concentric ceramic plate stacking, curved banana waist grasp, zero-drop rolling orange):
+
+<video src="videos/ycb_real_plate_stack_banana_orange_1x.mp4" controls autoplay loop muted playsinline width="100%"></video>
+
+Open-world pure RGB-D tabletop benchmark (`fulcrum_daemon`: unknown depth cluster discovery, push, rotated drawer pull, pour, rotated pick):
+
+<video src="videos/fulcrum_panda_rgbd_benchmark.mp4" controls autoplay loop muted playsinline width="100%"></video>
+
 ## Tasks and Capabilities
 
-| Task | How Fulcrum handles it |
-| --- | --- |
-| Open-world object discovery | Turns live depth frames into numbered 3D clusters (`[1]`, `[2]`) and Set-of-Mark camera images (`capture_view`) without peeking at simulator ground truth |
-| Pick, place, carry, and stack | Checks reachability and clearances before moving, rotates the wrist to fit the object orientation, and verifies placement using live perception |
-| Articulated pulls, pours, and flips | Opens rotated drawers compliantly, tilts containers along `SO(3)` paths to pour without spilling, pushes wide crates, and executes 180-degree flips |
-| Dual-arm coordination | Runs `bimanual_parallel`, `bimanual_handoff`, and `bimanual_coupled_carry` across two shared-memory buses with cross-arm swept collision checks |
-| Asynchronous task execution | Overlaps VLM planning with 1 kHz arm execution (`submit`, `status`, `cancel`) and reconciles every step against live world state |
-| Human disturbance recovery | Re-locks onto bumped, slid, rotated, or toppled objects using 3D shape and color signatures without waking the AI |
-| Contact, jam, and slip sensing | Estimates external forces from joint motion (`observer.rs`) to detect touchdown, drawer end stops, and slipped grasps with no F/T sensor |
-| Honest safety stops | Refuses impossible or unsafe actions before moving or brakes in 1 ms with exact typed faults (`BlockedBy`, `UnreachablePose`, `TrackingLost`, `GripperEmpty`, `UnstableStack`, `SweptCollision`, `Cancelled`) |
+| Task | How Fulcrum handles it | Demo |
+| --- | --- | --- |
+| Dual-arm coordination | Runs `bimanual_parallel`, `bimanual_handoff`, and `bimanual_coupled_carry` with cross-arm swept guards; two-arm bottle unscrewing holds bottle preload while turning the cap | [two_arm_success.mp4](videos/open_bottle/two_arm_success.mp4) |
+| Long-horizon tabletop tasks | Discovers objects from multi-view depth (`[1]`, `[2]`), checks rim/cavity grasps, and completes multi-step sequences safely | [fulcrum_libero_long_10of10_reel.mp4](videos/fulcrum_libero_long_10of10_reel.mp4) |
+| Irregular and curved objects | Handles thin concentric plates, curved bananas, and rolling spheres cleanly with closed-loop alignment | [ycb_real_plate_stack_banana_orange_1x.mp4](videos/ycb_real_plate_stack_banana_orange_1x.mp4) |
+| Open-world RGB-D benchmark | Discovers unknown objects from depth, pushes wide crates, pulls rotated drawers, pours liquid, and aligns wrist yaw for rotated picks | [fulcrum_panda_rgbd_benchmark.mp4](videos/fulcrum_panda_rgbd_benchmark.mp4) |
+| Asynchronous execution | Overlaps VLM planning with 1 kHz arm execution (`submit`, `status`, `cancel`) and reconciles every step against live world state | - |
+| Human disturbance recovery | Re-locks onto bumped, slid, rotated, or toppled objects using 3D shape and color signatures without waking the AI | - |
+| Contact, jam, and slip sensing | Estimates external forces from joint motion (`observer.rs`) to detect touchdown, drawer end stops, and slipped grasps with no F/T sensor | - |
+| Honest safety stops | Refuses impossible or unsafe actions before moving or brakes in 1 ms with exact typed faults (`BlockedBy`, `UnreachablePose`, `TrackingLost`, `GripperEmpty`, `UnstableStack`, `SweptCollision`, `Cancelled`) | - |
 
 ## How It Works
 
@@ -48,7 +66,7 @@ Fulcrum improves physical reliability in a three-stage cycle without fine-tuning
 
 - **Check before torque:** Reachability and collision clearances are checked at grasp and hover targets before moving the arm (`carry.rs` and `pick.rs`).
 - **Multi-link RRT-Connect and swept checks:** Plans joint-space paths around clutter for all robot links, wrist housing, fingers, and carried payload (`planner.rs`), checked continuously with C11 and ARM64 NEON SIMD kernels (`crates/fulcrum-simd` and `swept.rs`) so thin obstacles cannot tunnel between steps.
-- **1,000 Hz controller and brake shield:** Every millisecond, `fabric.rs` drives joint torques smoothly toward the target while steering the elbow away from obstacles, `shield.rs` verifies the arm can still brake to a full stop collision-free before accepting each tick, and `observer.rs` detects touchdown, end stops, jams, and slip from joint motion and torque alone.
+- **1,000 Hz controller and brake shield:** Every millisecond, `fabric.rs` drives torques smoothly toward the target while steering the elbow away from obstacles, `shield.rs` verifies the arm can still brake to a full stop collision-free before accepting each tick, and `observer.rs` detects touchdown, end stops, jams, and slip from joint motion and torque alone.
 
 ## Getting Started
 
