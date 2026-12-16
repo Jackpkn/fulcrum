@@ -1,0 +1,204 @@
+[
+  {
+    "result": {
+      "elapsed_ms": 22439.733,
+      "rust_reply_p95_ms": 1.7078,
+      "trajectory_ms": 5.636,
+      "stages": 1,
+      "status": "sequence complete",
+      "scene": "egg",
+      "seed": 76121,
+      "seconds": 8.29,
+      "directory": "15bfd564390743f3aff0923dc0f388b4",
+      "blocked": null,
+      "rejected": [],
+      "hits": [],
+      "broken": 0,
+      "peak_shell_N": 0.65,
+      "last": "proof hold"
+    },
+    "request": {
+      "scene": "egg",
+      "profile": 1,
+      "seed": 76121,
+      "moves": [
+        {
+          "op": "lift",
+          "at": [
+            [
+              240,
+              198
+            ],
+            [
+              401,
+              265
+            ]
+          ],
+          "depth": 0.029,
+          "span_px": 34,
+          "rise": 0.105,
+          "force": 0.72
+        }
+      ]
+    }
+  },
+  {
+    "result": {
+      "elapsed_ms": 18249.318,
+      "rust_reply_p95_ms": 0.1797,
+      "trajectory_ms": 2.258,
+      "stages": 1,
+      "status": "sequence complete",
+      "scene": "conveyor",
+      "seed": 76124,
+      "seconds": 9.03,
+      "directory": "d6d1cd9c9d974a4c9af5417a26226b8e",
+      "blocked": null,
+      "rejected": [],
+      "hits": [],
+      "broken": 0,
+      "peak_shell_N": 0.904,
+      "last": "proof hold"
+    },
+    "request": {
+      "scene": "conveyor",
+      "profile": 1,
+      "seed": 76124,
+      "delay_ms": 750,
+      "moves": [
+        {
+          "op": "lift",
+          "at": [
+            [
+              243,
+              217
+            ],
+            [
+              406,
+              284
+            ]
+          ],
+          "depth": 0.029,
+          "span_px": 34,
+          "rise": 0.105,
+          "force": 0.72
+        }
+      ]
+    }
+  },
+  {
+    "result": {
+      "elapsed_ms": 58837.816,
+      "rust_reply_p95_ms": 2.826,
+      "trajectory_ms": 9.547,
+      "stages": 0,
+      "status": "retention unverified",
+      "scene": "bottle",
+      "seed": 76122,
+      "seconds": 32.59,
+      "directory": "d8ae7a9f80f74d5d82d86fa1b9511c81",
+      "blocked": null,
+      "rejected": [],
+      "hits": [],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "settle"
+    },
+    "request": {
+      "scene": "bottle",
+      "profile": 1,
+      "seed": 76122,
+      "moves": [
+        {
+          "op": "close",
+          "at": [
+            208,
+            301
+          ],
+          "to": [
+            442,
+            320
+          ],
+          "body_px": 52,
+          "span_px": 32,
+          "depth": 0.012,
+          "turn": 2.25
+        }
+      ]
+    }
+  },
+  {
+    "result": {
+      "elapsed_ms": 49830.992,
+      "rust_reply_p95_ms": 0.4138,
+      "trajectory_ms": 4.601,
+      "stages": 0,
+      "status": "fabric contact lost",
+      "scene": "pinch_shirt",
+      "seed": 76123,
+      "seconds": 18.24,
+      "directory": "5f0b71e812954df8a6f07794902a2999",
+      "blocked": null,
+      "rejected": [],
+      "hits": [],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "test corner lift"
+    },
+    "request": {
+      "scene": "pinch_shirt",
+      "seed": 76123,
+      "profile": 1,
+      "moves": [
+        {
+          "op": "fold",
+          "at": [
+            [
+              150,
+              165
+            ],
+            [
+              416,
+              136
+            ]
+          ],
+          "to": [
+            [
+              247,
+              156
+            ],
+            [
+              329,
+              145
+            ]
+          ],
+          "smooth": false
+        },
+        {
+          "op": "fold",
+          "at": [
+            [
+              224,
+              332
+            ],
+            [
+              362,
+              322
+            ]
+          ],
+          "to": [
+            [
+              211,
+              142
+            ],
+            [
+              356,
+              127
+            ]
+          ],
+          "smooth": true
+        }
+      ]
+    }
+  }
+]

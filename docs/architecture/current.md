@@ -7,6 +7,42 @@
 
 ## Resume here
 
+### Feedback trials · fd1d8fd
+
+Architecture unchanged. Rust rejects near-tied local matches, checks for jaw
+opening before retracting and checks visible support placements twice across
+three simulation steps. An exposed shallow support can supply local RGB-D
+evidence when segmentation merges the load with its base. Wrist evidence is
+single-use. The fit assumes one load and a roughly centered footprint. It
+cannot establish unique identity in clutter. Geometry is a proxy for support,
+not a direct contact measurement. Relative placements still lack this check.
+
+[LIBERO pairs](../validation/feedback-libero.json) · [Panda requests and results](../validation/feedback-panda.json).
+Use the regression README for commands. The local gallery is
+`benchmarks/feedback_final/index.html`. First pass at b9cd180 is in
+`benchmarks/feedback_new`. Baseline uses the preceding visual events panel
+and two fresh pre-change trials at layout seed 841. The live planner used
+the in-process MCP handler, matching motion intents on paired camera views.
+Existing uncommitted controller edits remained present.
+
+Both versions scored 6/6 on the frozen panel and 1/2 on added layouts.
+LIBERO 10 task 6 layout 14 failed even though the overhead view appeared to
+satisfy the request. No individual predicate failure was established.
+The first pass still had seven verification faults. Final faults fell to five,
+all can placements. Moka and both mug placements gained verification, while
+the single-can trial lost it when a wrist frame could no longer count twice.
+19 contact flags and 14 planner replies per version. Simulation steps rose
+from 3508 to 3523. Local time fell from 151.86 to 112.72 s under different
+machine loads. This is not evidence of a robot speed gain.
+
+Separate articulated Panda MCP probes completed egg and delayed conveyor
+lift sequences. Cap retention was unverified and the two-finger shirt test
+lost contact on the corner lift. These exercise a separate controller.
+64 control, 9 tracker and 71 targeted Python tests passed. Next collect
+a second fresh wrist view before withdrawal, test hidden and wrong-object
+negative controls, and isolate the failed relative placement on layout 14.
+Keep simulation scoring outside the controller.
+
 ### LIBERO visual events · 5aaa58c
 
 Keep the accepted architecture. Opt-in Rust tile updates use the previous

@@ -1,0 +1,258 @@
+{
+  "libero_90_46_3": {
+    "Baseline": {
+      "success": 1,
+      "steps": 262,
+      "wall_s": 17.26,
+      "local_s": 8.379,
+      "calls": 1,
+      "images": 2,
+      "image_bytes": 274905,
+      "text_bytes": 1028,
+      "captures": 1,
+      "capture_ms": 54.72,
+      "faults": 0,
+      "contacts": 2,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 1,
+      "steps": 265,
+      "wall_s": 18.88,
+      "local_s": 7.592,
+      "calls": 1,
+      "images": 2,
+      "image_bytes": 274905,
+      "text_bytes": 1028,
+      "captures": 1,
+      "capture_ms": 62.89,
+      "faults": 1,
+      "contacts": 2,
+      "discarded": 0
+    }
+  },
+  "libero_90_6_3": {
+    "Baseline": {
+      "success": 1,
+      "steps": 612,
+      "wall_s": 51.86,
+      "local_s": 30.983,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 378685,
+      "text_bytes": 2512,
+      "captures": 2,
+      "capture_ms": 107.05,
+      "faults": 0,
+      "contacts": 0,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 1,
+      "steps": 612,
+      "wall_s": 31.37,
+      "local_s": 17.99,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 378685,
+      "text_bytes": 2512,
+      "captures": 2,
+      "capture_ms": 88.98,
+      "faults": 0,
+      "contacts": 0,
+      "discarded": 0
+    }
+  },
+  "libero_90_14_3": {
+    "Baseline": {
+      "success": 1,
+      "steps": 249,
+      "wall_s": 31.69,
+      "local_s": 19.492,
+      "calls": 1,
+      "images": 2,
+      "image_bytes": 221095,
+      "text_bytes": 1259,
+      "captures": 1,
+      "capture_ms": 76.17,
+      "faults": 0,
+      "contacts": 0,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 1,
+      "steps": 252,
+      "wall_s": 20.43,
+      "local_s": 9.913,
+      "calls": 1,
+      "images": 2,
+      "image_bytes": 221095,
+      "text_bytes": 1259,
+      "captures": 1,
+      "capture_ms": 49.38,
+      "faults": 0,
+      "contacts": 0,
+      "discarded": 0
+    }
+  },
+  "libero_90_19_3": {
+    "Baseline": {
+      "success": 1,
+      "steps": 269,
+      "wall_s": 19.92,
+      "local_s": 13.539,
+      "calls": 1,
+      "images": 2,
+      "image_bytes": 198681,
+      "text_bytes": 1017,
+      "captures": 1,
+      "capture_ms": 111.32,
+      "faults": 1,
+      "contacts": 3,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 1,
+      "steps": 272,
+      "wall_s": 20.26,
+      "local_s": 12.346,
+      "calls": 1,
+      "images": 2,
+      "image_bytes": 198681,
+      "text_bytes": 1017,
+      "captures": 1,
+      "capture_ms": 54.77,
+      "faults": 0,
+      "contacts": 3,
+      "discarded": 0
+    }
+  },
+  "libero_10_0_3": {
+    "Baseline": {
+      "success": 1,
+      "steps": 492,
+      "wall_s": 45.81,
+      "local_s": 19.424,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 574687,
+      "text_bytes": 3667,
+      "captures": 2,
+      "capture_ms": 129.22,
+      "faults": 2,
+      "contacts": 7,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 1,
+      "steps": 492,
+      "wall_s": 29.97,
+      "local_s": 17.352,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 574687,
+      "text_bytes": 3730,
+      "captures": 2,
+      "capture_ms": 103.26,
+      "faults": 2,
+      "contacts": 7,
+      "discarded": 0
+    }
+  },
+  "libero_10_6_3": {
+    "Baseline": {
+      "success": 1,
+      "steps": 577,
+      "wall_s": 45.46,
+      "local_s": 21.234,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 544851,
+      "text_bytes": 3056,
+      "captures": 2,
+      "capture_ms": 117.97,
+      "faults": 1,
+      "contacts": 0,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 1,
+      "steps": 580,
+      "wall_s": 27.92,
+      "local_s": 15.115,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 544434,
+      "text_bytes": 2998,
+      "captures": 2,
+      "capture_ms": 90.76,
+      "faults": 0,
+      "contacts": 0,
+      "discarded": 0
+    }
+  },
+  "libero_10_0_25": {
+    "Baseline": {
+      "success": 1,
+      "steps": 489,
+      "wall_s": 38.69,
+      "local_s": 20.171,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 578795,
+      "text_bytes": 3607,
+      "captures": 2,
+      "capture_ms": 112.36,
+      "faults": 2,
+      "contacts": 7,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 1,
+      "steps": 489,
+      "wall_s": 31.74,
+      "local_s": 17.6,
+      "calls": 2,
+      "images": 4,
+      "image_bytes": 578795,
+      "text_bytes": 3670,
+      "captures": 2,
+      "capture_ms": 102.46,
+      "faults": 2,
+      "contacts": 7,
+      "discarded": 0
+    }
+  },
+  "libero_10_6_14": {
+    "Baseline": {
+      "success": 0,
+      "steps": 558,
+      "wall_s": 102.22,
+      "local_s": 18.635,
+      "calls": 3,
+      "images": 6,
+      "image_bytes": 817188,
+      "text_bytes": 4870,
+      "captures": 3,
+      "capture_ms": 198.03,
+      "faults": 1,
+      "contacts": 0,
+      "discarded": 0
+    },
+    "Feedback": {
+      "success": 0,
+      "steps": 561,
+      "wall_s": 37.9,
+      "local_s": 14.81,
+      "calls": 3,
+      "images": 6,
+      "image_bytes": 817579,
+      "text_bytes": 4754,
+      "captures": 3,
+      "capture_ms": 171.2,
+      "faults": 0,
+      "contacts": 0,
+      "discarded": 0
+    }
+  }
+}
