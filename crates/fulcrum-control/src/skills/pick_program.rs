@@ -314,11 +314,7 @@ fn clear_rim_dir(center: [f64; 3], radius: f64, scene: &PickScene, retry: u32) -
         *candidate = (score, u);
     }
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let rank = if recessed {
-        (retry as usize).min(candidates.len() - 1)
-    } else {
-        0
-    };
+    let rank = (retry as usize).min(candidates.len() - 1);
     candidates[rank].1
 }
 
@@ -413,7 +409,12 @@ impl PickProgram {
                 mode: "plate_scoop".into(),
             });
         }
-        let use_rim = rim_req
+        // A missed handle can leave an exposed lip as the only viable pinch.
+        // Require an observed opening before changing grasp families.
+        let recover_rim =
+            handle_req && a.retry > 0 && wide && obj.as_ref().is_some_and(|o| o.is_hollow_open);
+        let use_rim = recover_rim
+            || rim_req
             || (!handle_req
                 && obj
                     .as_ref()
@@ -431,7 +432,7 @@ impl PickProgram {
         let handle = obj.as_ref().and_then(|o| o.handle_grasp);
         let spine = obj.as_ref().and_then(|o| o.curved_spine);
         let ridge = obj.as_ref().and_then(|o| o.deformable_ridge);
-        if let (true, Some(h)) = (handle_req, handle) {
+        if let (true, Some(h)) = (handle_req && !recover_rim, handle) {
             rim_offset = [h.xyz[0] - p[0], h.xyz[1] - p[1]];
             p = h.xyz;
             yaw = yaw.or(Some(h.yaw_rad));
@@ -497,7 +498,20 @@ impl PickProgram {
                 return Err(Step::fail("InvalidTarget", json!({})));
             }
             let u = match &a.rim_dir_xy {
-                Some(v) => unit2(v).ok_or_else(|| Step::fail("InvalidTarget", json!({})))?,
+                Some(v) => {
+                    let first = unit2(v).ok_or_else(|| Step::fail("InvalidTarget", json!({})))?;
+                    if a.retry == 0 {
+                        first
+                    } else {
+                        // Skip the failed sector. Rank remaining directions by
+                        // measured clearance, leaving downstream sweeps intact.
+                        (0..8)
+                            .map(|rank| clear_rim_dir(p, rad, &s, rank))
+                            .filter(|d| d[0] * first[0] + d[1] * first[1] < 0.92)
+                            .nth((a.retry - 1) as usize)
+                            .ok_or_else(|| Step::fail("NoRimCandidate", json!({})))?
+                    }
+                }
                 None => hint.unwrap_or_else(|| clear_rim_dir(p, rad, &s, a.retry)),
             };
             rim_offset = [u[0] * rad, u[1] * rad];
@@ -870,6 +884,33 @@ mod tests {
             "args": args,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn missed_rim_moves_to_another_sector() {
+        let mut poses = Vec::new();
+        for retry in 0..3 {
+            let mut prog = PickProgram::new(input(
+                json!({"grasp_mode":"rim","rim_dir_xy":[1.,0.],"_pick_retry":retry}),
+            ));
+            assert!(prog.start().is_ok());
+            assert!(!poses.contains(&prog.p));
+            poses.push(prog.p);
+        }
+        assert!(poses[0][0] > 0.1);
+    }
+
+    #[test]
+    fn handle_retry_requires_visible_opening_to_switch() {
+        for hollow in [false, true] {
+            let mut request = input(json!({"grasp_mode":"handle","_pick_retry":1}));
+            let obj = request.object.as_mut().unwrap();
+            obj.is_hollow_open = hollow;
+            obj.half_extents = [0.09, 0.09, 0.025];
+            let mut prog = PickProgram::new(request);
+            assert!(prog.start().is_ok());
+            assert_eq!(matches!(prog.mode, GraspMode::Rim), hollow);
+        }
     }
 
     #[test]
