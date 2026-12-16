@@ -1,10 +1,6 @@
-"""Event-Driven Speculative Async Orchestrator (Fulcrum + ARP-Agent synthesis).
+"""Single-writer execution queue with optional one-request lookahead.
 
-Runs multi-step skill plans continuously with ZERO pause while a stateless VLM planner
-revises the remaining plan in parallel, reconciles delayed revisions against intervening
-completions and gripper state, AND immediately flushes pending ops + wakes the planner on
-any 1 kHz physical safety fault (avoiding blind-async long-horizon failure cascades).
-
+Only inference runs off-thread. Cold starts and exhausted validated queues wait.
 Every reconciled plan is versioned and stamped with the pose + held/containment state of the
 objects it references (`agent.plan_versioning`). Before each step the stamp is compared with the
 live world; if a referenced object drifted beyond `pose_tolerance_m` (the perception tracking
@@ -19,9 +15,11 @@ from dataclasses import dataclass, field
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from typing import Any, Callable
 
+from agent.planning.continuation import FailedAttempts, frame_bound
 from agent.plan_versioning import (
     PlanStamp,
     find_stale_references,
@@ -30,7 +28,11 @@ from agent.plan_versioning import (
     validate_pose_tolerance,
 )
 from agent.platforms.base import PlatformAdapter
-from agent.scene_predicates import enrich_world_state, evaluate_goal_ledger, format_stateless_snapshot
+from agent.scene_predicates import (
+    enrich_world_state,
+    evaluate_goal_ledger,
+    format_stateless_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,17 +45,23 @@ class PlanOp:
     @property
     def key(self) -> str:
         """Canonical identity key for delayed-plan prefix reconciliation."""
-        lbl = str(
-            self.args.get("label")
-            or self.args.get("source_label")
-            or self.args.get("handle_label")
-            or ""
-        ).strip().lower()
-        dst = str(
-            self.args.get("target_label")
-            or self.args.get("receptacle_label")
-            or ""
-        ).strip().lower()
+        lbl = (
+            str(
+                self.args.get("label")
+                or self.args.get("source_label")
+                or self.args.get("handle_label")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        dst = (
+            str(
+                self.args.get("target_label") or self.args.get("receptacle_label") or ""
+            )
+            .strip()
+            .lower()
+        )
         if not dst and self.args.get("target_xyz") is not None:
             xyz = [round(float(v), 2) for v in self.args["target_xyz"]]
             dst = f"xyz:{xyz}"
@@ -160,7 +168,9 @@ def _boxes_overlap(a: dict[str, Any], b: dict[str, Any]) -> bool:
     if pa is None or pb is None:
         return True  # cannot tell: do not block
     return all(
-        abs(float(pa[i]) - float(pb[i])) <= float(a["half_extents"][i]) + float(b["half_extents"][i]) for i in range(3)
+        abs(float(pa[i]) - float(pb[i]))
+        <= float(a["half_extents"][i]) + float(b["half_extents"][i])
+        for i in range(3)
     )
 
 
@@ -180,6 +190,7 @@ class EventDrivenAsyncOrchestrator:
         snapshot_enricher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         pose_tolerance_m: float | None = None,
         budget_note: Callable[[], str] | None = None,
+        operation_executor: Callable | None = None,
     ) -> None:
         if mode not in ("async", "sync"):
             raise ValueError(f"mode must be 'async' or 'sync', got {mode!r}")
@@ -187,6 +198,7 @@ class EventDrivenAsyncOrchestrator:
             pose_tolerance_m = 0.5 * float(adapter.profile.gripper_max_width_m)
         self._pose_tolerance_m = validate_pose_tolerance(pose_tolerance_m)
         self._adapter = adapter
+        self._execute = operation_executor or adapter.execute_skill
         self._planner_fn = planner_fn
         self._goal = goal
         self._mode = mode
@@ -196,8 +208,9 @@ class EventDrivenAsyncOrchestrator:
         self._snapshot_enricher = snapshot_enricher
 
         self._lock = threading.Lock()
-        self._wake_planner = threading.Event()
-        self._stop = threading.Event()
+        self._more = False
+        self._inference_intervals = []
+        self._execution_intervals = []
         self._pending: list[PlanOp] = []
         self._pending_stamp: PlanStamp | None = None
         self._plan_version = 0
@@ -227,28 +240,57 @@ class EventDrivenAsyncOrchestrator:
         label = str(item.get("label", ""))
         if item.get("cluster_id") is None or label in self._faulted_labels:
             return None
-        mine = [e for g, e in zip(self._goal_items, self._ledger(self._latest_world)) if g["subject"] == label]
+        mine = [
+            e
+            for g, e in zip(self._goal_items, self._ledger(self._latest_world))
+            if g["subject"] == label
+        ]
         if not mine or any(e["status"] != "met" for e in mine):
             return None
-        tracked = next((o for o in self._latest_world.get("objects", []) if str(o.get("label")) == label), None)
+        tracked = next(
+            (
+                o
+                for o in self._latest_world.get("objects", [])
+                if str(o.get("label")) == label
+            ),
+            None,
+        )
         cluster = next(
-            (c for c in self._latest_world.get("clusters", []) if c.get("cluster_id") == item["cluster_id"]), None
+            (
+                c
+                for c in self._latest_world.get("clusters", [])
+                if c.get("cluster_id") == item["cluster_id"]
+            ),
+            None,
         )
         if tracked is None or cluster is None or _boxes_overlap(tracked, cluster):
             return None
         where = [round(float(v), 3) for v in tracked["pos_world"][:3]]
         return f"its goal is verified and it tracks a different object at {where}"
 
-    def _apply_tags(self, tags: list[dict[str, Any]]) -> None:
+    def _apply_tags(self, tags: list[dict[str, Any]]) -> set[str]:
+        failed = set()
         for item in tags:
             conflict = self._tag_conflict(item)
             if conflict is not None:
-                self._reports.append(f"TAG_REFUSED {item.get('label')} <- cluster [{item.get('cluster_id')}]: {conflict}")
+                failed.add(item.get("label"))
+                self._reports.append(
+                    f"TAG_REFUSED {item.get('label')} <- cluster [{item.get('cluster_id')}]: {conflict}"
+                )
                 continue
             res = self._adapter.execute_skill("tag_object", item)
             if res.get("ok"):
-                src = f"box {item['box_uv']}" if item.get("box_uv") is not None else f"cluster [{item.get('cluster_id')}]"
+                src = (
+                    f"box {item['box_uv']}"
+                    if item.get("box_uv") is not None
+                    else f"cluster [{item.get('cluster_id')}]"
+                )
                 self._reports.append(f"tagged {item.get('label')} <- {src}")
+
+            else:
+                failed.add(item.get("label"))
+                self._reports.append(f"TAG_FAILED {item.get('label')}")
+        return failed
 
     def _capture_world_main_thread(self) -> dict[str, Any]:
         w = enrich_world_state(self._adapter.observe_world())
@@ -261,19 +303,47 @@ class EventDrivenAsyncOrchestrator:
             tags = list(self._pending_tags)
             self._pending_tags.clear()
         if tags:
-            self._apply_tags(tags)
+            failed = self._apply_tags(tags)
+            if failed & labels_referenced_by(self._pending):
+                self._pending.clear()
+                self._pending_stamp = None
+                self._more = False
+            # Stamp newly tagged objects immediately, before any arm movement.
+            if hasattr(self._adapter, "_tags"):
+                self._latest_world = enrich_world_state(
+                    dict(
+                        self._latest_world,
+                        objects=[
+                            dict(meta, label=lbl)
+                            for lbl, meta in self._adapter._tags.items()
+                        ],
+                    )
+                )
+                self._pending_stamp = self._stamp_plan_locked(
+                    self._pending, self._latest_world, []
+                )
 
     def _merge_goal_locked(self, raw: Any) -> None:
         """Goal relations only accumulate: a later reply cannot shrink the goal to make `done` pass."""
         have = {(g["subject"], g["relation"], g["target"]) for g in self._goal_items}
         for g in raw if isinstance(raw, list) else []:
-            key = (str(g.get("subject", "")), str(g.get("relation", "")), str(g.get("target", "")))
+            key = (
+                str(g.get("subject", "")),
+                str(g.get("relation", "")),
+                str(g.get("target", "")),
+            )
             if all(key) and key not in have:
                 have.add(key)
-                self._goal_items.append(dict(zip(("subject", "relation", "target"), key)))
+                self._goal_items.append(
+                    dict(zip(("subject", "relation", "target"), key))
+                )
 
     def _ledger(self, world: dict[str, Any]) -> list[dict[str, Any]]:
-        return evaluate_goal_ledger(self._goal_items, world) if self._goal_items and world else []
+        return (
+            evaluate_goal_ledger(self._goal_items, world)
+            if self._goal_items and world
+            else []
+        )
 
     def _budget_text_locked(self) -> str:
         parts = [
@@ -290,7 +360,11 @@ class EventDrivenAsyncOrchestrator:
         label = str(op.args.get("label") or op.args.get("source_label") or "")
         if op.skill.lower() not in MOVING_SKILLS or not label:
             return None
-        mine = [e for g, e in zip(self._goal_items, self._ledger(self._latest_world)) if g["subject"] == label]
+        mine = [
+            e
+            for g, e in zip(self._goal_items, self._ledger(self._latest_world))
+            if g["subject"] == label
+        ]
         if mine and all(e["status"] == "met" for e in mine):
             return "; ".join(e["evidence"] for e in mine)
         return None
@@ -301,10 +375,12 @@ class EventDrivenAsyncOrchestrator:
             return True
         self._done_refusals += 1
         detail = "; ".join(f"{e['text']} ({e['evidence']})" for e in unmet)
-        self._reports.append(f"DONE_REFUSED ({self._done_refusals}/{MAX_DONE_REFUSALS}): unmet {detail}")
+        self._reports.append(
+            f"DONE_REFUSED ({self._done_refusals}/{MAX_DONE_REFUSALS}): unmet {detail}"
+        )
         return False
 
-    def _invoke_planner(self, snapshot_world: dict[str, Any], completed_count_at_snap: int) -> None:
+    def _prompt(self, snapshot_world: dict[str, Any]) -> str:
         with self._lock:
             active_dict = self._active_op.to_dict() if self._active_op else None
             queued_dicts = [op.to_dict() for op in self._pending]
@@ -320,17 +396,36 @@ class EventDrivenAsyncOrchestrator:
             goal_ledger=ledger,
             budget=budget,
         )
-        reply = self._planner_fn(prompt, snapshot_world)
+        return prompt
+
+    def _infer(self, prompt, world):
+        start = time.monotonic()
+        try:
+            return self._planner_fn(prompt, world)
+        finally:
+            self._inference_intervals.append((start, time.monotonic()))
+
+    def _accept(self, reply, snapshot_world, completed_count_at_snap):
         with self._lock:
-            self._planner_calls += 1
+            if reply.get("stop") and reply.get("rejection"):
+                self._planner_done = True
+            self._more = reply.get("more") is True
+            if reply.get("rejection"):
+                self._reports.append(f"REJECTED {reply['rejection']}")
             self._merge_goal_locked(reply.get("goal"))
             if reply.get("tags"):
                 self._pending_tags.extend(list(reply["tags"]))
-            incoming = [PlanOp.from_dict(x) for x in (reply.get("plan") or []) if x.get("skill") or x.get("do")]
+            incoming = [
+                PlanOp.from_dict(x)
+                for x in (reply.get("plan") or [])
+                if x.get("skill") or x.get("do")
+            ]
             completed_since = self._completed[completed_count_at_snap:]
             ew = enrich_world_state(self._latest_world or snapshot_world)
             holding = bool(ew["gripper_state"]["holding"])
-            elapsed = (time.monotonic() - self._active_started_t) if self._active_op else 0.0
+            elapsed = (
+                (time.monotonic() - self._active_started_t) if self._active_op else 0.0
+            )
             new_pending, _ = reconcile_delayed_plan(
                 incoming,
                 completed_since_snapshot=completed_since,
@@ -341,19 +436,30 @@ class EventDrivenAsyncOrchestrator:
                 preempt_counts=self._preempt_counts,
             )
             self._pending = new_pending
-            self._pending_stamp = self._stamp_plan_locked(new_pending, snapshot_world, completed_since)
+            self._pending_stamp = self._stamp_plan_locked(
+                new_pending, snapshot_world, completed_since
+            )
             self._reconciled_plans += 1
             if bool(reply.get("done", False)) and not holding and not self._pending:
-                self._planner_done = self._accept_done_locked(self._latest_world or snapshot_world)
+                self._planner_done = self._accept_done_locked(
+                    self._latest_world or snapshot_world
+                )
 
     def _stamp_plan_locked(
-        self, ops: list[PlanOp], snapshot_world: dict[str, Any], completed_since: list[PlanOp]
+        self,
+        ops: list[PlanOp],
+        snapshot_world: dict[str, Any],
+        completed_since: list[PlanOp],
     ) -> PlanStamp:
         """Version the plan against the world the planner saw, folding in our own progress since."""
         self._plan_version += 1
         labels = labels_referenced_by(ops)
-        stamp = PlanStamp(self._plan_version, snapshot_object_states(snapshot_world, labels))
-        own_progress = labels_referenced_by(completed_since + ([self._active_op] if self._active_op else []))
+        stamp = PlanStamp(
+            self._plan_version, snapshot_object_states(snapshot_world, labels)
+        )
+        own_progress = labels_referenced_by(
+            completed_since + ([self._active_op] if self._active_op else [])
+        )
         if own_progress and self._latest_world:
             stamp = stamp.rebaselined(own_progress & labels, self._latest_world)
         return stamp
@@ -367,152 +473,177 @@ class EventDrivenAsyncOrchestrator:
         labels = labels_referenced_by(remaining)
         stamp = stamp.adopt_untracked(labels, self._latest_world)
         self._pending_stamp = stamp
-        reasons = find_stale_references(stamp, self._latest_world, labels, pose_tolerance_m=self._pose_tolerance_m)
+        reasons = find_stale_references(
+            stamp, self._latest_world, labels, pose_tolerance_m=self._pose_tolerance_m
+        )
         if not reasons:
             return False
         detail = "; ".join(reasons)
         logger.warning(
-            "discarding stale plan v%d (%d ops, next=%s): %s", stamp.version, len(remaining), next_op.key, detail
+            "discarding stale plan v%d (%d ops, next=%s): %s",
+            stamp.version,
+            len(remaining),
+            next_op.key,
+            detail,
         )
-        self._reports.append(f"STALE_PLAN v{stamp.version} -> discarded {len(remaining)} ops: {detail}")
+        self._reports.append(
+            f"STALE_PLAN v{stamp.version} -> discarded {len(remaining)} ops: {detail}"
+        )
         self._pending.clear()
         self._pending_stamp = None
         self._stale_invalidations += 1
         return True
 
-    def _planner_loop(self) -> None:
-        consecutive_errs = 0
-        while not self._stop.is_set():
-            self._wake_planner.wait(timeout=0.05)
-            self._wake_planner.clear()
-            if self._stop.is_set():
-                break
-            with self._lock:
-                if self._planner_calls >= self._max_planner_calls or self._planner_done:
-                    break
-                snap = dict(self._latest_world)
-                comp_len = len(self._completed)
-            if not snap:
-                continue
-            try:
-                self._invoke_planner(snap, comp_len)
-                consecutive_errs = 0
-            except Exception as exc:
-                consecutive_errs += 1
-                with self._lock:
-                    self._planner_calls += 1
-                    self._reports.append(f"planner_error: {exc}")
-                    if consecutive_errs >= 2:
-                        self._planner_done = True
-                        break
-
     def run(self) -> dict[str, Any]:
-        """Execute the full episode and return structured metrics + official success."""
+        """Run each accepted prefix while preparing a requested continuation."""
         t0 = self._t0 = time.monotonic()
         self._latest_world = self._capture_world_main_thread()
-        # Turn 0 initialization (always synchronous so initial tags & multi-step queue exist).
-        self._invoke_planner(self._latest_world, 0)
-        self._flush_pending_tags_main_thread()
-
-        planner_thread: threading.Thread | None = None
-        if self._mode == "async":
-            planner_thread = threading.Thread(target=self._planner_loop, daemon=True)
-            planner_thread.start()
-
         ops_executed = 0
-        try:
-            while ops_executed < self._max_ops and (time.monotonic() - t0) < self._max_wall_s:
+        discarded = 0
+        failures = FailedAttempts(self._pose_tolerance_m)
+        with ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="fulcrum-plan"
+        ) as pool:
+            while (
+                ops_executed < self._max_ops
+                and time.monotonic() - t0 < self._max_wall_s
+            ):
                 if self._adapter.check_success():
                     break
-                self._flush_pending_tags_main_thread()
-                with self._lock:
-                    if not self._pending:
-                        if self._planner_done or self._planner_calls >= self._max_planner_calls:
-                            break
-                        if self._mode == "sync":
-                            snap = dict(self._latest_world)
-                            comp_len = len(self._completed)
-                            need_sync_plan = True
-                        else:
-                            need_sync_plan = False
-                            self._wake_planner.set()
-                    else:
-                        need_sync_plan = False
-                        op = self._pending.pop(0)
-                        if self._discard_if_stale_locked(op):
-                            if self._mode == "async":
-                                self._wake_planner.set()
-                            continue
-                        why = self._verified_subject_locked(op)
-                        if why is not None:
-                            self._reports.append(f"SKIPPED {op.key}: goal already verified ({why})")
-                            continue
-                        self._active_op = op
-                        self._active_started_t = time.monotonic()
-
-                if need_sync_plan:
-                    self._invoke_planner(snap, comp_len)
+                if not self._pending:
+                    if (
+                        self._planner_done
+                        or self._planner_calls >= self._max_planner_calls
+                    ):
+                        break
+                    snap = self._latest_world
+                    prompt = self._prompt(snap)
+                    self._planner_calls += 1
+                    reply = self._infer(prompt, snap)
+                    if time.monotonic() - t0 >= self._max_wall_s:
+                        break
+                    self._accept(reply, snap, len(self._completed))
                     self._flush_pending_tags_main_thread()
                     continue
-                if self._active_op is None:
-                    time.sleep(0.02)
+
+                op = self._pending.pop(0)
+                if self._discard_if_stale_locked(op):
                     continue
-
-                op = self._active_op
-                # In async mode, kick off background plan revision ONLY when pending queue is running low
-                # or a fault occurred — avoids redundant back-to-back VLM calls while queue is healthy.
-                if self._mode == "async":
-                    with self._lock:
-                        need_bg_refresh = len(self._pending) == 0 and not self._planner_done
-                    if need_bg_refresh:
-                        self._wake_planner.set()
-
-                res = self._adapter.execute_skill(op.skill, op.args)
-                world_after = self._capture_world_main_thread()
+                why = self._verified_subject_locked(op)
+                if why:
+                    self._reports.append(
+                        f"SKIPPED {op.key}: goal already verified ({why})"
+                    )
+                    continue
+                if failures.repeated(op, self._latest_world):
+                    self._pending.clear()
+                    self._pending_stamp = None
+                    self._reports.append(f"BLOCKED {op.key}: change the failed approach or observe new evidence")
+                    continue
+                self._active_op = op
+                self._active_started_t = time.monotonic()
+                future = None
+                if (
+                    self._mode == "async"
+                    and self._more
+                    and not self._pending
+                    and self._planner_calls < self._max_planner_calls
+                    and ops_executed + 1 < self._max_ops
+                ):
+                    snap = self._latest_world
+                    count = len(self._completed)
+                    prompt = self._prompt(snap)
+                    self._planner_calls += 1
+                    future = pool.submit(self._infer, prompt, snap)
+                start = time.monotonic()
+                res = self._execute(op.skill, op.args)
+                self._execution_intervals.append((start, time.monotonic()))
+                self._latest_world = self._capture_world_main_thread()
                 ops_executed += 1
                 self._ops_executed = ops_executed
-
-                with self._lock:
-                    self._latest_world = world_after
-                    self._active_op = None
-                    ok = bool(res.get("ok", False))
-                    op_labels = op.referenced_labels
-                    if ok:
-                        self._faulted_labels -= op_labels
-                        self._completed.append(op)
-                        if self._pending_stamp is not None:
-                            # Our own completed op is an expected change, not a stale-plan signal.
-                            self._pending_stamp = self._pending_stamp.rebaselined(op.referenced_labels, world_after)
-                        self._reports.append(f"OK {op.key} -> {json.dumps({k: v for k, v in res.items() if k in ('steps', 'success', 'grasp_mode')})}")
-                        if self._mode == "sync":
-                            # Blocking sync baseline: re-plan from fresh observation after every op.
-                            self._pending.clear()
-                    else:
-                        # Event-driven safety interrupt: flush stale pending ops & wake VLM immediately!
+                self._active_op = None
+                ok = bool(res.get("ok", False))
+                if ok:
+                    if op.skill not in ("inspect", "preview"):
+                        failures.progress()
+                    self._faulted_labels -= op.referenced_labels
+                    self._completed.append(op)
+                    if self._pending_stamp is not None:
+                        self._pending_stamp = self._pending_stamp.rebaselined(
+                            op.referenced_labels, self._latest_world
+                        )
+                    details = {
+                        k: v
+                        for k, v in res.items()
+                        if k in ("steps", "grasp_mode", "motion", "view")
+                    }
+                    self._reports.append(f"OK {op.key} -> {json.dumps(details)}")
+                    if self._mode == "sync":
                         self._pending.clear()
-                        self._pending_stamp = None
-                        self._fault_interrupts += 1
-                        self._faulted_labels |= op_labels
-                        fault_obj = res.get("fault") or res.get("error")
-                        self._reports.append(f"FAULT {op.key} -> {fault_obj}")
-                        if isinstance(fault_obj, dict) and fault_obj.get("kind") == "HorizonExceeded":
-                            self._planner_done = True
-                            break
-                        self._wake_planner.set()
-
-                if world_after.get("success") or self._adapter.check_success():
+                else:
+                    self._pending.clear()
+                    self._pending_stamp = None
+                    self._fault_interrupts += 1
+                    failures.record(op, self._latest_world)
+                    self._faulted_labels |= op.referenced_labels
+                    fault = res.get("fault") or res.get("error")
+                    self._reports.append(f"FAULT {op.key} -> {fault}")
+                    if isinstance(fault, dict) and fault.get("kind") in (
+                        "HorizonExceeded",
+                        "ForceLimit",
+                        "TrackingDiverged",
+                        "StoppingDistance",
+                        "InvalidJointProfile",
+                    ):
+                        self._planner_done = True
+                terminal = self._adapter.check_success() or self._planner_done
+                if future is not None:
+                    # Account for in-flight calls even on success. Never apply tags,
+                    # image coordinates or terminal decisions from a prior frame.
+                    try:
+                        reply = future.result()
+                    except Exception as exc:
+                        self._reports.append(f"lookahead_error: {type(exc).__name__}")
+                        reply = {}
+                    if reply.get("stop") and reply.get("rejection"):
+                        self._planner_done = True
+                    fresh = (
+                        ok
+                        and not terminal
+                        and not reply.get("tags")
+                        and not reply.get("done")
+                    )
+                    if (
+                        fresh
+                        and reply.get("plan")
+                        and not frame_bound(reply)
+                    ):
+                        self._accept(reply, snap, count)
+                    else:
+                        discarded += 1
+                        self._reports.append("LOOKAHEAD_DISCARDED")
+                if terminal:
                     break
-        finally:
-            self._stop.set()
-            self._wake_planner.set()
-            if planner_thread is not None:
-                planner_thread.join(timeout=0.2 if self._adapter.check_success() else 5.0)
 
+        overlap = sum(
+            max(0.0, min(b, d) - max(a, c))
+            for a, b in self._inference_intervals
+            for c, d in self._execution_intervals
+        )
+        elapsed = sum(b - a for a, b in self._inference_intervals)
         return {
             "ok": True,
             "success": self._adapter.check_success(),
             "mode": self._mode,
             "planner_calls": self._planner_calls,
+            "overlap_s": round(overlap, 3),
+            "unoverlapped_inference_s": round(elapsed - overlap, 3),
+            "cold_start_inference_s": round(
+                self._inference_intervals[0][1] - self._inference_intervals[0][0], 3
+            )
+            if self._inference_intervals
+            else 0.0,
+            "discarded_lookahead": discarded,
             "ops_executed": ops_executed,
             "reconciled_plans": self._reconciled_plans,
             "fault_interrupts": self._fault_interrupts,
@@ -521,7 +652,8 @@ class EventDrivenAsyncOrchestrator:
             "wall_s": round(time.monotonic() - t0, 2),
             "containment": self._latest_world.get("containment", []),
             "goal_ledger": (ledger := self._ledger(self._latest_world)),
-            "goal_verified": bool(ledger) and all(e["status"] != "unmet" for e in ledger),
+            "goal_verified": bool(ledger)
+            and all(e["status"] != "unmet" for e in ledger),
             "done_refusals": self._done_refusals,
             "reports": list(self._reports),
         }

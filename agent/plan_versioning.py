@@ -92,7 +92,7 @@ def snapshot_object_states(world: dict[str, Any], labels: Iterable[str]) -> dict
     for obj in ew.get("objects") or []:
         label = str(obj.get("label", "")).strip()
         pos = obj.get("pos_world")
-        if label not in wanted or pos is None or len(pos) < 3:
+        if obj.get("visibility", "Visible") not in ("Visible", "HeldByGripper") or label not in wanted or pos is None or len(pos) < 3:
             continue
         out[label] = ObjectStamp(
             label=label,
