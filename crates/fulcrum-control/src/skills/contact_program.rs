@@ -1005,14 +1005,16 @@ impl SkillProgram for Pull {
                 }
                 self.finish_stroke(a.ee_pos, a.jaw_width_m)
             }
-            PullStage::Released if p[2] - s.table_z < s.gripper_max_width_m => {
+            // Even a high drawer has a protruding bar. Back out along the
+            // measured pull axis before rotating the wrist or lifting.
+            PullStage::Released => {
                 self.stage = PullStage::BackedOut;
                 let away = add(arm(o).ee_pos, scale(self.ax, 0.06));
                 self.q
                     .act([mv(away, self.yaw, self.tilt, true, MotionLimits::default())])
             }
-            PullStage::Released | PullStage::BackedOut => {
-                if stage == PullStage::BackedOut && !matches!(motion(o), Some((true, _))) {
+            PullStage::BackedOut => {
+                if !matches!(motion(o), Some((true, _))) {
                     return Step::fail("RetreatBlocked", json!({}));
                 }
                 let up = add(arm(o).ee_pos, [0.0, 0.0, 0.14]);
@@ -1319,7 +1321,12 @@ mod tests {
         assert!((front[2] - grasp[2]).abs() < 1e-9);
         assert!((high[2] - front[2] - PULL_LIFT_M).abs() < 1e-9);
         // The stroke runs in segments no longer than PULL_SEGMENT_M, all along the pull.
-        let seg: Vec<f64> = moves[3..].windows(2).map(|w| w[1][1] - w[0][1]).collect();
+        // The final tilted move is clearance, not part of the stroke.
+        let (clear, stroke) = moves.split_last().unwrap();
+        let end = stroke.last().unwrap();
+        assert!((clear[1] - end[1] - 0.06).abs() < 1e-6);
+        assert!((clear[2] - end[2]).abs() < 1e-6);
+        let seg: Vec<f64> = stroke[3..].windows(2).map(|w| w[1][1] - w[0][1]).collect();
         assert!(!seg.is_empty() && seg.iter().all(|d| *d > 0.0 && *d <= PULL_SEGMENT_M + 1e-9));
         assert!(matches!(steps.last(), Some(Step::Done { .. })));
     }
