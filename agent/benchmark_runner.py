@@ -160,6 +160,7 @@ def run_episode(
     motion_programs: bool = False,
     route_memory: Path | None = None,
     visual_events: bool = False,
+    record_stride: int = 1,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`.
 
@@ -197,6 +198,7 @@ def run_episode(
             task_id=task_id,
             init_state_idx=init_state_idx,
             record_path=rec_path,
+            record_stride=record_stride,
         )
     else:
         adapter = LiberoAdapter(

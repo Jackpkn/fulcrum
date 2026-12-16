@@ -30,6 +30,7 @@ class McpLiberoAdapter(PlatformAdapter):
         task_id: int,
         init_state_idx: int = 0,
         record_path: Path | None = None,
+        record_stride: int = 1,
     ) -> None:
         self._session = LiberoMcpSession()
         self._load_args: dict[str, Any] = {
@@ -40,6 +41,7 @@ class McpLiberoAdapter(PlatformAdapter):
         }
         if record_path is not None:
             self._load_args["record_path"] = str(record_path)
+            self._load_args["record_stride"] = record_stride
         self._last_world: dict[str, Any] = {}
         self._task_language = ""
         self._saved_video: dict[str, Any] | None = None
