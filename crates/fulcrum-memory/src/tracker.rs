@@ -589,6 +589,7 @@ pub fn relock_tags(
         let ref_xy = tag.half_extents[0].max(tag.half_extents[1]).max(0.01);
         let ref_max = max3(tag.half_extents).max(1e-4);
         let mut best: Option<(usize, f32)> = None;
+        let mut runner_up = f32::INFINITY;
         for (ci, c) in clusters.iter().enumerate() {
             if used[ci] {
                 continue;
@@ -613,8 +614,16 @@ pub fn relock_tags(
             }
             let score = d + LOCAL_SIG_WEIGHT * err;
             if best.is_none_or(|(_, s)| score < s) {
+                runner_up = best.map_or(f32::INFINITY, |(_, s)| s);
                 best = Some((ci, score));
+            } else {
+                runner_up = runner_up.min(score);
             }
+        }
+        // Do not let cluster order resolve a crossing. A local tie must also
+        // bypass global appearance-only matching on this observation.
+        if best.is_some_and(|(_, score)| runner_up - score <= 0.003) {
+            continue;
         }
         match best {
             Some((ci, _)) => {
@@ -740,6 +749,18 @@ mod relock_tests {
             signature: c.signature(),
             flags,
         }
+    }
+
+    #[test]
+    fn crossing_twins_stay_unknown_until_separated() {
+        let c = cluster([0.4, 0., 0.05], [0.03; 3]);
+        let tag = tag_from(&c, 0);
+        let left = cluster([0.36, 0., 0.05], [0.03; 3]);
+        let right = cluster([0.44, 0., 0.05], [0.03; 3]);
+        for pair in [[left, right], [right, left]] {
+            assert_eq!(relock_tags(&[tag], &pair)[0].1, RelockState::Unmatched);
+        }
+        assert_eq!(relock_tags(&[tag], &[right])[0].1, RelockState::Matched);
     }
 
     #[test]
