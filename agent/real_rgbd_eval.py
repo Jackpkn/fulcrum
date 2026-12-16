@@ -502,6 +502,22 @@ def read_bop_scenes(root: Path, every: int, limit: int, offset: int = 0) -> list
     return frames
 
 
+def dataset_metadata(fmt, data):
+    if fmt == "bop":
+        return {"name": data.parent.name, "format": "BOP", "depth": "scene_camera depth_scale in mm"}
+    return {"name": "NVIDIA HOPE-Image validation split", "license": "CC BY-NC-SA 4.0",
+            "url": "https://github.com/swtyree/hope-dataset", "camera": "RealSense D415, 1920x1080, depth uint16 mm"}
+
+
+def finite_metrics(value):
+    """An unavailable error for a class without matches is JSON null."""
+    if isinstance(value, dict):
+        return {key: finite_metrics(v) for key, v in value.items()}
+    if isinstance(value, list):
+        return [finite_metrics(v) for v in value]
+    return None if isinstance(value, float) and not np.isfinite(value) else value
+
+
 def main() -> None:
     global STRIDE_PX, PLOT_FRAMES
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -556,8 +572,7 @@ def main() -> None:
     offsets = [float(np.linalg.norm(np.asarray(o["pose"])[:3, :3] @ cache[o["class"]]["bbox_centre_cm"]))
                for f in frames for o in f["objects"]]
     summary = {
-        "dataset": {"name": "NVIDIA HOPE-Image validation split", "license": "CC BY-NC-SA 4.0",
-                    "url": "https://github.com/swtyree/hope-dataset", "camera": "RealSense D415, 1920x1080, depth uint16 mm"},
+        "dataset": dataset_metadata(args.format, args.data),
         "scope": {"frames": len(frames), "scenes": len({f["name"].split("/")[0] for f in frames}),
                   "match_xy_m": MATCH_XY_M, "visible_min_vertex_frac": VIS_MIN, "stride_px": STRIDE_PX, "voxel_m": VOXEL_M,
                   "workspace_min_m": WS_MIN, "workspace_max_m": WS_MAX},
@@ -568,7 +583,8 @@ def main() -> None:
         "conditions": sweep,
         "seconds": round(time.time() - t0, 1),
     }
-    (args.out / f"{args.prefix}_summary.json").write_text(json.dumps(summary, indent=2))
+    summary = finite_metrics(summary)
+    (args.out / f"{args.prefix}_summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False))
     print(json.dumps({k: summary[k] for k in ("scope", "baseline", "conditions")}, indent=1)[:6000])
     print(f"wrote {args.out} in {summary['seconds']} s")
 
