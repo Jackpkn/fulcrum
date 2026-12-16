@@ -14,6 +14,9 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from agent.contact_lab import mcp as contact_mcp
+from agent.open_lab import mcp as vision_mcp
+from agent.panda_lab import mcp as panda_mcp
 from agent.bimanual_mcp import BIMANUAL_TOOLS, BimanualMcpSession
 from agent.camera_sensor import capture_camera_png_b64
 from agent.libero_mcp import LIBERO_TOOLS, LiberoMcpSession
@@ -262,7 +265,7 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-ALL_TOOLS: list[dict[str, Any]] = TOOLS + BIMANUAL_TOOLS + LIBERO_TOOLS
+ALL_TOOLS: list[dict[str, Any]] = TOOLS + BIMANUAL_TOOLS + LIBERO_TOOLS + contact_mcp.TOOLS + vision_mcp.TOOLS + panda_mcp.TOOLS
 
 
 def handle_rpc(
@@ -289,6 +292,12 @@ def handle_rpc(
         name = params.get("name", "")
         args = params.get("arguments") or {}
         try:
+            if name in ("panda_scan", "panda_run"):
+                return {"jsonrpc": "2.0", "id": req_id, "result": panda_mcp.handle(name, args)}
+            if name in ("vision_scan", "vision_execute"):
+                return {"jsonrpc": "2.0", "id": req_id, "result": vision_mcp.handle(name, args)}
+            if name.startswith("contact_"):
+                return {"jsonrpc": "2.0", "id": req_id, "result": contact_mcp.handle(name, args)}
             if name.startswith("libero_"):
                 if libero_session is None:
                     raise RuntimeError("LIBERO session not initialized on this RPC handler.")
