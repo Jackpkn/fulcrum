@@ -95,8 +95,9 @@ def reconcile_tracked_tags(
             (_TAG_REGION_ANCHOR if meta.get("region_anchor") else 0)
             | (_TAG_CONTAINER if meta.get("is_container") else 0)
             | (_TAG_HELD if lbl == held_label else 0)
+            | (_TAG_RELEASE_PENDING if lbl in released else 0)
         )
-        tag_arr[i] = _TagC(_f3(meta.pop("_release_hint", meta["pos_world"])), _f3(meta["half_extents"]), _f4(meta.get("quat_world")),
+        tag_arr[i] = _TagC(_f3(released.get(lbl, meta["pos_world"])), _f3(meta["half_extents"]), _f4(meta.get("quat_world")),
                            (ctypes.c_float * 8)(*_ref_signature(meta)), flags)  # fmt: skip
     cl_arr = (_ClusterC * max(1, len(clusters)))()
     for i, c in enumerate(clusters):
@@ -113,6 +114,7 @@ def reconcile_tracked_tags(
         state = int(out_state[i])
         if state == _MATCHED:
             matched_labels.add(label)
+            meta.pop("_release_hint", None)
             _apply_cluster_update(meta, clusters[int(out_idx[i])])
         if label == held_label and jaw_width_m > 0.002:
             visibility = "HeldByGripper"
@@ -133,6 +135,7 @@ def reconcile_tracked_tags(
     def reveal(obj: dict[str, Any], pos: list[float]) -> None:
         obj.update(pos_world=pos, visibility="Visible")
         tags[obj["label"]].update(pos_world=pos, visibility="Visible")
+        tags[obj["label"]].pop("_release_hint", None)
         matched_labels.add(obj["label"])
 
     # Two nested plates read as one support. Only the upper plate can be used again, and only if exactly one
@@ -278,7 +281,7 @@ def measure_stacked_rims(
 
 # --- Rust binding (`fulcrum-memory` tracker.rs) ---------------------------------------------------
 
-_TAG_REGION_ANCHOR, _TAG_CONTAINER, _TAG_HELD = 1, 2, 4
+_TAG_REGION_ANCHOR, _TAG_CONTAINER, _TAG_HELD, _TAG_RELEASE_PENDING = 1, 2, 4, 8
 _MATCHED, _MERGED = 1, 2
 
 

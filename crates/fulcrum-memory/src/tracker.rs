@@ -442,6 +442,8 @@ mod tests {
 pub const TAG_REGION_ANCHOR: u32 = 1;
 pub const TAG_CONTAINER: u32 = 2;
 pub const TAG_HELD: u32 = 4;
+/// A release estimate constrains association until a local observation confirms it.
+pub const TAG_RELEASE_PENDING: u32 = 8;
 
 /// Pass-1 local re-lock radius (m); tighter for `box_uv` sub-region anchors.
 const RELOCK_RADIUS_M: f32 = 0.10;
@@ -599,8 +601,8 @@ pub fn relock_tags(
 
     for ti in unmatched {
         let tag = &tags[ti];
-        if tag.flags & (TAG_REGION_ANCHOR | TAG_CONTAINER) != 0 {
-            continue; // stationary containers and sub-regions never teleport while occluded
+        if tag.flags & (TAG_REGION_ANCHOR | TAG_CONTAINER | TAG_RELEASE_PENDING) != 0 {
+            continue; // No workspace-wide reassignment for spatially constrained tags.
         }
         let (mut best_i, mut best, mut second) = (None, f32::MAX, f32::MAX);
         for (ci, sig) in sigs.iter().enumerate() {
@@ -727,6 +729,21 @@ mod relock_tests {
         assert_eq!(
             relock_tags(&[tag], &[grown]),
             vec![(-1, RelockState::Unmatched)]
+        );
+    }
+
+    #[test]
+    fn uncertain_release_does_not_steal_a_distant_lookalike() {
+        let target = cluster([0.4, 0.0, 0.05], [0.03, 0.03, 0.05]);
+        let pending = tag_from(&target, TAG_RELEASE_PENDING);
+        let distant = cluster([0.7, 0.0, 0.05], target.half_extents);
+        assert_eq!(
+            relock_tags(&[pending], &[distant]),
+            vec![(-1, RelockState::Unmatched)]
+        );
+        assert_eq!(
+            relock_tags(&[pending], &[distant, target]),
+            vec![(1, RelockState::Matched)]
         );
     }
 
