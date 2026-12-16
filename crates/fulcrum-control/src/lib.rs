@@ -23,6 +23,8 @@ pub use planner::GlobalPlanner;
 pub use shield::{SafetyShield, ShieldAction};
 pub use swept::{HeldVolume, ObstacleScope, ObstacleSet, SweptVerifier};
 pub mod contact_lab;
+pub mod live;
+pub mod panda_pair;
 pub mod proposals;
 pub mod scene_cache;
 pub mod visual_servo;
