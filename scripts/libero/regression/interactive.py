@@ -58,10 +58,24 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--layout-seed", type=int)
+    parser.add_argument("--extra-only", action="store_true")
     args = parser.parse_args()
+    episodes = list(EPISODES)
+    if args.layout_seed is not None:
+        import random
+
+        rng = random.Random(args.layout_seed)
+        extra = [
+            (suite, task, rng.choice([i for i in range(50) if i != state]))
+            for suite, task, state in rng.sample(EPISODES, 2)
+        ]
+        episodes = extra if args.extra_only else episodes + extra
+    elif args.extra_only:
+        parser.error("--extra-only requires --layout-seed")
     out = args.out.resolve()
     (out / "videos").mkdir(parents=True)
-    for episode in EPISODES:
+    for episode in episodes:
         suite, task, state = episode
         name = key(episode)
         seed = seed_episode(0, name)

@@ -57,3 +57,14 @@ LIBERO MCP tool handler and a file handoff to the visual planner. The planner
 wait includes human or agent scheduling. These calls have no token meter.
 Snapshot and reply bytes exclude the common system instructions and transport.
 The two runs share no learned routes. Keep both folders for video playback.
+
+For a paired extension, use `--layout-seed 841 --extra-only` on the old build
+and `--layout-seed 841` on the candidate. This selects two tasks without replacement
+and a non-panel initial state for each from LIBERO's first 50 layouts.
+Use a fresh directory per build. Compare the historical six and the additional
+baseline directory with the candidate using
+
+    .venv/bin/python -m scripts.libero.regression.compare_live benchmarks/visual_live benchmarks/feedback_new --extra-baseline benchmarks/feedback_old --label Feedback
+
+The six historical episodes and two fresh baselines have different machine load.
+Use simulation steps as well as elapsed time. Keep unsuccessful first attempts.
