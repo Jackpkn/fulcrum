@@ -112,7 +112,14 @@ def reconcile_tracked_tags(
     for i, label in enumerate(labels):
         meta = tags[label]
         state = int(out_state[i])
+        meta.pop("_occupied_bounds", None)
         if state == _SUPPORT:
+            cluster = clusters[int(out_idx[i])]
+            meta["_occupied_bounds"] = {
+                "pos_world": list(cluster["centroid"]),
+                "half_extents": list(cluster["half_extents"]),
+                "quat_world": list(cluster["quat_world"]),
+            }
             # Preserve the support plane and its dimensions, never the load height.
             matched_labels.add(label)
         if state == _MATCHED:

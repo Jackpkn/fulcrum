@@ -62,7 +62,11 @@ def execute_place(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any
     return _terminal(adapter, step)
 
 
-def _tag_view(meta: dict[str, Any]) -> dict[str, Any]:
+def _tag_view(meta: dict[str, Any], *, beside: bool = False) -> dict[str, Any]:
+    # Beside a loaded support, clear the full stack. For placement on it,
+    # retain the original surface plane and never promote a merged item.
+    if beside and "_occupied_bounds" in meta:
+        meta = {**meta, **meta["_occupied_bounds"]}
     pos, he, quat = meta.get("pos_world"), meta.get("half_extents"), meta.get("quat_world")
     return {
         "pos_world": None if pos is None else [float(v) for v in pos[:3]],
@@ -86,7 +90,10 @@ def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, A
         {
             "name": name,
             "scene": _pick_scene(adapter),
-            "tags": {str(lbl): _tag_view(meta) for lbl, meta in adapter._tags.items()},
+            "tags": {
+                str(lbl): _tag_view(meta, beside=lbl == target and bool(args.get("relation")))
+                for lbl, meta in adapter._tags.items()
+            },
             "held_label": adapter._held_label,
             "camera_axes_xy": [[float(v) for v in right_u], [float(v) for v in front_u]],
             "args": args,
