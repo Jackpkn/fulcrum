@@ -187,6 +187,8 @@ class EventDrivenAsyncOrchestrator:
         max_planner_calls: int = 12,
         max_ops: int = 20,
         max_wall_s: float = 120.0,
+        planner_view=None,
+        speculate=None,
         snapshot_enricher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         pose_tolerance_m: float | None = None,
         budget_note: Callable[[], str] | None = None,
@@ -205,6 +207,8 @@ class EventDrivenAsyncOrchestrator:
         self._max_planner_calls = max_planner_calls
         self._max_ops = max_ops
         self._max_wall_s = float(max_wall_s)
+        self._planner_view = planner_view
+        self._speculate = speculate
         self._snapshot_enricher = snapshot_enricher
 
         self._lock = threading.Lock()
@@ -517,6 +521,8 @@ class EventDrivenAsyncOrchestrator:
                     ):
                         break
                     snap = self._latest_world
+                    if self._planner_view:
+                        snap = self._planner_view(snap)
                     prompt = self._prompt(snap)
                     self._planner_calls += 1
                     reply = self._infer(prompt, snap)
@@ -549,8 +555,11 @@ class EventDrivenAsyncOrchestrator:
                     and not self._pending
                     and self._planner_calls < self._max_planner_calls
                     and ops_executed + 1 < self._max_ops
+                    and (self._speculate is None or self._speculate(op.skill))
                 ):
                     snap = self._latest_world
+                    if self._planner_view:
+                        snap = self._planner_view(snap)
                     count = len(self._completed)
                     prompt = self._prompt(snap)
                     self._planner_calls += 1

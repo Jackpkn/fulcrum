@@ -159,6 +159,7 @@ def run_episode(
     perturb: str | None = None,
     motion_programs: bool = False,
     route_memory: Path | None = None,
+    visual_events: bool = False,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`.
 
@@ -219,6 +220,13 @@ def run_episode(
     cost_usd = 0.0
     budget_exhausted = False
 
+    visual = None
+    if visual_events:
+        from agent.motion.visual import VisualEvents
+        if not session or not getattr(provider, "retains_views", False):
+            raise ValueError("Visual events require motion programs and a stateful planner")
+        visual = VisualEvents(session)
+
     def enrich_with_images(world: dict[str, Any]) -> dict[str, Any]:
         # Called strictly on the main thread (OpenGL-safe) right before waking planner!
         if via_mcp:
@@ -229,7 +237,7 @@ def run_episode(
         out = dict(world)
         out["clusters"] = proj
         out["_images_b64"] = [("agentview_som", ov_b64), ("wrist_cam", wr_b64)]
-        if session:
+        if session and not visual:
             session.refresh()
         if session and session.preview:
             out["_images_b64"].append(("route_preview", session.preview))
@@ -240,6 +248,8 @@ def run_episode(
         if cost_usd >= max_usd or (session and max_usd-cost_usd < .10):
             budget_exhausted = True
             return {"tags": [], "plan": [], "done": True}
+        if visual:
+            prompt_text = visual.describe(prompt_text, snap_world)
         imgs = snap_world.get("_images_b64") or []
         t_v0 = time.monotonic()
         try:
@@ -277,7 +287,9 @@ def run_episode(
             max_planner_calls=max_planner_calls,
             max_ops=max_ops,
             max_wall_s=max_wall_s,
-            snapshot_enricher=enrich_with_images,
+            snapshot_enricher=visual.observe if visual else enrich_with_images,
+            planner_view=(lambda w: visual.prepare(w, enrich_with_images)) if visual else None,
+            speculate=visual.speculate if visual else None,
             operation_executor=session.execute if session and not via_mcp else None,
             pose_tolerance_m=pose_tolerance_m,
             budget_note=lambda: f"usd_left={max(0.0, max_usd - cost_usd):.2f}",
@@ -286,6 +298,7 @@ def run_episode(
         vid_info = adapter.save_video()
         auditor = adapter.contact_auditor
         return {
+            **({"visual_events": visual.events} if visual else {}),
             "suite": suite,
             "task_id": task_id,
             "task_language": adapter.task_language,
