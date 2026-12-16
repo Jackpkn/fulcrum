@@ -1,0 +1,460 @@
+[
+  {
+    "group": "Development",
+    "request": {
+      "scene": "pinch_shirt",
+      "seed": 36652528,
+      "profile": 0,
+      "moves": [
+        {
+          "op": "fold",
+          "at": [
+            [
+              186,
+              210
+            ],
+            [
+              489,
+              155
+            ]
+          ],
+          "to": [
+            [
+              297,
+              192
+            ],
+            [
+              383,
+              172
+            ]
+          ],
+          "smooth": false
+        },
+        {
+          "op": "fold",
+          "at": [
+            [
+              292,
+              354
+            ],
+            [
+              443,
+              325
+            ]
+          ],
+          "to": [
+            [
+              260,
+              180
+            ],
+            [
+              407,
+              153
+            ]
+          ],
+          "smooth": true
+        }
+      ]
+    },
+    "result": {
+      "elapsed_ms": 19419.558,
+      "rust_reply_p95_ms": 0.1118,
+      "trajectory_ms": 3.156,
+      "stages": 0,
+      "status": "edge load limit",
+      "scene": "pinch_shirt",
+      "seed": 36652528,
+      "seconds": 11.05,
+      "directory": "b6fdc10307594c25850ed4bcac992533",
+      "blocked": null,
+      "rejected": [],
+      "hits": [
+        "right_left_finger_pad / bench"
+      ],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "skim hem"
+    },
+    "proof_ticks": 0,
+    "fold_checks": 0
+  },
+  {
+    "group": "First evaluation",
+    "request": {
+      "scene": "pinch_shirt",
+      "seed": 40082015,
+      "profile": 1,
+      "moves": [
+        {
+          "op": "fold",
+          "at": [
+            [
+              183,
+              191
+            ],
+            [
+              426,
+              165
+            ]
+          ],
+          "to": [
+            [
+              272,
+              181
+            ],
+            [
+              336,
+              166
+            ]
+          ],
+          "smooth": false
+        },
+        {
+          "op": "fold",
+          "at": [
+            [
+              257,
+              328
+            ],
+            [
+              389,
+              313
+            ]
+          ],
+          "to": [
+            [
+              240,
+              165
+            ],
+            [
+              374,
+              152
+            ]
+          ],
+          "smooth": true
+        }
+      ]
+    },
+    "result": {
+      "elapsed_ms": 34764.526,
+      "rust_reply_p95_ms": 0.1218,
+      "trajectory_ms": 6.898,
+      "stages": 0,
+      "status": "no clear fold path",
+      "scene": "pinch_shirt",
+      "seed": 40082015,
+      "seconds": 19.71,
+      "directory": "a8c6a99fc5494891a0b4693bc95c46f2",
+      "blocked": "left_hand_palm_housing / right_hand_palm_housing",
+      "rejected": [
+        "left_hand_palm_housing / right_hand_palm_housing",
+        "left_hand_palm_housing / right_hand_palm_housing",
+        "left_hand_palm_housing / right_hand_palm_housing"
+      ],
+      "hits": [],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "verify pinch"
+    },
+    "proof_ticks": 15,
+    "fold_checks": 3
+  },
+  {
+    "group": "First evaluation",
+    "request": {
+      "scene": "pinch_towel",
+      "seed": 13534576,
+      "profile": 0,
+      "moves": [
+        {
+          "op": "fold",
+          "at": [
+            [
+              290,
+              343
+            ],
+            [
+              429,
+              331
+            ]
+          ],
+          "to": [
+            [
+              277,
+              161
+            ],
+            [
+              420,
+              146
+            ]
+          ],
+          "smooth": true
+        }
+      ]
+    },
+    "result": {
+      "elapsed_ms": 18034.857,
+      "rust_reply_p95_ms": 0.1153,
+      "trajectory_ms": 1.56,
+      "stages": 0,
+      "status": "fabric still on finger",
+      "scene": "pinch_towel",
+      "seed": 13534576,
+      "seconds": 12.23,
+      "directory": "1836a7ab87b54ca0a0de9c6e620549ef",
+      "blocked": null,
+      "rejected": [],
+      "hits": [
+        "left_left_finger_pad / bench",
+        "right_right_finger_back / fabric",
+        "right_right_finger_pad / bench"
+      ],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "confirm cloth release"
+    },
+    "proof_ticks": 0,
+    "fold_checks": 0
+  },
+  {
+    "group": "Reach check",
+    "request": {
+      "seed": 78903279,
+      "scene": "pinch_shirt",
+      "profile": 0,
+      "moves": [
+        {
+          "op": "fold",
+          "at": [
+            [
+              233,
+              134
+            ],
+            [
+              518,
+              261
+            ]
+          ],
+          "to": [
+            [
+              312,
+              171
+            ],
+            [
+              437,
+              226
+            ]
+          ],
+          "smooth": false
+        },
+        {
+          "op": "fold",
+          "at": [
+            [
+              235,
+              316
+            ],
+            [
+              380,
+              378
+            ]
+          ],
+          "to": [
+            [
+              309,
+              161
+            ],
+            [
+              452,
+              223
+            ]
+          ],
+          "smooth": true
+        }
+      ]
+    },
+    "result": {
+      "elapsed_ms": 5771.358,
+      "rust_reply_p95_ms": 0.1368,
+      "trajectory_ms": 0.57,
+      "stages": 0,
+      "status": "outside joint workspace",
+      "scene": "pinch_shirt",
+      "seed": 78903279,
+      "seconds": 3.26,
+      "directory": "b6534b8d6be842cdb247733ef24bc3f0",
+      "blocked": null,
+      "rejected": [],
+      "hits": [],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "set edge span"
+    },
+    "proof_ticks": 0,
+    "fold_checks": 0
+  },
+  {
+    "group": "Final evaluation",
+    "request": {
+      "seed": 59652184,
+      "scene": "pinch_shirt",
+      "profile": 0,
+      "moves": [
+        {
+          "op": "fold",
+          "at": [
+            [
+              193,
+              191
+            ],
+            [
+              433,
+              146
+            ]
+          ],
+          "to": [
+            [
+              282,
+              177
+            ],
+            [
+              353,
+              158
+            ]
+          ],
+          "smooth": false
+        },
+        {
+          "op": "fold",
+          "at": [
+            [
+              261,
+              357
+            ],
+            [
+              421,
+              326
+            ]
+          ],
+          "to": [
+            [
+              240,
+              153
+            ],
+            [
+              388,
+              130
+            ]
+          ],
+          "smooth": true
+        }
+      ]
+    },
+    "result": {
+      "elapsed_ms": 45576.726,
+      "rust_reply_p95_ms": 0.1124,
+      "trajectory_ms": 6.602,
+      "stages": 0,
+      "status": "fabric still on finger",
+      "scene": "pinch_shirt",
+      "seed": 59652184,
+      "seconds": 25.22,
+      "directory": "83204be772844305bb4818ae7ea5f9d1",
+      "blocked": null,
+      "rejected": [
+        "left_hand_palm_housing / right_hand_palm_housing",
+        "left_hand_palm_housing / right_hand_palm_housing"
+      ],
+      "hits": [
+        "left_left_finger_back / fabric"
+      ],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "confirm cloth release"
+    },
+    "proof_ticks": 15,
+    "fold_checks": 3
+  },
+  {
+    "group": "Final evaluation",
+    "request": {
+      "seed": 89652755,
+      "scene": "pinch_shirt",
+      "profile": 1,
+      "moves": [
+        {
+          "op": "fold",
+          "at": [
+            [
+              237,
+              107
+            ],
+            [
+              491,
+              231
+            ]
+          ],
+          "to": [
+            [
+              318,
+              145
+            ],
+            [
+              405,
+              185
+            ]
+          ],
+          "smooth": false
+        },
+        {
+          "op": "fold",
+          "at": [
+            [
+              220,
+              280
+            ],
+            [
+              375,
+              348
+            ]
+          ],
+          "to": [
+            [
+              303,
+              108
+            ],
+            [
+              455,
+              180
+            ]
+          ],
+          "smooth": true
+        }
+      ]
+    },
+    "result": {
+      "elapsed_ms": 31721.695,
+      "rust_reply_p95_ms": 0.1133,
+      "trajectory_ms": 3.988,
+      "stages": 0,
+      "status": "fabric still on finger",
+      "scene": "pinch_shirt",
+      "seed": 89652755,
+      "seconds": 17.68,
+      "directory": "289b50663da04428aa6df3b09fad7d47",
+      "blocked": null,
+      "rejected": [
+        "left_hand_palm_housing / right_hand_palm_housing",
+        "left_hand_palm_housing / right_hand_palm_housing",
+        "left_hand_palm_housing / right_hand_palm_housing",
+        "left_hand_palm_housing / right_hand_palm_housing"
+      ],
+      "hits": [],
+      "broken": 0,
+      "peak_shell_N": 0.0,
+      "last": "confirm cloth release"
+    },
+    "proof_ticks": 15,
+    "fold_checks": 5
+  }
+]

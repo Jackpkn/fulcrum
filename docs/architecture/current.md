@@ -7,6 +7,31 @@
 
 ## Resume here
 
+### Two-finger cloth entry · 566f3b7 and f93b135
+
+Use fresh seeds for evaluation. Reserve each new run with
+`PYTHONPATH=. .venv/bin/python scripts/panda_panel.py --unseen JOB.json`
+after a camera scan and visual assignment. The guard checks local Panda
+requests and reservations only. A different layout in this workcell is
+still the same family of simulated fabric. Separate historical regression
+runs from unseen results and preserve failed first attempts.
+
+[Six distinct trials](../validation/edge-trials.json) · local recordings in
+`benchmarks/panda_lab/edge-trials.html`. All used two articulated Pandas and
+standard box pads. No suction. The initial development slide hit a pad load
+limit. At b626db7 short increments led to a shirt test lift and rejected fold
+paths, and the towel missed one pinch. An intermediate shirt hit an approach
+joint limit. The final two fresh shirts both passed the 24 mm proof lift and
+executed the first transfer after candidate rejections. Neither completed a
+fold. Both stopped on residual load. One also recorded finger-back contact.
+The pad readings do not establish that a finger slid under a single layer.
+The material is still a single triangulated sheet with varied pattern and
+friction. Four motion tests and 24 targeted Python tests passed.
+
+Next distinguish residual one-sided drape from bilateral pinching with
+fresh views and pad loads before moving. Keep the loaded-retreat stop.
+No inference about physical table contact safety follows from these runs.
+
 ### Feedback trials · fd1d8fd
 
 Architecture unchanged. Rust rejects near-tied local matches, checks for jaw
