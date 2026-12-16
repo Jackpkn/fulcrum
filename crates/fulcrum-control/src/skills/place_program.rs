@@ -16,6 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+mod feedback;
+
 const SEAT_CLEARANCE_M: f64 = 0.008; // release gap above the measured floor
 const EDGE_PROBE_MARGIN_M: f64 = 0.03; // start the anchor-edge probe this far outside its box
 const SPIRAL_RADII_M: [f64; 2] = [0.0045, 0.009];
@@ -148,6 +150,7 @@ enum PlaceStage {
     Touch,
     Spiral(usize),
     RollGrip,
+    Opening { directional: bool, retry: bool },
     DirCorridor,
     DirHigh,
     DirEntry,
@@ -461,19 +464,32 @@ impl Place {
     }
 
     fn release(&mut self, a: ArmReading) -> Step {
+        self.release_xyz = self.release_point(a.ee_pos);
+        self.open_jaws(false, false)
+    }
+
+    fn open_jaws(&mut self, directional: bool, retry: bool) -> Step {
+        self.stage = PlaceStage::Opening { directional, retry };
+        let steps = if retry {
+            8
+        } else if !directional && (self.inp.held.rolling || self.scoop.is_some()) {
+            18
+        } else {
+            14
+        };
+        self.q.act([grip(false, steps)])
+    }
+
+    fn retract(&mut self, a: ArmReading) -> Step {
         let h = self.inp.held.clone();
         let scoop = self.scoop;
         let ee = a.ee_pos;
-        self.release_xyz = self.release_point(ee);
         let mut retract_xy = [self.dst[0], self.dst[1]];
-        let mut prims = vec![
-            grip(false, if h.rolling || scoop.is_some() { 18 } else { 14 }),
-            Primitive::Audit {
-                phase: "retract".into(),
-                target: h.label.clone(),
-                supports: true,
-            },
-        ];
+        let mut prims = vec![Primitive::Audit {
+            phase: "retract".into(),
+            target: h.label.clone(),
+            supports: true,
+        }];
         if let Some(sc) = scoop {
             let out = [sc[3], sc[4]];
             let clear = [
@@ -555,9 +571,12 @@ impl Place {
 
     fn directional_release(&mut self, a: ArmReading) -> Step {
         self.release_xyz = self.release_point(a.ee_pos);
+        self.open_jaws(true, false)
+    }
+
+    fn directional_retract(&mut self) -> Step {
         self.stage = PlaceStage::Finish;
         let prims = [
-            grip(false, 14),
             Primitive::ClearHeld,
             mv(self.entry, None, None, true, limits(Some(80), Some(35))),
             mv(
@@ -724,6 +743,22 @@ impl SkillProgram for Place {
                 }
                 self.before_release(a)
             }
+            PlaceStage::Opening { directional, retry } => {
+                if !feedback::opened(a.jaw_width_m, self.inp.scene.gripper_max_width_m) {
+                    if retry {
+                        return Step::fail(
+                            "ReleaseObstructed",
+                            json!({"jaw_width_m":a.jaw_width_m}),
+                        );
+                    }
+                    return self.open_jaws(directional, true);
+                }
+                if directional {
+                    self.directional_retract()
+                } else {
+                    self.retract(a)
+                }
+            }
             PlaceStage::RollGrip => self.release(a),
             PlaceStage::DirCorridor => {
                 let lip = match result {
@@ -840,7 +875,7 @@ enum CarryStage {
     SlipRetry,
     ReadSrc,
     Observed,
-    Verify,
+    Verify(Option<[[f64; 3]; 2]>),
     Output,
     Finished,
 }
@@ -1386,12 +1421,12 @@ impl SkillProgram for Carry {
                 else {
                     return done(self.res.clone());
                 };
-                self.stage = CarryStage::Verify;
+                self.stage = CarryStage::Verify(None);
                 self.q.act([Primitive::ReadTags {
                     labels: vec![src, dst],
                 }])
             }
-            CarryStage::Verify => {
+            CarryStage::Verify(previous) => {
                 let Some(PrimitiveResult::Tags { tags }) = result else {
                     return protocol_error("verify");
                 };
@@ -1401,8 +1436,30 @@ impl SkillProgram for Carry {
                 if !placement_visible(s, d) {
                     return Step::fail(
                         "PlacementUnverified",
-                        json!({"label": self.src, "target": self.dst}),
+                        json!({"label": self.src, "target": self.dst, "source_visibility":s.visibility,"target_visibility":d.visibility}),
                     );
+                }
+                // Advance the open gripper clock between two camera measurements.
+                // A release hint alone is never a measurement.
+                if let Some(first) = previous {
+                    if !feedback::stable(first, s, d) {
+                        return Step::fail(
+                            "PlacementMoving",
+                            json!({"label":self.src,"target":self.dst}),
+                        );
+                    }
+                } else {
+                    let (Some(src), Some(dst)) = (self.src.clone(), self.dst.clone()) else {
+                        return protocol_error("missing_tracks");
+                    };
+                    self.stage = CarryStage::Verify(Some([s.pos_world, d.pos_world]));
+                    return self.q.act([
+                        grip(false, 3),
+                        Primitive::ObserveWorld,
+                        Primitive::ReadTags {
+                            labels: vec![src, dst],
+                        },
+                    ]);
                 }
                 if !on_support(s, d) {
                     if self.retry < self.max_retries {
