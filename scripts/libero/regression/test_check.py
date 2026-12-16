@@ -41,6 +41,13 @@ class CheckTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(self.before, self.after)
 
+    def test_different_plan_archives_are_incompatible(self):
+        for i in range(len(EPISODES)):
+            self.change(self.before, i, replay_protocol={"archive": "a"})
+            self.change(self.after, i, replay_protocol={"archive": "b"})
+        with self.assertRaises(ValueError):
+            compare(self.before, self.after)
+
     def test_wrong_layout(self):
         self.change(self.after, 0, init_state_idx=99)
         with self.assertRaises(ValueError):

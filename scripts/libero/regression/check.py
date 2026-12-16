@@ -17,7 +17,7 @@ def load_run(directory):
         identity = row["suite"], row["task_id"], row["init_state_idx"]
         if identity != episode or type(row["success"]) is not bool:
             raise ValueError(f"Invalid identity or outcome in {path}")
-        current = row["model"], row["mode"], row["via_mcp"]
+        current = row["model"], row["mode"], row["via_mcp"], row.get("replay_protocol")
         if protocol is not None and protocol != current:
             raise ValueError(f"Mixed protocols in {directory}")
         protocol = current
