@@ -27,6 +27,7 @@ class ReleaseTrackingTest(unittest.TestCase):
         self.assertEqual(observe(.1, .51), {"item"})
         self.assertEqual(item["pos_world"], [.51, 0., .05])
         self.assertNotIn("_release_hint", item)
+        self.assertNotIn("_pending_release", item)
 
     def test_loaded_support_has_separate_clearance_and_seating_geometry(self):
         from agent.platforms.libero_place_skill import _tag_view

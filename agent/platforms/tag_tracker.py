@@ -87,7 +87,12 @@ def reconcile_tracked_tags(
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Re-lock `tags` against fresh 3D `clusters` with the Rust tracker (`fulcrum_relock_tags`)."""
     labels = list(tags)
-    released = {lbl: m["_release_hint"] for lbl, m in tags.items() if "_release_hint" in m}
+    # Consume the command hint once. A pending local search is private tracker
+    # state, never a measured pose or evidence of goal completion.
+    for meta in tags.values():
+        if "_release_hint" in meta:
+            meta["_pending_release"] = meta.pop("_release_hint")
+    released = {lbl: m["_pending_release"] for lbl, m in tags.items() if "_pending_release" in m}
     tag_arr = (_TagC * max(1, len(labels)))()
     for i, lbl in enumerate(labels):
         meta = tags[lbl]
@@ -95,7 +100,7 @@ def reconcile_tracked_tags(
             (_TAG_REGION_ANCHOR if meta.get("region_anchor") else 0)
             | (_TAG_CONTAINER if meta.get("is_container") else 0)
             | (_TAG_HELD if lbl == held_label else 0)
-            | (_TAG_RELEASE_PENDING if lbl in released else 0)
+            | (_TAG_RELEASE_PENDING if lbl in released and not meta.get("is_container") else 0)
         )
         tag_arr[i] = _TagC(_f3(released.get(lbl, meta["pos_world"])), _f3(meta["half_extents"]), _f4(meta.get("quat_world")),
                            (ctypes.c_float * 8)(*_ref_signature(meta)), flags)  # fmt: skip
@@ -118,13 +123,13 @@ def reconcile_tracked_tags(
             meta["_occupied_bounds"] = {
                 "pos_world": list(cluster["centroid"]),
                 "half_extents": list(cluster["half_extents"]),
-                "quat_world": list(cluster["quat_world"]),
+                "quat_world": list(cluster.get("quat_world", [1., 0., 0., 0.])),
             }
             # Preserve the support plane and its dimensions, never the load height.
             matched_labels.add(label)
         if state == _MATCHED:
             matched_labels.add(label)
-            meta.pop("_release_hint", None)
+            meta.pop("_pending_release", None)
             _apply_cluster_update(meta, clusters[int(out_idx[i])])
         if label == held_label and jaw_width_m > 0.002:
             visibility = "HeldByGripper"
@@ -136,7 +141,7 @@ def reconcile_tracked_tags(
         else:
             visibility = "Visible"
         meta["visibility"] = visibility
-        objects_out.append({"label": label, **meta})
+        objects_out.append({"label": label, **{k: v for k, v in meta.items() if not k.startswith("_")}})
     merged = [o for o in objects_out if o["visibility"] == "Merged"]
     if frame is None:
         return objects_out, matched_labels
@@ -145,7 +150,7 @@ def reconcile_tracked_tags(
     def reveal(obj: dict[str, Any], pos: list[float]) -> None:
         obj.update(pos_world=pos, visibility="Visible")
         tags[obj["label"]].update(pos_world=pos, visibility="Visible")
-        tags[obj["label"]].pop("_release_hint", None)
+        tags[obj["label"]].pop("_pending_release", None)
         matched_labels.add(obj["label"])
 
     # Two nested plates read as one support. Only the upper plate can be used again, and only if exactly one
