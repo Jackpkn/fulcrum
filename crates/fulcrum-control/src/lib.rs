@@ -22,5 +22,7 @@ pub use observer::{ContactReflex, MomentumObserver};
 pub use planner::GlobalPlanner;
 pub use shield::{SafetyShield, ShieldAction};
 pub use swept::{HeldVolume, ObstacleScope, ObstacleSet, SweptVerifier};
+pub mod contact_lab;
 pub mod proposals;
 pub mod scene_cache;
+pub mod visual_servo;
