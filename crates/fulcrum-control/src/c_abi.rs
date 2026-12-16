@@ -258,3 +258,67 @@ pub unsafe extern "C" fn fulcrum_skill_free(h: *mut SkillHandle) {
         drop(unsafe { Box::from_raw(h) });
     }
 }
+
+/// # Safety
+/// input is a NUL-terminated JSON string. out is writable for cap bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_motion_proposals(
+    input: *const c_char,
+    out: *mut c_char,
+    cap: u32,
+) -> i32 {
+    if input.is_null() {
+        return -1;
+    }
+    let data = unsafe { CStr::from_ptr(input) }.to_bytes();
+    if data.len() > 262144 {
+        return -1;
+    }
+    let result = crate::proposals::evaluate(data);
+    copy_out(result.to_string().as_bytes(), out, cap)
+}
+
+use crate::scene_cache::{Bounds, Scene};
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_scene_new() -> *mut Scene {
+    Box::into_raw(Box::new(Scene::default()))
+}
+/// # Safety
+/// Exclusive handle returned by fulcrum_scene_new. Free exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_scene_free(h: *mut Scene) {
+    if !h.is_null() {
+        drop(unsafe { Box::from_raw(h) });
+    }
+}
+/// # Safety
+/// Handle must be live and exclusive. Input is a NUL-terminated observation JSON.
+/// Output points at cap writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_scene_update(
+    h: *mut Scene,
+    input: *const c_char,
+    width: f64,
+    out: *mut c_char,
+    cap: u32,
+) -> i32 {
+    if h.is_null() || input.is_null() || out.is_null() {
+        return -1;
+    }
+    let raw = unsafe { CStr::from_ptr(input) }.to_bytes();
+    if raw.len() > 262144 {
+        return -1;
+    }
+    #[derive(serde::Deserialize)]
+    struct Observation {
+        boxes: Vec<Bounds>,
+        reference: Option<[[f64; 3]; 4]>,
+    }
+    let Ok(Observation { boxes, reference }) = serde_json::from_slice::<Observation>(raw) else {
+        return -1;
+    };
+    let Some(frame) = unsafe { &mut *h }.observe(&boxes, width, reference) else {
+        return -1;
+    };
+    copy_out(&serde_json::to_vec(&frame).unwrap_or_default(), out, cap)
+}
