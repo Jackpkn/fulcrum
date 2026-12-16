@@ -438,6 +438,8 @@ mod tests {
 // Cluster re-lock for adapters that track labelled objects as per-frame RGB-D clusters (LIBERO).
 // ---------------------------------------------------------------------------------------------
 
+mod support;
+
 /// Tag flags for [`TagObservation::flags`].
 pub const TAG_REGION_ANCHOR: u32 = 1;
 pub const TAG_CONTAINER: u32 = 2;
@@ -515,6 +517,7 @@ pub enum RelockState {
     Matched = 1,
     /// The tag sits inside a cluster that encloses 2+ tags (e.g. bowl inside drawer): keep last pose.
     Merged = 2,
+    Support = 3,
 }
 
 fn max3(v: [f32; 3]) -> f32 {
@@ -548,10 +551,30 @@ pub fn relock_tags(
         }
     }
 
+    // A confirmed footprint says nothing about the item inside. Do not
+    // substitute the composite height for the support height.
+    for (ti, tag) in tags.iter().enumerate() {
+        if out[ti].1 != RelockState::Merged {
+            continue;
+        }
+        let mut matches = clusters.iter().enumerate().filter(|(ci, c)| {
+            used[*ci]
+                && c.encloses(tag.pos)
+                && support::confirmed(tag, c)
+                && tags
+                    .iter()
+                    .any(|t| t.flags & TAG_RELEASE_PENDING != 0 && c.encloses(t.pos))
+                && tags.iter().filter(|t| support::confirmed(t, c)).count() == 1
+        });
+        if let (Some((ci, _)), None) = (matches.next(), matches.next()) {
+            out[ti] = (ci as i32, RelockState::Support);
+        }
+    }
+
     let mut unmatched = Vec::new();
     for (ti, tag) in tags.iter().enumerate() {
         // A held tag's last visible location may now contain another object.
-        if tag.flags & TAG_HELD != 0 || out[ti].1 == RelockState::Merged {
+        if tag.flags & TAG_HELD != 0 || out[ti].1 != RelockState::Unmatched {
             continue;
         }
         let region = tag.flags & TAG_REGION_ANCHOR != 0;
@@ -745,6 +768,27 @@ mod relock_tests {
             relock_tags(&[pending], &[distant, target]),
             vec![(1, RelockState::Matched)]
         );
+    }
+
+    #[test]
+    fn merged_payload_does_not_hide_a_measured_support() {
+        let base = cluster([0., 0., 0.02], [0.08, 0.08, 0.02]);
+        let item = cluster([0., 0., 0.07], [0.03; 3]);
+        let tags = [
+            tag_from(&base, TAG_CONTAINER),
+            tag_from(&item, TAG_RELEASE_PENDING),
+        ];
+        let merged = cluster([0., 0., 0.05], [0.08, 0.08, 0.05]);
+        assert_eq!(
+            relock_tags(&tags, &[merged]),
+            vec![(0, RelockState::Support), (-1, RelockState::Merged)]
+        );
+        assert_eq!(
+            relock_tags(&tags, &[merged, merged])[0].1,
+            RelockState::Merged
+        );
+        let shifted = cluster([0.04, 0., 0.05], [0.08, 0.08, 0.05]);
+        assert_eq!(relock_tags(&tags, &[shifted])[0].1, RelockState::Merged);
     }
 
     #[test]

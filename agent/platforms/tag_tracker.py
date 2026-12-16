@@ -112,6 +112,9 @@ def reconcile_tracked_tags(
     for i, label in enumerate(labels):
         meta = tags[label]
         state = int(out_state[i])
+        if state == _SUPPORT:
+            # Preserve the support plane and its dimensions, never the load height.
+            matched_labels.add(label)
         if state == _MATCHED:
             matched_labels.add(label)
             meta.pop("_release_hint", None)
@@ -282,7 +285,7 @@ def measure_stacked_rims(
 # --- Rust binding (`fulcrum-memory` tracker.rs) ---------------------------------------------------
 
 _TAG_REGION_ANCHOR, _TAG_CONTAINER, _TAG_HELD, _TAG_RELEASE_PENDING = 1, 2, 4, 8
-_MATCHED, _MERGED = 1, 2
+_MATCHED, _MERGED, _SUPPORT = 1, 2, 3
 
 
 class _TagC(ctypes.Structure):
