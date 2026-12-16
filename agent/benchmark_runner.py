@@ -157,6 +157,8 @@ def run_episode(
     max_usd: float = 4.0,
     live_preview_path: Path | None = None,
     perturb: str | None = None,
+    motion_programs: bool = False,
+    route_memory: Path | None = None,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`.
 
@@ -167,6 +169,8 @@ def run_episode(
         if record_dir is not None
         else None
     )
+    if motion_programs and (not suite.startswith(("libero_", "ycb")) or (via_mcp and not suite.startswith("libero_"))):
+        raise ValueError("Motion proposals require the instrumented simulator adapter")
     provider.reset_session()
     adapter: Any
     if suite.startswith("ycb"):
@@ -202,6 +206,14 @@ def run_episode(
             live_preview_path=live_preview_path,
             perturb=perturb,
         )
+    session = None
+    call_log = []
+    prompt = SYSTEM_PROMPT
+    if motion_programs:
+        from agent.motion_program import MotionSession, GUIDE, validate
+        session = adapter.enable_motion(route_memory) if via_mcp else MotionSession(adapter, route_memory)
+        prompt += GUIDE
+
     usage_totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     vlm_wall_s = 0.0
     cost_usd = 0.0
@@ -217,25 +229,43 @@ def run_episode(
         out = dict(world)
         out["clusters"] = proj
         out["_images_b64"] = [("agentview_som", ov_b64), ("wrist_cam", wr_b64)]
+        if session:
+            session.refresh()
+        if session and session.preview:
+            out["_images_b64"].append(("route_preview", session.preview))
         return out
 
     def planner_fn(prompt_text: str, snap_world: dict[str, Any]) -> dict[str, Any]:
         nonlocal vlm_wall_s, cost_usd, budget_exhausted
-        if cost_usd >= max_usd:
+        if cost_usd >= max_usd or (session and max_usd-cost_usd < .10):
             budget_exhausted = True
             return {"tags": [], "plan": [], "done": True}
         imgs = snap_world.get("_images_b64") or []
         t_v0 = time.monotonic()
-        reply = provider.decide_tool_call(
-            SYSTEM_PROMPT,
-            {"snapshot": prompt_text},
-            adapter.task_language,
-            images_b64=imgs,
-        )
+        try:
+            reply = provider.decide_tool_call(
+                prompt,
+                {"snapshot": prompt_text},
+                adapter.task_language,
+                images_b64=imgs,
+            )
+        except RuntimeError as exc:
+            if not session or "HTTP 429" not in str(exc):
+                raise
+            duration=time.monotonic()-t_v0
+            vlm_wall_s+=duration
+            call_log.append(dict(error="HTTP 429",wall_s=round(duration,3)))
+            return {"rejection":"ProviderRateLimited","stop":True}
         vlm_wall_s += time.monotonic() - t_v0
         for k in usage_totals:
             usage_totals[k] += int(provider.last_usage.get(k, 0))
         cost_usd += float(provider.last_usage.get("cost_usd", 0.0))
+        if session:
+            call_log.append(dict(provider.last_usage, wall_s=round(time.monotonic()-t_v0,3)))
+            try:
+                return validate(reply, session.size)
+            except (KeyError, ValueError, TypeError) as exc:
+                return {"rejection":str(exc)[:125]}
         return reply if isinstance(reply, dict) else {}
 
     try:
@@ -248,6 +278,7 @@ def run_episode(
             max_ops=max_ops,
             max_wall_s=max_wall_s,
             snapshot_enricher=enrich_with_images,
+            operation_executor=session.execute if session and not via_mcp else None,
             pose_tolerance_m=pose_tolerance_m,
             budget_note=lambda: f"usd_left={max(0.0, max_usd - cost_usd):.2f}",
         )
@@ -267,6 +298,8 @@ def run_episode(
             "success": bool(res["success"]),
             "wall_s": float(res["wall_s"]),
             "vlm_wall_s": round(vlm_wall_s, 2),
+            **{k:res[k] for k in ("overlap_s","unoverlapped_inference_s","cold_start_inference_s","discarded_lookahead")},
+            **({"motion_trace":session.trace,"scene_updates":session.updates, "usage":call_log} if session else {}),
             "sim_steps": int(adapter.total_steps),
             "planner_calls": int(res["planner_calls"]),
             "ops_executed": int(res["ops_executed"]),
@@ -288,6 +321,8 @@ def run_episode(
             **({"perturb": perturb} if perturb else {}),
         }
     finally:
+        if session:
+            session.close()
         adapter.close()
 
 

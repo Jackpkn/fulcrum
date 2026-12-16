@@ -502,6 +502,8 @@ class LiberoAdapter(PlatformAdapter):
         if self._env_done or bool(getattr(self._env.env, "done", False)):
             self._env_done = True
             return False
+        if getattr(self, "_motion_session", None) is not None:
+            action = self._motion_session.before_step(action)
         command_sent()
         self._last_obs, _, _, _ = self._env.step(self._full_action(action))
         self._total_steps += 1

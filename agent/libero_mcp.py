@@ -102,6 +102,8 @@ class LiberoMcpSession:
     def __init__(self) -> None:
         self.trace = ControlTrace()
         self._adapter: Any = None
+        self.motion = None
+        self.current_observation = None
 
     def _require(self) -> Any:
         if self._adapter is None:
@@ -133,7 +135,8 @@ class LiberoMcpSession:
 
         adapter = self._require()
         if name == "libero_capture_view":
-            world = adapter.observe_world()
+            world = self.current_observation if self.current_observation is not None else adapter.observe_world()
+            self.current_observation = None
             ov_b64, wr_b64, proj = adapter.render_som_views_b64()
             meta: dict[str, Any] = {
                 "task": world["task"],
@@ -176,7 +179,7 @@ class LiberoMcpSession:
                 tag_results = [adapter.execute_skill("tag_object", item) for item in (sargs.get("tags") or [])]
                 step_results: list[dict[str, Any]] = []
                 all_ok = all(r.get("ok") for r in tag_results)
-                for step in sargs.get("steps") or []:
+                for step in (sargs.get("steps") or []) if all_ok else []:
                     st_skill = str(step.get("skill") or step.get("do") or "")
                     st_args = dict(step.get("args") or {})
                     r = adapter.execute_skill(st_skill, st_args)
@@ -197,10 +200,19 @@ class LiberoMcpSession:
                     "containment": world.get("containment", []),
                 }
                 return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+            if self.motion is not None:
+                res = dict(self.motion.execute(skill, sargs))
+                # The in-process orchestrator captures after every action.
+                # Keep benchmark rewards out of its motion reports.
+                return {"content": [{"type":"text","text":json.dumps(res,default=str)}]}
             res = adapter.execute_skill(skill, sargs)
             world = adapter.observe_world()
             res["official_check_success"] = world["success"]
             res["ee_pos"] = world["telemetry"]["ee_pos"]
+            res["jaw_width_m"] = world["telemetry"].get("jaw_width_m")
+            auditor = getattr(adapter, "contact_auditor", None)
+            if auditor is not None:
+                res["episode_contact_flags"] = auditor.summary_dicts()
             res["gripper_state"] = world.get("gripper_state")
             res["containment"] = world.get("containment", [])
             return {"content": [{"type": "text", "text": json.dumps(res)}]}
@@ -208,6 +220,8 @@ class LiberoMcpSession:
         raise ValueError(f"Unknown LIBERO MCP tool: {name!r}")
 
     def close(self) -> None:
+        self.motion = None
+        self.current_observation = None
         if self._adapter is not None:
             try:
                 self._adapter.close()

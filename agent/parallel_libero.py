@@ -79,8 +79,19 @@ class McpLiberoAdapter(PlatformAdapter):
         self._last_world = self._session._require().observe_world()
         return self._last_world
 
+    @property
+    def _tags(self):
+        return self._session._require()._tags
+
+    def enable_motion(self, memory):
+        from agent.motion_program import MotionSession
+        self._session.motion = MotionSession(self._session._require(), memory)
+        return self._session.motion
+
     def capture_mcp_views_and_world(self) -> tuple[str, str, dict[str, Any]]:
         """Invoke `libero_capture_view` MCP tool and return `(agentview_b64, wrist_b64, meta)`."""
+        if self._session.motion is not None and self._last_world.get("total_steps") == self.total_steps:
+            self._session.current_observation = self._last_world
         res = self._session.handle_tool("libero_capture_view", {})
         blocks = res["content"]
         ov_b64 = str(blocks[0]["data"])
