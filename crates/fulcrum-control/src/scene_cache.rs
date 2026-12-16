@@ -1,5 +1,6 @@
 //! Local grasp alternatives in a calibrated task frame. A cell identifies
 //! geometry, never an object's identity. Missing surfaces cannot be grasped.
+pub mod visual;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
