@@ -111,8 +111,17 @@ impl TimedTrajectory {
         for w in pts.windows(2) {
             cum.push(cum[cum.len() - 1] + (w[1] - w[0]).norm());
         }
-        let r0 = Rotation3::from_matrix(&rot_start);
-        let r1 = Rotation3::from_matrix(&rot_end);
+        // A top-down tool pose is a half-turn. Iterative projection from
+        // identity can stop at identity because the skew residual is zero.
+        let rotation = |m: Matrix3<f64>| {
+            if m.is_special_orthogonal(1e-9) {
+                Rotation3::from_matrix_unchecked(m)
+            } else {
+                Rotation3::from_matrix(&m)
+            }
+        };
+        let r0 = rotation(rot_start);
+        let r1 = rotation(rot_end);
         let total = cum[cum.len() - 1];
         let t_trans = total / timing.nominal_speed_m_s.max(0.05);
         let t_rot = r0.angle_to(&r1) / ROT_RATE_RAD_S;
@@ -199,6 +208,20 @@ mod tests {
             control_freq_hz: 20.0,
             payload_mass_kg: payload,
             payload_ref_mass_kg: 0.22,
+        }
+    }
+
+    #[test]
+    fn top_down_yaw_keeps_fingers_pointing_down() {
+        let down = Matrix3::from_diagonal(&Vector3::new(1.0, -1.0, -1.0));
+        let start = Rotation3::from_axis_angle(&Vector3::z_axis(), 1.57) * down;
+        for yaw in [0.0, 0.3242, -0.8, 2.6] {
+            let goal = Rotation3::from_axis_angle(&Vector3::z_axis(), yaw) * down;
+            let path = TimedTrajectory::new(&[], start, goal, timing(0.0));
+            for k in 0..path.horizon_steps {
+                assert!((path.sample(k).rot * Vector3::z() + Vector3::z()).norm() < 1e-9);
+            }
+            assert!((path.sample(path.horizon_steps - 1).rot - goal).norm() < 1e-9);
         }
     }
 
