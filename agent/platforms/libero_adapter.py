@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from agent.telemetry.control import command_sent
+
 import argparse
 import base64
 import contextlib
@@ -500,6 +502,7 @@ class LiberoAdapter(PlatformAdapter):
         if self._env_done or bool(getattr(self._env.env, "done", False)):
             self._env_done = True
             return False
+        command_sent()
         self._last_obs, _, _, _ = self._env.step(self._full_action(action))
         self._total_steps += 1
         if self._contact_auditor is not None:

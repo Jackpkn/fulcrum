@@ -9,6 +9,8 @@ and executes all verified physical skills (`tag_object`, `carry`, `insert`, `pic
 from __future__ import annotations
 
 import contextlib
+
+from agent.telemetry.control import ControlTrace
 import json
 import sys
 from typing import Any
@@ -98,6 +100,7 @@ class LiberoMcpSession:
     """Holds one lazily-loaded `LiberoAdapter` across MCP turns."""
 
     def __init__(self) -> None:
+        self.trace = ControlTrace()
         self._adapter: Any = None
 
     def _require(self) -> Any:
@@ -106,7 +109,7 @@ class LiberoMcpSession:
         return self._adapter
 
     def handle_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        with contextlib.redirect_stdout(sys.stderr):
+        with self.trace.tool(name, args.get("skill")), contextlib.redirect_stdout(sys.stderr):
             return self._handle_tool_inner(name, args)
 
     def _handle_tool_inner(self, name: str, args: dict[str, Any]) -> dict[str, Any]:

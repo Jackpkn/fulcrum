@@ -7,6 +7,8 @@ outcome plus a fresh arm reading. Platform-specific execution lives here; skill 
 
 from __future__ import annotations
 
+from agent.telemetry.control import skill_next
+
 import ctypes
 import dataclasses
 from functools import lru_cache
@@ -70,7 +72,8 @@ class _Program:
             raise RuntimeError(f"Rust skill program {name!r} failed to start: {self._buf.value.decode()}")
 
     def next(self, outcome: dict[str, Any] | None) -> dict[str, Any]:
-        n = self._lib.fulcrum_skill_next(self._h, None if outcome is None else _dumps(outcome), self._buf, _OUT_CAP)
+        n = skill_next(self._lib.fulcrum_skill_next, self._h,
+                       None if outcome is None else _dumps(outcome), self._buf, _OUT_CAP)
         if n <= 0:
             raise RuntimeError(f"Rust skill program step failed (code {n})")
         return json.loads(self._buf.value.decode())

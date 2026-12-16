@@ -262,6 +262,7 @@ def run_episode(
             "mode": mode,
             "model": provider.name,
             "via_mcp": via_mcp,
+            **({"control_timings": adapter.control_timings} if via_mcp else {}),
             "worker_pid": os.getpid(),
             "success": bool(res["success"]),
             "wall_s": float(res["wall_s"]),

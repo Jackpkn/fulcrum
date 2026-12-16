@@ -45,6 +45,10 @@ class McpLiberoAdapter(PlatformAdapter):
         self._saved_video: dict[str, Any] | None = None
         self.reset()
 
+    @property
+    def control_timings(self):
+        return list(self._session.trace.calls)
+
     def reset(self) -> dict[str, Any]:
         self._saved_video = None
         res = self._session.handle_tool("libero_load", dict(self._load_args))
