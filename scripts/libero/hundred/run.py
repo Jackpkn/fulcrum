@@ -15,7 +15,14 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--freeze", type=int)
     parser.add_argument("--only", nargs="+", type=int)
+    parser.add_argument(
+        "--replay",
+        type=Path,
+        help="Read previously saved programs for separate controller diagnostics",
+    )
     args = parser.parse_args()
+    if args.replay and args.freeze is not None:
+        parser.error("Freeze and replay are separate operations")
     out = args.out.resolve()
     manifest = out / "manifest.json"
     if args.freeze is not None:
@@ -41,6 +48,13 @@ def main():
         return
     from agent.benchmark_runner import run_episode
 
+    if args.replay:
+        from ..regression.provider import Replay
+
+        if out == args.replay.resolve():
+            parser.error("Use a separate output directory")
+        out.mkdir(exist_ok=True, parents=True)
+        manifest = args.replay / "manifest.json"
     rows = json.loads(manifest.read_text())["rows"]
     (out / "videos").mkdir(exist_ok=True)
     for i, row in enumerate(rows):
@@ -55,10 +69,17 @@ def main():
         name = key((row["suite"], row["task_id"], row["init_state_idx"]))
         seed = seed_episode(0, name)
         print("START", i, name, flush=True)
+        if args.replay:
+            provider = Replay(
+                args.replay / f"{i:03d}" / "views", folder / "views", False
+            )
+            provider.retains_views = True
+        else:
+            provider = Interactive(folder / "views")
         result = run_episode(
             **task,
             mode="async",
-            provider=Interactive(folder / "views"),
+            provider=provider,
             record_dir=out / "videos",
             max_planner_calls=1,
             via_mcp=True,
@@ -68,6 +89,7 @@ def main():
             record_stride=4,
         )
         result.update(
+            replay=bool(args.replay),
             episode_seed=seed,
             prior_task=row["prior_task"],
             input_tokens=None,

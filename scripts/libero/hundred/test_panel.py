@@ -21,3 +21,31 @@ def test_repeated_goals_exclude_used_states():
         (r["suite"], r["task_id"], r["init_state_idx"]) not in seen
         for r in select(seen, 1)
     )
+
+
+def test_collect_rejects_ambiguous_shards(tmp_path):
+    import json
+    import pytest
+    from .report import collect
+
+    roots = [tmp_path / "first", tmp_path / "resumed"]
+    for path in roots:
+        (path / "000").mkdir(parents=True)
+        (path / "000" / "result.json").write_text("{}")
+        (path / "manifest.json").write_text(json.dumps({"rows": select(set(), 7)}))
+    with pytest.raises(ValueError, match="exactly one"):
+        list(collect(roots))
+
+
+def test_event_and_goal_are_independent():
+    from .report import outcome
+
+    assert (
+        outcome(
+            dict(
+                success=True, reports=["FAULT carry -> {'kind': 'PlacementUnverified'}"]
+            )
+        )
+        == "PlacementUnverified"
+    )
+    assert outcome(dict(success=False, reports=["OK carry"])) == "Goal unmet"
