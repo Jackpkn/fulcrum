@@ -39,6 +39,9 @@ def test_wrist_evidence_only_for_matching_release():
     result = _read_tags(a, query, ctx)
     assert result["tags"][0]["pos_world"][0] == 0
     assert live["item"]["visibility"] == "Merged"
+    # A second check must not count the same wrist frame as new evidence.
+    assert _read_tags(a, query, ctx)["tags"][0]["visibility"] == "Merged"
+    ctx["release_view"] = dict(item=tag(0, "Visible"), base=tag(0, "Visible"))
     live["base"] = tag(0.1, "Visible")
     assert _read_tags(a, query, ctx)["tags"][0]["visibility"] == "Merged"
     live["base"] = tag(0, "Visible")

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 mod feedback;
+mod surface;
 
 const SEAT_CLEARANCE_M: f64 = 0.008; // release gap above the measured floor
 const EDGE_PROBE_MARGIN_M: f64 = 0.03; // start the anchor-edge probe this far outside its box

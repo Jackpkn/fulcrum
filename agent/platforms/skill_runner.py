@@ -468,6 +468,18 @@ def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]
 
     labels = prim["labels"]
     readings = [view(str(lbl)) for lbl in labels]
+    if len(labels) == 2 and all(readings):
+        item, support = readings
+        if (item["visibility"] == "Merged"
+                and support["visibility"] in ("Visible", "Merged")
+                and "_pending_release" in adapter._tags[labels[0]]):
+            from agent.platforms.release_view import exposed_load
+
+            pos = exposed_load(getattr(adapter, "_last_ov_frame", None),
+                               adapter._tags[labels[0]], support, _lib())
+            if pos is not None:
+                readings = [dict(item, pos_world=pos, visibility="Visible"),
+                            dict(support, visibility="Visible")]
     evidence = ctx.get("release_view")
     # This observation is scoped to one verification. Never resurrect a
     # missing track or replace a contradictory current pose in the map.
@@ -476,6 +488,7 @@ def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]
         if (item["visibility"] in ("Merged", "Occluded") and support["visibility"] in ("Visible","Merged")
                 and np.linalg.norm(np.subtract(support["pos_world"][:2], evidence[labels[1]]["pos_world"][:2])) < .025):
             readings = [evidence[k] for k in labels]
+            ctx.pop("release_view", None)
             ctx["used_wrist"] = True
     return {"kind": "tags", "tags": readings}
 

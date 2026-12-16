@@ -147,3 +147,29 @@ def release_view(adapter, label):
         )
         for k, p, obj in [(label, pos, item), (dst, support_pos, base)]
     }
+
+
+def exposed_load(frame, item, support, lib):
+    """Verify a merged load locally. Never publish the fit as a new tag."""
+    import ctypes
+
+    if frame is None or item.get("mean_rgb") is None:
+        return None
+    prior = np.array(
+        [*support["pos_world"], *support["half_extents"],
+         *item["half_extents"], *item["mean_rgb"]], dtype=np.float64,
+    )
+    if prior.shape != (12,):
+        return None
+    points = frame_points_world(frame)
+    colors = frame.rgb[frame_valid_mask(frame)]
+    cloud = np.ascontiguousarray(np.column_stack((points, colors / 255.)), dtype=np.float64)
+    if cloud.shape != (len(points), 6):
+        return None
+    out = np.empty(3, dtype=np.float64)
+    fit = lib.fulcrum_surface_fit
+    fit.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+    fit.restype = ctypes.c_bool
+    if fit(cloud.ctypes.data, len(points), prior.ctypes.data, out.ctypes.data):
+        return out.tolist()
+    return None
