@@ -564,7 +564,10 @@ pub fn relock_tags(
                 && tags
                     .iter()
                     .any(|t| t.flags & TAG_RELEASE_PENDING != 0 && c.encloses(t.pos))
-                && tags.iter().filter(|t| support::confirmed(t, c)).count() == 1
+                // A nested stack needs a separate height measurement to
+                // decide which surface is exposed. Preserve both as merged.
+                && tags.iter().filter(|t| t.flags & (TAG_CONTAINER | TAG_HELD) == TAG_CONTAINER
+                    && c.encloses(t.pos)).count() == 1
         });
         if let (Some((ci, _)), None) = (matches.next(), matches.next()) {
             out[ti] = (ci as i32, RelockState::Support);
@@ -789,6 +792,23 @@ mod relock_tests {
         );
         let shifted = cluster([0.04, 0., 0.05], [0.08, 0.08, 0.05]);
         assert_eq!(relock_tags(&tags, &[shifted])[0].1, RelockState::Merged);
+    }
+
+    #[test]
+    fn nested_supports_stay_merged_for_depth_resolution() {
+        let base = cluster([0., 0., 0.02], [0.08, 0.08, 0.02]);
+        let top = cluster([0., 0., 0.035], base.half_extents);
+        let item = cluster([0., 0., 0.07], [0.03; 3]);
+        let tags = [
+            tag_from(&base, TAG_CONTAINER),
+            tag_from(&top, TAG_CONTAINER),
+            tag_from(&item, TAG_RELEASE_PENDING),
+        ];
+        let merged = cluster([0., 0., 0.05], [0.08, 0.08, 0.05]);
+        assert_eq!(
+            relock_tags(&tags, &[merged]),
+            vec![(-1, RelockState::Merged); 3]
+        );
     }
 
     #[test]
