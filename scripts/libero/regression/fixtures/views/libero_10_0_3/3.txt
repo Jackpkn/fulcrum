@@ -1,0 +1,30 @@
+put both the alphabet soup and the tomato sauce in the basket
+TASK: put both the alphabet soup and the tomato sauce in the basket
+TABLE_Z: 0.4261 m | STEPS: 262
+EE: pos=[-0.0562, 0.0035, 0.6838] yaw=1.5713 | GRIPPER: EMPTY / OPEN (79.8mm)
+TRACKED OBJECTS (volumetric 3D):
+  - soup: Occluded (no current visual pose)
+  - tomato: c=[-0.1167, 0.0645, 0.4656] top_z=0.5051 size=62.8x28.4x79.0mm yaw=85.4deg container=False
+  - basket: c=[-0.0103, 0.2415, 0.5026] top_z=0.579 size=185.4x152.4x152.8mm yaw=164.6deg container=True
+UNTAGGED 3D CLUSTERS:
+  - [1] uv=[118, 160] c=[-0.249, -0.1547, 0.5055] he=[0.0303, 0.0067, 0.0793]
+  - [3] uv=[227, 191] c=[-0.1156, 0.0649, 0.5115] he=[0.0313, 0.0328, 0.0064]
+  - [5] uv=[42, 231] c=[-0.0059, -0.2472, 0.5028] he=[0.0355, 0.0236, 0.0767]
+  - [6] uv=[142, 274] c=[0.06, -0.0775, 0.4692] he=[0.0149, 0.006, 0.0431]
+  - [7] uv=[224, 288] c=[0.0627, 0.0502, 0.4409] he=[0.0376, 0.0191, 0.0147]
+  - [8] uv=[123, 263] c=[0.0744, -0.1032, 0.5024] he=[0.0286, 0.0245, 0.0763]
+  - [9] uv=[73, 305] c=[0.0983, -0.1815, 0.4413] he=[0.0411, 0.0221, 0.0152]
+CONTAINMENT (3D geometric verification):
+  - tomato at (-0.117, 0.065) is ON_TABLE (left_of basket, d=20.7cm)
+  - basket at (-0.010, 0.241) is ON_TABLE (right_of tomato, d=20.7cm)
+EPISODIC MEMORY (object permanence & event history):
+  - basket: status=VISIBLE | origin=table(-0.01,0.24) | pickups=0
+  - soup: status=OCCLUDED | origin=table(-0.11,-0.17) | pickups=1
+  - tomato: status=VISIBLE | origin=table(-0.12,0.06) | pickups=0
+BUDGET: planner_calls_left=2 ops_left=9 wall_s_left=270 usd_left=0.90
+EXECUTOR REPORTS (latest last):
+  - tagged soup <- cluster [4]
+  - tagged tomato <- cluster [2]
+  - tagged basket <- cluster [5]
+  - FAULT carry|soup|basket -> {'kind': 'PlacementUnverified', 'label': 'soup', 'target': 'basket'}
+  - LOOKAHEAD_DISCARDED

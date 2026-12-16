@@ -1,0 +1,11 @@
+put the moka pot on the stove
+TASK: put the moka pot on the stove
+TABLE_Z: 0.9016 m | STEPS: 0
+EE: pos=[-0.2091, 0.0064, 1.1792] yaw=1.572 | GRIPPER: EMPTY / OPEN (78.5mm)
+UNTAGGED 3D CLUSTERS:
+  - [1] uv=[278, 189] c=[-0.1949, 0.2032, 0.931] he=[0.044, 0.044, 0.0295]
+  - [2] uv=[289, 239] c=[-0.0432, 0.2052, 0.9167] he=[0.0947, 0.0951, 0.0152]
+  - [3] uv=[104, 240] c=[-0.0307, -0.183, 0.9264] he=[0.1382, 0.1014, 0.0249]
+  - [4] uv=[184, 248] c=[0.0319, -0.0152, 0.9659] he=[0.0698, 0.0361, 0.0644]
+  - [5] uv=[184, 219] c=[0.0324, -0.0146, 1.0424] he=[0.0589, 0.0377, 0.012]
+BUDGET: planner_calls_left=4 ops_left=10 wall_s_left=300 usd_left=0.90

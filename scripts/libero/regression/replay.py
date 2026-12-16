@@ -12,7 +12,7 @@ from .protocol import archive_digest, seed_episode
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
-    parser.add_argument("--source", type=Path, default=Path("benchmarks/fast_mcp"))
+    parser.add_argument("--source", type=Path, default=Path(__file__).with_name("fixtures"))
     parser.add_argument("--raw-ids", action="store_true", help="Replay stale IDs for diagnostics")
     parser.add_argument("--only", nargs="+", help="Episode keys to replay")
     parser.add_argument("--seed", type=int, default=0)

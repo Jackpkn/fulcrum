@@ -1,0 +1,1 @@
+{"tags":[{"label":"middle_bowl","cluster_id":2,"is_container":false},{"label":"plate","cluster_id":3,"is_container":true}],"plan":[{"skill":"carry","args":{"label":"middle_bowl","target_label":"plate","via":[[0.4,0,0.01]],"grasp_mode":"rim","rim_dir_xy":[1,0]}}],"more":false,"done":false}

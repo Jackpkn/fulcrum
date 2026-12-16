@@ -1,0 +1,1 @@
+{"tags":[{"label":"soup","cluster_id":4,"is_container":false},{"label":"tomato","cluster_id":2,"is_container":false},{"label":"basket","cluster_id":5,"is_container":true}],"plan":[{"skill":"carry","args":{"label":"soup","target_label":"basket","via":[[0.45,0.055,0.02]]}}],"more":true,"done":false}

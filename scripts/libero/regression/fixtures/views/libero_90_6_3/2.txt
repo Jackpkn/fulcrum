@@ -1,0 +1,19 @@
+open the bottom drawer of the cabinet
+TASK: open the bottom drawer of the cabinet
+TABLE_Z: 0.9014 m | STEPS: 299
+EE: pos=[-0.2079, 0.004, 1.1892] yaw=1.5478 | GRIPPER: EMPTY / OPEN (79.8mm)
+TRACKED OBJECTS (volumetric 3D):
+  - bowl: c=[-0.226, 0.1774, 0.9269] top_z=0.9524 size=109.8x109.2x51.0mm yaw=169.9deg container=False
+UNTAGGED 3D CLUSTERS:
+  - [2] uv=[83, 198] c=[-0.0957, -0.2307, 0.9855] he=[0.0265, 0.006, 0.0216]
+  - [3] uv=[317, 253] c=[-0.007, 0.2581, 0.9109] he=[0.068, 0.0676, 0.0095]
+  - [4] uv=[34, 169] c=[-0.0057, -0.2801, 1.1257] he=[0.1381, 0.0734, 0.006]
+  - [5] uv=[62, 227] c=[0.0219, -0.2452, 1.0124] he=[0.1363, 0.0562, 0.111]
+CONTAINMENT (3D geometric verification):
+  - bowl at (-0.226, 0.177) is ON_TABLE
+EPISODIC MEMORY (object permanence & event history):
+  - bowl: status=VISIBLE | origin=table(0.01,-0.01) | pickups=1
+BUDGET: planner_calls_left=3 ops_left=9 wall_s_left=282 usd_left=0.90
+EXECUTOR REPORTS (latest last):
+  - tagged bowl <- cluster [4]
+  - OK relocate|bowl| -> {"steps": 299}

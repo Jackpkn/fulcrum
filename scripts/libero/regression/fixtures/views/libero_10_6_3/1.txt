@@ -1,0 +1,11 @@
+put the white mug on the plate and put the chocolate pudding to the right of the plate
+TASK: put the white mug on the plate and put the chocolate pudding to the right of the plate
+TABLE_Z: 0.4262 m | STEPS: 0
+EE: pos=[-0.0574, -0.006, 0.6775] yaw=1.5718 | GRIPPER: EMPTY / OPEN (78.5mm)
+UNTAGGED 3D CLUSTERS:
+  - [1] uv=[202, 177] c=[-0.1879, 0.0204, 0.5005] he=[0.0593, 0.0433, 0.0743]
+  - [2] uv=[114, 198] c=[-0.1061, -0.1429, 0.5036] he=[0.0464, 0.0614, 0.0465]
+  - [3] uv=[114, 234] c=[-0.0781, -0.1448, 0.4416] he=[0.037, 0.0112, 0.0154]
+  - [4] uv=[247, 242] c=[-0.0505, 0.0983, 0.4461] he=[0.0393, 0.0241, 0.02]
+  - [5] uv=[189, 336] c=[0.1586, -0.0039, 0.4415] he=[0.0677, 0.0662, 0.0153]
+BUDGET: planner_calls_left=4 ops_left=10 wall_s_left=300 usd_left=0.90

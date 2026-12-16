@@ -1,0 +1,1 @@
+{"tags":[{"label":"moka","cluster_id":4,"is_container":false},{"label":"stove","cluster_id":2,"is_container":false}],"plan":[{"skill":"carry","args":{"label":"moka","target_label":"stove","via":[[0.55,-0.025,0.01]],"grasp_mode":"center","grasp_uv":[193,232]}}],"more":false,"done":false}

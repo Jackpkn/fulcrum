@@ -1,0 +1,25 @@
+put the white mug on the plate and put the chocolate pudding to the right of the plate
+TASK: put the white mug on the plate and put the chocolate pudding to the right of the plate
+TABLE_Z: 0.4262 m | STEPS: 285
+EE: pos=[-0.0574, -0.0085, 0.6665] yaw=1.5718 | GRIPPER: EMPTY / OPEN (79.8mm)
+TRACKED OBJECTS (volumetric 3D):
+  - white: Occluded (no current visual pose)
+  - pudding: c=[-0.0505, 0.0983, 0.4462] top_z=0.4662 size=78.6x48.2x40.0mm yaw=1.1deg container=False
+  - plate: c=[0.1678, -0.009, 0.4925] top_z=0.5588 size=138.2x115.0x132.6mm yaw=47.3deg container=True
+UNTAGGED 3D CLUSTERS:
+  - [1] uv=[202, 177] c=[-0.1879, 0.0204, 0.5005] he=[0.0593, 0.0433, 0.0743]
+  - [3] uv=[228, 322] c=[0.1328, 0.0522, 0.4414] he=[0.0124, 0.0077, 0.0152]
+CONTAINMENT (3D geometric verification):
+  - pudding at (-0.051, 0.098) is ON_TABLE
+  - plate at (0.168, -0.009) is ON_TABLE
+EPISODIC MEMORY (object permanence & event history):
+  - plate: status=VISIBLE | origin=table(0.16,-0.00) | pickups=0
+  - pudding: status=VISIBLE | origin=table(-0.05,0.10) | pickups=0
+  - white: status=OCCLUDED | origin=table(-0.11,-0.14) | pickups=1
+BUDGET: planner_calls_left=2 ops_left=9 wall_s_left=277 usd_left=0.90
+EXECUTOR REPORTS (latest last):
+  - tagged white <- cluster [2]
+  - tagged pudding <- cluster [4]
+  - tagged plate <- cluster [5]
+  - FAULT carry|white|plate -> {'kind': 'PlacementUnverified', 'label': 'white', 'target': 'plate'}
+  - LOOKAHEAD_DISCARDED

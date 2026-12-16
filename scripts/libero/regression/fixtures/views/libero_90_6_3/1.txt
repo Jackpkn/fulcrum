@@ -1,0 +1,11 @@
+open the bottom drawer of the cabinet
+TASK: open the bottom drawer of the cabinet
+TABLE_Z: 0.9014 m | STEPS: 0
+EE: pos=[-0.2056, -0.0037, 1.1923] yaw=1.5711 | GRIPPER: EMPTY / OPEN (78.5mm)
+UNTAGGED 3D CLUSTERS:
+  - [1] uv=[83, 198] c=[-0.0957, -0.2307, 0.9855] he=[0.0265, 0.006, 0.0216]
+  - [2] uv=[317, 253] c=[-0.007, 0.2581, 0.9109] he=[0.068, 0.0676, 0.0095]
+  - [3] uv=[34, 169] c=[-0.0057, -0.2801, 1.1257] he=[0.1381, 0.0734, 0.006]
+  - [4] uv=[189, 255] c=[0.014, -0.007, 0.9268] he=[0.0555, 0.0555, 0.0254]
+  - [5] uv=[62, 227] c=[0.0219, -0.2452, 1.0124] he=[0.1363, 0.0562, 0.111]
+BUDGET: planner_calls_left=4 ops_left=10 wall_s_left=300 usd_left=0.90

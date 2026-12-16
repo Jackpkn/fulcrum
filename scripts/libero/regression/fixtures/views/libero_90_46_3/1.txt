@@ -1,0 +1,12 @@
+pick up the alphabet soup and put it in the basket
+TASK: pick up the alphabet soup and put it in the basket
+TABLE_Z: 0.4261 m | STEPS: 0
+EE: pos=[-0.0592, -0.0056, 0.6847] yaw=1.5707 | GRIPPER: EMPTY / OPEN (78.5mm)
+UNTAGGED 3D CLUSTERS:
+  - [1] uv=[104, 174] c=[-0.1919, -0.1739, 0.5055] he=[0.0319, 0.0151, 0.0794]
+  - [2] uv=[228, 213] c=[-0.148, 0.0705, 0.4415] he=[0.0399, 0.0208, 0.0153]
+  - [3] uv=[340, 232] c=[-0.0028, 0.2417, 0.5027] he=[0.0931, 0.075, 0.0766]
+  - [4] uv=[133, 269] c=[0.053, -0.0928, 0.472] he=[0.0318, 0.0349, 0.0458]
+  - [5] uv=[48, 269] c=[0.0974, -0.2081, 0.5119] he=[0.0326, 0.0326, 0.006]
+  - [6] uv=[53, 292] c=[0.0977, -0.2079, 0.4661] he=[0.0322, 0.015, 0.04]
+BUDGET: planner_calls_left=4 ops_left=10 wall_s_left=300 usd_left=0.90

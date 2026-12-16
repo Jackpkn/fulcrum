@@ -1,0 +1,1 @@
+{"tags":[{"label":"soup","cluster_id":4,"is_container":false},{"label":"basket","cluster_id":3,"is_container":true}],"plan":[{"skill":"carry","args":{"label":"soup","target_label":"basket","via":[[0.5,0,0.015]],"grasp_uv":[132,246]}}],"more":false,"done":false}

@@ -1,0 +1,1 @@
+{"tags":[{"label":"white","cluster_id":2,"is_container":false},{"label":"pudding","cluster_id":4,"is_container":false},{"label":"plate","cluster_id":5,"is_container":true}],"plan":[{"skill":"carry","args":{"label":"white","target_label":"plate","via":[[0.5,0.025,0.02]],"grasp_mode":"rim","rim_dir_xy":[0,-1]}}],"more":true,"done":false}

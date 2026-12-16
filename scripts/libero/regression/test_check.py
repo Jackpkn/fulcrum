@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from .check import compare
+from .check import audit_increases, compare
 from .panel import EPISODES, key
 
 
@@ -47,6 +47,17 @@ class CheckTest(unittest.TestCase):
             self.change(self.after, i, replay_protocol={"archive": "b"})
         with self.assertRaises(ValueError):
             compare(self.before, self.after)
+
+    def test_contact_increase_survives_equal_success_scores(self):
+        for folder in (self.before, self.after):
+            for i in range(len(EPISODES)):
+                self.change(folder, i, contact_audited=True, unintended_contact_count=0, fault_interrupts=0)
+        self.change(self.after, 2, unintended_contact_count=1)
+        self.assertEqual(audit_increases(self.before, self.after), {key(EPISODES[2]): ((0, 0), (1, 0))})
+
+    def test_no_audit_cannot_be_claimed_clean(self):
+        with self.assertRaises(ValueError):
+            audit_increases(self.before, self.after)
 
     def test_wrong_layout(self):
         self.change(self.after, 0, init_state_idx=99)
