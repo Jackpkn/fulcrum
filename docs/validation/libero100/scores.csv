@@ -1,0 +1,101 @@
+index,suite,task_id,init_state_idx,prior_task,goal,success,calls,steps,wall_s,planner_s,local_s,contact_flags,last_event
+0,libero_90,65,12,True,put the red mug on the left plate,1,1,302,25.59,13.84,11.752,0,PlacementUnverified
+1,libero_spatial,7,24,True,pick up the black bowl on the stove and place it on the plate,1,1,465,38.18,14.08,24.098,1,PlacementUnverified
+2,libero_90,66,44,True,put the red mug on the right plate,1,1,298,26.06,14.29,11.765,0,Goal reached
+3,libero_spatial,5,13,True,pick up the black bowl on the ramekin and place it on the plate,0,1,337,34.14,16.03,18.11,3,GripperEmpty
+4,libero_90,20,42,True,turn on the stove,1,1,152,26.78,21.77,5.014,0,Goal reached
+5,libero_90,51,22,True,pick up the butter and put it in the basket,0,1,287,22.05,11.54,10.511,0,PlacementUnverified
+6,libero_90,8,32,True,open the top drawer of the cabinet and put the bowl in it,0,1,228,20.69,13.99,6.698,0,TrackingDiverged
+7,libero_90,28,33,True,close the top drawer of the cabinet,1,1,277,28.33,19.71,8.619,0,Goal reached
+8,libero_90,7,45,True,open the top drawer of the cabinet,0,1,230,13.72,8.64,5.079,0,TrackingDiverged
+9,libero_90,13,38,True,put the black bowl at the front on the plate,0,1,255,22.04,14.2,7.839,0,SweptCollision
+10,libero_90,56,31,True,pick up the butter and put it in the tray,0,1,292,19.26,11.97,7.293,2,PlacementUnverified
+11,libero_goal,0,26,True,open the middle drawer of the cabinet,0,1,246,21.44,14.05,7.394,1,TrackingDiverged
+12,libero_object,3,29,True,pick up the bbq sauce and place it in the basket,1,1,255,22.99,16.19,6.802,0,PlacementUnverified
+13,libero_object,0,14,True,pick up the alphabet soup and place it in the basket,1,1,280,24.47,18.08,6.385,0,PlacementUnverified
+14,libero_10,5,10,True,pick up the book and place it in the back compartment of the caddy,0,1,271,25.79,20.67,5.119,1,PlacementUnverified
+15,libero_goal,4,41,True,put the bowl on top of the cabinet,1,1,467,37.31,18.28,19.032,0,PlacementUnverified
+16,libero_90,45,43,True,turn on the stove and put the frying pan on it,0,1,167,19.7,12.46,7.241,0,Stale plan
+17,libero_spatial,9,26,True,pick up the black bowl on the wooden cabinet and place it on the plate,1,1,311,24.92,12.12,12.803,1,Goal reached
+18,libero_90,12,35,True,put the black bowl at the back on the plate,1,1,242,37.38,29.0,8.378,0,Goal reached
+19,libero_90,68,16,True,put the yellow and white mug on the right plate,1,1,280,36.6,28.48,8.119,0,Goal reached
+20,libero_10,6,16,True,put the white mug on the plate and put the chocolate pudding to the right of the plate,1,1,581,37.94,21.43,16.505,0,Goal reached
+21,libero_90,67,23,True,put the white mug on the left plate,1,1,288,24.54,15.26,9.277,0,PlacementUnverified
+22,libero_object,1,40,True,pick up the cream cheese and place it in the basket,1,1,399,26.3,14.03,12.272,2,PlacementUnverified
+23,libero_90,4,47,True,put the butter at the front in the top drawer of the cabinet and close it,0,1,286,24.61,15.42,9.193,3,PlacementUnverified
+24,libero_90,16,16,True,stack the black bowl at the front on the black bowl in the middle,0,1,135,20.07,13.74,6.332,0,WristSweptCollision
+25,libero_spatial,6,48,True,pick up the black bowl next to the cookie box and place it on the plate,1,1,305,32.16,15.53,16.634,0,Goal reached
+26,libero_spatial,2,17,True,pick up the black bowl from table center and place it on the plate,0,1,176,12.79,7.36,5.432,0,UnreachablePose
+27,libero_90,36,44,True,put the white bowl on the plate,1,1,320,14.97,8.18,6.794,0,PlacementUnverified
+28,libero_90,72,48,True,put the white mug on the plate,1,1,293,22.02,13.17,8.852,0,Goal reached
+29,libero_90,81,31,True,pick up the book and place it in the front compartment of the caddy,0,1,253,16.67,8.53,8.136,0,PlacementUnverified
+30,libero_90,84,33,True,pick up the red mug and place it to the right of the caddy,0,1,133,12.4,8.59,3.812,0,WristSweptCollision
+31,libero_90,76,32,True,pick up the yellow and white mug and place it to the right of the caddy,1,1,249,25.47,20.56,4.905,0,TrackingDiverged
+32,libero_90,23,23,True,close the bottom drawer of the cabinet and open the top drawer,0,1,46,16.62,15.05,1.569,1,TrackingDiverged
+33,libero_90,53,24,True,pick up the orange juice and put it in the basket,0,1,402,36.31,23.43,12.884,0,PlacementUnverified
+34,libero_90,27,24,True,put the wine bottle on the wine rack,0,1,233,28.86,22.14,6.724,3,PlacementUnverified
+35,libero_90,2,37,True,put the black bowl in the top drawer of the cabinet,1,1,263,26.91,16.63,10.275,4,PlacementUnverified
+36,libero_object,6,15,True,pick up the butter and place it in the basket,1,1,300,23.92,13.22,10.699,0,PlacementUnverified
+37,libero_90,6,28,True,open the bottom drawer of the cabinet,0,1,274,18.12,10.53,7.588,0,Stale plan
+38,libero_90,33,34,True,close the microwave,1,1,130,19.33,15.24,4.094,1,TrackingDiverged
+39,libero_90,25,14,True,put the black bowl on top of the cabinet,1,1,315,22.2,13.53,8.669,3,Goal reached
+40,libero_90,32,42,True,put the ketchup in the top drawer of the cabinet,1,1,249,23.56,15.03,8.529,1,PlacementUnverified
+41,libero_10,7,38,True,put both the alphabet soup and the cream cheese box in the basket,0,1,252,17.97,10.32,7.647,2,PlacementUnverified
+42,libero_goal,6,29,True,put the cream cheese in the bowl,1,1,236,20.59,13.43,7.161,0,ReleaseObstructed
+43,libero_90,58,33,True,pick up the ketchup and put it in the tray,1,1,340,23.98,16.29,7.694,0,PlacementUnverified
+44,libero_90,3,31,True,put the butter at the back in the top drawer of the cabinet and close it,0,1,280,17.35,10.78,6.571,3,PlacementUnverified
+45,libero_90,40,41,True,put the frying pan on the cabinet shelf,0,1,356,22.56,12.05,10.512,0,GripperEmpty
+46,libero_90,57,12,True,pick up the cream cheese and put it in the tray,1,1,317,20.99,13.48,7.506,2,PlacementUnverified
+47,libero_90,78,34,True,pick up the book and place it in the front compartment of the caddy,0,1,253,14.96,9.6,5.357,1,PlacementUnverified
+48,libero_10,8,10,True,put both moka pots on the stove,0,1,265,20.92,11.8,9.115,3,TrackingLost
+49,libero_90,39,37,True,turn off the stove,0,1,189,15.25,8.32,6.929,0,Goal unmet
+50,libero_spatial,4,48,True,pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate,1,1,313,23.13,9.71,13.422,1,Goal reached
+51,libero_90,82,23,True,pick up the book and place it in the left compartment of the caddy,1,1,274,13.69,7.41,6.277,3,PlacementUnverified
+52,libero_90,48,35,True,pick up the ketchup and put it in the basket,1,1,263,14.87,6.14,8.729,0,PlacementUnverified
+53,libero_90,44,41,True,turn on the stove,1,1,168,14.1,7.47,6.633,0,Goal reached
+54,libero_10,0,30,True,put both the alphabet soup and the tomato sauce in the basket,0,1,232,15.83,8.74,7.093,0,PlacementUnverified
+55,libero_90,30,30,True,put the black bowl on the plate,1,1,272,21.23,13.48,7.75,0,Goal reached
+56,libero_90,0,24,True,close the top drawer of the cabinet,1,1,296,15.69,7.71,7.98,1,TrackingDiverged
+57,libero_object,2,28,True,pick up the salad dressing and place it in the basket,1,1,257,24.97,19.8,5.17,0,PlacementUnverified
+58,libero_90,18,12,True,put the frying pan on the stove,0,1,358,21.04,10.71,10.329,0,GripperEmpty
+59,libero_90,73,38,True,pick up the book and place it in the front compartment of the caddy,0,1,257,13.81,8.17,5.645,1,PlacementUnverified
+60,libero_90,70,21,True,put the chocolate pudding to the right of the plate,1,1,285,15.3,8.43,6.869,0,Goal reached
+61,libero_90,29,37,True,put the black bowl in the top drawer of the cabinet,1,1,278,22.37,8.12,14.246,4,PlacementUnverified
+62,libero_goal,7,19,True,turn on the stove,0,1,170,19.12,13.85,5.271,0,Goal unmet
+63,libero_object,5,45,True,pick up the tomato sauce and place it in the basket,1,1,262,13.76,7.42,6.338,0,PlacementUnverified
+64,libero_90,11,41,True,open the top drawer of the cabinet,0,1,228,22.26,14.0,8.261,0,TrackingDiverged
+65,libero_90,10,38,True,put the black bowl on top of the cabinet,1,1,307,15.08,7.67,7.406,2,Goal reached
+66,libero_90,74,39,True,pick up the book and place it in the left compartment of the caddy,1,1,299,14.83,8.59,6.236,3,PlacementUnverified
+67,libero_90,14,19,True,put the middle black bowl on the plate,1,1,257,19.83,9.74,10.095,0,Goal reached
+68,libero_90,19,35,True,put the moka pot on the stove,0,1,0,15.92,15.29,0.63,0,ContactOutsideTarget
+69,libero_90,1,19,True,close the top drawer of the cabinet and put the black bowl on top of it,0,1,298,21.08,11.58,9.501,1,Stale plan
+70,libero_90,62,41,True,pick up the salad dressing and put it in the tray,1,1,325,21.86,11.8,10.057,0,Goal reached
+71,libero_90,64,48,True,stack the right bowl on the left bowl and place them in the tray,0,1,267,25.65,18.07,7.578,0,PlacementUnverified
+72,libero_90,46,49,True,pick up the alphabet soup and put it in the basket,1,1,257,15.52,9.34,6.183,2,PlacementUnverified
+73,libero_goal,9,15,True,put the wine bottle on the rack,0,1,232,17.63,10.47,7.156,0,PlacementUnverified
+74,libero_object,7,13,True,pick up the milk and place it in the basket,0,1,187,24.23,20.25,3.982,0,TrackingLost
+75,libero_90,54,39,True,pick up the tomato sauce and put it in the basket,1,1,232,20.57,15.48,5.09,2,PlacementUnverified
+76,libero_10,2,33,True,turn on the stove and put the moka pot on it,0,1,151,13.4,10.57,2.834,0,Stale plan
+77,libero_object,8,34,True,pick up the chocolate pudding and place it in the basket,1,1,297,13.76,8.32,5.441,0,PlacementUnverified
+78,libero_object,9,39,True,pick up the orange juice and place it in the basket,0,1,0,16.94,16.49,0.45,0,ContactOutsideTarget
+79,libero_90,47,32,True,pick up the cream cheese box and put it in the basket,1,1,253,13.42,7.61,5.812,2,PlacementUnverified
+80,libero_spatial,1,32,True,pick up the black bowl next to the ramekin and place it on the plate,1,1,287,23.65,12.4,11.246,0,Goal reached
+81,libero_90,79,30,True,pick up the book and place it in the left compartment of the caddy,1,1,278,20.26,13.73,6.529,3,PlacementUnverified
+82,libero_10,9,28,True,put the yellow and white mug in the microwave and close it,0,1,245,16.19,9.29,6.9,1,PlacementUnverified
+83,libero_90,63,31,True,stack the left bowl on the right bowl and place them in the tray,0,1,268,25.21,18.21,6.999,0,PlacementUnverified
+84,libero_90,35,27,True,open the microwave,0,1,88,16.78,13.74,3.042,1,HandleNotReached
+85,libero_90,83,36,True,pick up the book and place it in the right compartment of the caddy,0,1,260,18.9,11.65,7.249,3,PlacementUnverified
+86,libero_90,43,21,True,put the white bowl on top of the cabinet,1,1,277,19.93,11.64,8.29,0,PlacementUnverified
+87,libero_90,21,34,True,turn on the stove and put the frying pan on it,0,1,152,16.27,10.89,5.378,0,Stale plan
+88,libero_90,89,40,True,pick up the book on the right and place it under the cabinet shelf,0,1,241,16.41,12.78,3.63,3,Goal unmet
+89,libero_90,49,27,True,pick up the tomato sauce and put it in the basket,1,1,260,23.53,14.69,8.836,2,PlacementUnverified
+90,libero_90,17,38,True,stack the middle black bowl on the back black bowl,1,1,281,26.0,13.68,12.318,2,PlacementUnverified
+91,libero_90,5,37,True,put the chocolate pudding in the top drawer of the cabinet and close it,0,1,275,21.77,11.63,10.139,1,GripperEmpty
+92,libero_90,9,32,True,put the black bowl on the plate,1,1,261,23.47,13.94,9.531,0,Goal reached
+93,libero_90,69,35,True,put the chocolate pudding to the left of the plate,1,1,288,20.2,13.43,6.769,0,Goal reached
+94,libero_90,86,20,True,pick up the book in the middle and place it on the cabinet shelf,0,1,257,14.14,9.55,4.59,3,PlacementUnverified
+95,libero_goal,2,35,True,put the wine bottle on top of the cabinet,1,1,236,22.14,14.47,7.673,0,PlacementUnverified
+96,libero_90,31,13,True,put the black bowl on top of the cabinet,1,1,313,17.06,8.83,8.226,4,Goal reached
+97,libero_90,42,22,True,put the frying pan under the cabinet shelf,0,1,348,20.75,14.49,6.259,1,GripperEmpty
+98,libero_10,1,42,True,put both the cream cheese box and the butter in the basket,0,1,255,18.86,11.39,7.465,2,PlacementUnverified
+99,libero_90,24,35,True,put the black bowl in the bottom drawer of the cabinet,1,1,279,22.04,15.13,6.913,3,PlacementUnverified

@@ -1,0 +1,23 @@
+case,type,controller,success,calls,local_s,wall_s,steps,flags,event
+3,live,62421f4,1,1,17.42,27.31,548,6,PlacementUnverified
+6,live,61c42bf,0,1,5.235,16.72,274,0,Stale plan
+8,live,61c42bf,1,1,5.214,16.7,272,0,Goal reached
+11,live,61c42bf,1,1,5.083,11.06,282,1,Goal reached
+45,live,62421f4,0,1,6.436,15.21,356,0,GripperEmpty
+58,live,62421f4,1,1,10.345,22.74,600,3,PlacementUnverified
+64,live,61c42bf,1,1,5.123,15.38,269,0,Goal reached
+97,live,62421f4,0,1,6.076,18.27,348,1,GripperEmpty
+3,replay,62421f4,1,0,16.258,16.26,548,6,PlacementUnverified
+6,replay,61c42bf,0,0,8.137,8.14,274,0,Stale plan
+8,replay,61c42bf,1,0,8.553,8.56,272,0,Goal reached
+11,replay,61c42bf,1,0,5.978,5.98,282,1,Goal reached
+17,replay,62421f4,1,0,9.888,9.89,311,1,Goal reached
+25,replay,62421f4,1,0,10.818,10.82,305,0,Goal reached
+45,replay,62421f4,0,0,6.169,6.17,356,0,GripperEmpty
+58,replay,62421f4,1,0,13.678,13.68,600,3,PlacementUnverified
+64,replay,61c42bf,1,0,7.839,7.84,269,0,Goal reached
+67,replay,62421f4,1,0,6.208,6.21,257,0,Goal reached
+80,replay,62421f4,1,0,8.447,8.45,287,0,Goal reached
+84,replay,61c42bf,0,0,1.439,1.44,88,1,HandleNotReached
+91,replay,62421f4,0,0,5.258,5.26,275,1,GripperEmpty
+97,replay,62421f4,0,0,9.278,9.28,348,1,GripperEmpty

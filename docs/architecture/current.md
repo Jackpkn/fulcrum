@@ -1,11 +1,48 @@
 # Current experiment
 
-**Updated 16 December 2026 · Open · Real-time manipulation and world model**
+**Updated 17 December 2026 · Open · Real-time manipulation and world model**
 
 [Accepted architecture](fulcrum.md) · [Validation record](../validation/control.md)
 · [Regression commands](../../scripts/libero/regression/README.md)
 
 ## Resume here
+
+### LIBERO 100 · live MCP
+
+[Manifest](../validation/libero100/manifest.json) · [First scores](../validation/libero100/scores.csv)
+· [Separate diagnostics](../validation/libero100/diagnostics.csv) · [Runner](../../scripts/libero/hundred/README.md).
+Local gallery at `benchmarks/hundred1/index.html`. Extract `benchmarks/libero100.zip`
+and open hundred1/index.html for offline review.
+
+The panel was frozen on 8eca28a with the e209ce0 runner in progress.
+Existing local controller and provider edits were preserved. All 130 installed
+suite/task IDs had local records. Sampling excluded 496 recorded layout tuples.
+100 distinct task IDs, 86 distinct instruction texts, no claim of unseen goals.
+The first 63 scores are in hundred1. Four observations interrupted before
+any reply were reacquired at the same seeds. Cases 63–99 are in hundred2.
+The first panel used the pre-fix binary. Each episode ran one agent-selected
+visual program via the in-process MCP server with isolated route memory.
+No training. Simulator goals were scored independently.
+
+54/100, 100 visual calls, median local duration 7.40 s, mean 8.02 s,
+mean wall duration 21.32 s including agent scheduling. Four parallel workers.
+89 audit flags across 43 episodes. 32 successful episodes had no flags.
+19 failures ended with unverified placement. That observation alone cannot
+distinguish failed execution from an occluded release or wrong identification.
+
+At 61c42bf the drawer backs out before lifting. Three single-drawer live
+retries passed. On case 006 the drawer opened but the bowl track was lost.
+At 62421f4 the retry logic changes rim sectors after a miss and permits
+a handle-to-rim change on measured wide openings. Two of four selected
+live retries passed. Both retained contact warnings and unverified placement.
+The two pan-to-shelf retries failed. 14 separate saved-program replays
+included four previously passing bowl controls, all four still passing.
+The combined build has no fresh 100-case score. 66 Rust control tests and
+48 targeted Python tests passed. Report tooling at d0c0b2c.
+
+Next measure a second independent view for ambiguous releases before
+continuing a queued action. Test false positives with empty and wrong-object
+controls. Keep subsequent evaluations on new states, separate from retries.
 
 ### Two-finger cloth entry · 566f3b7 and f93b135
 
