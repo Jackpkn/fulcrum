@@ -18,7 +18,7 @@ def add(parent, tag, **kw):
     return E.SubElement(parent, tag, kw)
 
 
-def robot_xml(vac):
+def robot_xml(vac, *, wrist_rgb=False):
     panda = E.fromstring(subprocess.check_output([ROOT / "target/release/panda_model"]))
     tree = E.fromstring(BASE + "</worldbody></mujoco>")
     tree.insert(0, panda.find("compiler"))
@@ -57,6 +57,16 @@ def robot_xml(vac):
             if "name" in node.attrib:
                 node.set("name", side + "_" + node.get("name"))
         hand = root.find(f'.//body[@name="{side}_hand"]')
+        if wrist_rgb:
+            # Hand-local mount. Look along -X,+Z toward the jaw gap at z=.110 m.
+            add(
+                hand,
+                "camera",
+                name=f"{side}_wrist_rgb",
+                pos=".070 0 .025",
+                xyaxes="0 1 0 .085 0 .070",
+                fovy="69",
+            )
         tip = hand.find("site")
         tip.set("pos", "0 0 .151" if vac else "0 0 .110")
         for k, j in enumerate(root.iter("joint")):
@@ -286,11 +296,11 @@ def bottle(r, tree, profile):
     tree.find("worldbody").extend(props)
 
 
-def build(task, seed, profile, empty=False):
+def build(task, seed, profile, empty=False, *, wrist_rgb=False):
     r = np.random.default_rng(seed)
     vac = task == "shirt"
     cloth = vac or task in ("pinch_shirt", "pinch_towel")
-    tree = robot_xml(vac)
+    tree = robot_xml(vac, wrist_rgb=wrist_rgb)
     if task == "bottle":
         # Offset bench mount to leave room behind the wrist during a side grasp.
         tree.find('worldbody/body[@name="right_link0"]').set("pos", ".56 .405 0")

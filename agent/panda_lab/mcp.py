@@ -19,10 +19,20 @@ TOOLS = [
         description=doc,
         inputSchema=dict(
             type="object",
-            properties=(
-                {**fs, "delay_ms": {"type": "integer", "minimum": 0, "maximum": 30000}}
-                if k == "run"
-                else fs
+            properties=dict(
+                wrist_rgb={
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include left and right hand RGB after the overhead image.",
+                },
+                **(
+                    {
+                        **fs,
+                        "delay_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
+                    }
+                    if k == "run"
+                    else fs
+                ),
             ),
             required=list(fs),
             additionalProperties=False,
@@ -105,7 +115,10 @@ def handle(name, args):
 
     if name == "panda_run":
         validate(args)
-    m, d = build(args["scene"], args["seed"], args["profile"])
+    wrist_rgb = args.get("wrist_rgb", False)
+    if type(wrist_rgb) is not bool:
+        raise ValueError("wrist_rgb must be a boolean")
+    m, d = build(args["scene"], args["seed"], args["profile"], wrist_rgb=wrist_rgb)
     mj.mj_step(m, d, nstep=420)
     with mj.Renderer(m, height=480, width=640) as cam:
 
@@ -129,11 +142,17 @@ def handle(name, args):
             rgb, _ = scan()
             cv2.imwrite(str(folder / "end.png"), rgb)
             content.append(dict(type="text", text=json.dumps(result)))
-        content.append(
-            dict(
-                type="image",
-                mimeType="image/png",
-                data=base64.b64encode(cv2.imencode(".png", rgb)[1]).decode(),
+        images = [rgb]
+        if wrist_rgb:
+            from .wrist import capture
+
+            images.extend(capture(cam, d))
+        for image in images:
+            content.append(
+                dict(
+                    type="image",
+                    mimeType="image/png",
+                    data=base64.b64encode(cv2.imencode(".png", image)[1]).decode(),
+                )
             )
-        )
         return dict(content=content)

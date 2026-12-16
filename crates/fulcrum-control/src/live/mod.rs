@@ -2,6 +2,7 @@
 use serde::Deserialize;
 mod fabric;
 mod tracking;
+pub mod wrist;
 pub use fabric::{Coverage, Shape, landings};
 pub use tracking::Track;
 pub type Pt = [f64; 3];

@@ -1,5 +1,6 @@
 """Local stdio MCP client. Save observations separately from visual planner decisions."""
 
+import argparse
 import base64
 import time
 import json
@@ -9,6 +10,14 @@ from pathlib import Path
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--wrist-rgb",
+        action="store_true",
+        help="Include left and right wrist RGB views",
+    )
+    parser.add_argument("jobs", nargs="+", type=Path)
+    options = parser.parse_args()
     out = Path("benchmarks/panda_lab")
     out.mkdir(exist_ok=True, parents=True)
     with subprocess.Popen(
@@ -57,14 +66,17 @@ def main():
             0,
         )
         rpc("notifications/initialized", {}, None)
-        for i, job in enumerate(sys.argv[1:], 1):
-            args = json.loads(Path(job).read_text())
+        for i, job in enumerate(options.jobs, 1):
+            args = json.loads(job.read_text())
+            if options.wrist_rgb:
+                args["wrist_rgb"] = True
             task = args["scene"] + "-" + str(args["seed"])
             name = "panda_run" if "moves" in args else "panda_scan"
             result = rpc("tools/call", dict(name=name, arguments=args), i)
+            suffixes = iter(("", "_left_wrist", "_right_wrist"))
             for item in result["content"]:
                 if item["type"] == "image":
-                    (out / f"{task}_{name}.png").write_bytes(
+                    (out / f"{task}_{name}{next(suffixes)}.png").write_bytes(
                         base64.b64decode(item["data"])
                     )
                 else:

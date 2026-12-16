@@ -1,4 +1,5 @@
 //! Sensor-only controller for two joint-driven Panda arms in one physics world.
+use fulcrum_control::live::wrist::{LocalMotion, WristHistory};
 use fulcrum_control::live::{Shape, Sight, Track, landings};
 use fulcrum_control::panda_pair::*;
 use nalgebra::{Translation3, UnitQuaternion as Rot, Vector3};
@@ -25,6 +26,7 @@ struct Config {
 }
 #[derive(Deserialize)]
 struct Sample {
+    wrist_rgb: Option<[Option<LocalMotion>; 2]>,
     aperture: Option<[f64; 2]>,
     q: Arms,
     contact: [[f64; 2]; 2],
@@ -83,6 +85,7 @@ struct PairServo {
     force: [f64; 2],
     retry: usize,
     track: Track,
+    wrist_history: WristHistory,
     coverage: fulcrum_control::live::Coverage,
     ticks: usize,
     has_camera: bool,
@@ -110,6 +113,14 @@ impl PairServo {
             return Err("invalid feedback");
         }
         self.ticks += 1;
+        if let Some(event) = self.wrist_history.observe(
+            self.ticks,
+            s.wrist_rgb,
+            label == "test corner lift",
+            s.contact.map(|pads| pads.iter().any(|f| *f < 0.07)),
+        ) {
+            let _: bool = ask(json!({"metrics":{"wrist_contact_change":event}}))?;
+        }
         if let Some(v) = &s.sight {
             self.track.update(v);
         }
@@ -223,6 +234,7 @@ fn main() -> ResultT<()> {
         pinch_cloth: cfg.pinch_cloth,
         coverage: Default::default(),
         track,
+        wrist_history: WristHistory::default(),
         ticks: 0,
         has_camera: cfg.initial.sight.is_some(),
         robot,

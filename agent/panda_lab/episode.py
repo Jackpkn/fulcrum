@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import mujoco as mj
 from .workcell import ROOT
+from .wrist import WristViews
 from .bridge import Preview, chains, sample, project
 from .material import Monitor
 from agent.open_lab.episode import F, Z
@@ -57,12 +58,13 @@ class Film:
         self.detail.elevation = -46
         self.detail.lookat[:] = [0, 0, 0.075]
 
-    def write(self, d, label, t, title):
+    def write(self, d, label, t, title, wrists=None):
         self.view.update_scene(d, camera=self.wide)
         wide = cv2.cvtColor(self.view.render(), cv2.COLOR_RGB2BGR)
-        self.view.update_scene(d, camera=self.detail)
-        detail = cv2.cvtColor(self.view.render(), cv2.COLOR_RGB2BGR)
-        wide = np.vstack((wide, detail[80:400]))
+        if wrists is None:
+            self.view.update_scene(d, camera=self.detail)
+            wrists = cv2.cvtColor(self.view.render(), cv2.COLOR_RGB2BGR)[80:400]
+        wide = np.vstack((wide, wrists))
         img = cv2.copyMakeBorder(
             wide, 40, 40, 0, 0, cv2.BORDER_CONSTANT, value=(32, 24, 16)
         )
@@ -194,6 +196,12 @@ def execute(m, d, args, depth, scan, folder):
     scans = 0
     with ExitStack() as stack:
         film = Film(stack, m, folder)
+        views = None
+        panels = None
+        if args.get("wrist_rgb"):
+            views = WristViews(
+                stack.enter_context(mj.Renderer(m, height=320, width=400))
+            )
         ctl = stack.enter_context(
             subprocess.Popen(
                 [ROOT / "target/release/panda_motion"],
@@ -312,7 +320,16 @@ def execute(m, d, args, depth, scan, folder):
                 log[-1]["cloth_samples"] = len(obs["cloth"])
 
             if len(log) % 5 == 0:
-                film.write(d, msg["phase"], len(log) * 0.01, title)
+                if views:
+                    started = perf_counter_ns()
+                    panels, flow = views.observe(d)
+                    obs["wrist_rgb"] = [flow["left"], flow["right"]]
+                    log[-1]["wrist_rgb"] = dict(
+                        tick=len(log),
+                        motion=flow,
+                        processing_ns=perf_counter_ns() - started,
+                    )
+                film.write(d, msg["phase"], len(log) * 0.01, title, panels)
             send(obs)
         else:
             ctl.terminate()
@@ -339,7 +356,7 @@ def execute(m, d, args, depth, scan, folder):
             last=log[-1]["phase"] if log else "planning",
         )
         for _ in range(12):
-            film.write(d, warning or msg["status"], len(log) * 0.01, title)
+            film.write(d, warning or msg["status"], len(log) * 0.01, title, panels)
         film.enc.stdin.close()
         if film.enc.wait():
             raise RuntimeError("encoding error")
