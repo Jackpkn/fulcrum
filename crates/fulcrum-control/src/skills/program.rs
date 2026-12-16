@@ -104,6 +104,9 @@ pub enum Primitive {
     Phase {
         name: String,
     },
+    SetAperture {
+        width_m: f64,
+    },
     Grip {
         closed: bool,
         settle_steps: u32,
@@ -172,6 +175,7 @@ pub enum Primitive {
     /// Collision-check a carry path from the current wrist orientation to `end`. Route checks sweep the
     /// attached payload; `descent` checks interpolate per waypoint and only mask the payload from depth.
     CheckCarry {
+        route_id: Option<usize>,
         waypoints: Vec<[f64; 3]>,
         end: WristPose,
         descent: bool,

@@ -19,16 +19,16 @@ if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
 
 
-def _handle_bar(adapter: LiberoAdapter, p: np.ndarray, label: str | None, args: dict[str, Any]) -> np.ndarray:
-    """Grasp point on the handle bar standing proud of the drawer front (falls back to the tag centre)."""
+def _handle_bar(adapter: LiberoAdapter, p: np.ndarray, label: str | None, args: dict[str, Any]) -> np.ndarray | None:
+    """Grasp point on the handle bar standing proud of the drawer front."""
     box = adapter._tag_boxes.get(label or "")
     hint = args.get("pull_axis_hint")
     ax = None if hint is None else adapter._unit_vec(hint, 3)
     if box is None or ax is None:
         return p
     frame = adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size)
-    bar = handle_bar_point(frame, box, ax)
-    return p if bar is None else bar
+    bar = handle_bar_point(frame, box, ax, table_z=adapter._table_z)
+    return bar
 
 
 def _run_contact(
@@ -36,7 +36,7 @@ def _run_contact(
     name: str,
     args: dict[str, Any],
     label_key: str = "label",
-    refine: Callable[[LiberoAdapter, np.ndarray, str | None, dict[str, Any]], np.ndarray] | None = None,
+    refine: Callable[[LiberoAdapter, np.ndarray, str | None, dict[str, Any]], np.ndarray | None] | None = None,
 ) -> dict[str, Any]:
     resolved = adapter._resolve_point(args, label_key)
     if resolved is None:
@@ -45,6 +45,8 @@ def _run_contact(
     label = str(args[label_key]) if args.get(label_key) is not None else None
     if refine is not None:
         p = refine(adapter, p, label, args)
+        if p is None:
+            return {"ok": False, "fault": {"kind": "HandleNotObserved"}}
     step = run_skill_program(
         adapter,
         name,
@@ -69,6 +71,8 @@ def execute_twist(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any
 
 
 def execute_pull_articulated(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str, Any]:
+    if adapter._held_label is not None:
+        return {"ok": False, "fault": {"kind": "GripperBusy"}}
     return _run_contact(adapter, "pull_articulated", args, "handle_label", refine=_handle_bar)
 
 
@@ -80,8 +84,17 @@ def _wrist_ccw_travel(adapter: LiberoAdapter) -> float:
     """
     env = adapter._env.env
     m, d = env.sim.model._model, env.sim.data._data
-    joint = env.robots[adapter._robot_index].robot_joints[6]  # the wrist roll joint of the 7-DOF arm
-    jid = int(m.joint(joint).id)
+    joints=env.robots[adapter._robot_index].robot_joints
+    if not joints:
+        return 0.0
+    # A robot can expose an explicit roll joint. Only use a serial
+    # chain's distal joint as the fallback when it is actually a hinge.
+    joint=getattr(adapter,"wrist_roll_joint",None) or joints[-1]
+    if joint not in joints:
+        return 0.0
+    jid=int(m.joint(joint).id)
+    if m.jnt_type[jid]!=mujoco.mjtJoint.mjJNT_HINGE:
+        return 0.0
     jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
     mujoco.mj_jacSite(m, d, jacp, jacr, adapter._grip_site_id)
     rate = float(jacr[2, int(m.jnt_dofadr[jid])])

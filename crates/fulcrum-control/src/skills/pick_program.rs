@@ -473,6 +473,24 @@ impl PickProgram {
             mode = GraspMode::Handle; // reported as handle even without a handle affordance
         }
 
+        let hint = if a.retry == 0 && (use_rim || mode == GraspMode::Center) {
+            vec3_at(&self.input.args, "_contact_point")
+                .map(|pt| {
+                    let center = obj.as_ref().map_or(p, |o| o.pos_world);
+                    crate::proposals::contact_hint(center, he, pt, use_rim)
+                        .ok_or_else(|| Step::fail("ContactOutsideTarget", json!({})))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        if !use_rim {
+            if let Some(offset) = hint {
+                rim_offset = offset;
+                p[0] += offset[0];
+                p[1] += offset[1];
+            }
+        }
         if use_rim {
             let rad = (0.78 * he[0].min(he[1])).max(0.016);
             if rad <= 0.016 && he[0].min(he[1]) <= 0.0 {
@@ -480,7 +498,7 @@ impl PickProgram {
             }
             let u = match &a.rim_dir_xy {
                 Some(v) => unit2(v).ok_or_else(|| Step::fail("InvalidTarget", json!({})))?,
-                None => clear_rim_dir(p, rad, &s, a.retry),
+                None => hint.unwrap_or_else(|| clear_rim_dir(p, rad, &s, a.retry)),
             };
             rim_offset = [u[0] * rad, u[1] * rad];
             p[0] += rim_offset[0];

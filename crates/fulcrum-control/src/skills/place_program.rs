@@ -171,6 +171,7 @@ pub struct Place {
     target_z: f64,
     exclude: Vec<String>,
     routes: Vec<(f64, Vec<V3>)>,
+    route_ids: Vec<usize>,
     route_end: WristPose,
     release_xyz: V3,
     // directional
@@ -196,6 +197,7 @@ impl Place {
             target_z: 0.0,
             exclude: Vec::new(),
             routes: Vec::new(),
+            route_ids: vec![],
             route_end: WristPose::default(),
             release_xyz: [0.0; 3],
             ad: [0.0; 3],
@@ -285,7 +287,51 @@ impl Place {
             tilt_deg: Some(self.tilt.unwrap_or(0.0)),
             tilt_dir_rad: self.tilt_dir,
         };
-        if scoop {
+        if !scoop && a.get("_proposal").is_some() {
+            // Regenerate at the measured post-lift pose, not the preview pose.
+            let mut req = a["_proposal"].clone();
+            if !req.is_object() {
+                return Step::fail("InvalidMotion", json!({}));
+            }
+            req["start"] = json!(ee);
+            req["end"] = json!(dst);
+            req["hover"] = json!(self.hover_z);
+            req["half"] = json!(h.half_extents.unwrap_or([0.04; 3]));
+            req["obstacles"] = json!(
+                s.clusters
+                    .iter()
+                    .map(|c| [
+                        c.centroid[0],
+                        c.centroid[1],
+                        c.centroid[2],
+                        c.half_extents[0],
+                        c.half_extents[1],
+                        c.half_extents[2]
+                    ])
+                    .collect::<Vec<_>>()
+            );
+            let ranked = crate::proposals::evaluate(req.to_string().as_bytes());
+            let Some(routes) = ranked["routes"].as_array() else {
+                return Step::fail("InvalidMotion", json!({"reason":ranked["error"]}));
+            };
+            self.route_ids = routes
+                .iter()
+                .map(|r| r["id"].as_u64().unwrap() as usize)
+                .collect();
+            self.routes = routes
+                .iter()
+                .filter_map(|r| {
+                    serde_json::from_value::<Vec<V3>>(r["points"].clone())
+                        .ok()
+                        .map(|pts| (self.hover_z, pts))
+                })
+                .collect();
+            if self.routes.is_empty() {
+                return Step::fail("NoWorkspaceRoute", json!({}));
+            }
+            prims.push(self.route_check(0));
+            self.stage = PlaceStage::Route(0);
+        } else if scoop {
             let c = self.center_hover_z;
             let tz = s.table_z;
             let mid_y = 0.5 * (ee[1] + dst[1]);
@@ -322,6 +368,7 @@ impl Place {
         let mut wps = vec![self.inp.scene.ee_pos];
         wps.extend(self.routes[i].1.iter().copied());
         Primitive::CheckCarry {
+            route_id: self.route_ids.get(i).copied(),
             waypoints: wps,
             end: self.route_end,
             descent: false,
@@ -366,6 +413,7 @@ impl Place {
         };
         self.stage = PlaceStage::Descent;
         let p = Primitive::CheckCarry {
+            route_id: None,
             waypoints: vec![a.ee_pos, [self.dst[0], self.dst[1], self.target_z]],
             end,
             descent: true,
@@ -1083,6 +1131,7 @@ impl Carry {
             "max_retries": self.max_retries,
         });
         for k in [
+            "_contact_point",
             "grasp_mode",
             "rim_dir_xy",
             "scoop_out_xy",
@@ -1235,7 +1284,13 @@ impl SkillProgram for Carry {
                     "spiral_search": spiral,
                     "gentle_touchdown": self.gentle,
                 });
-                for k in ["approach_dir", "retract_m", "tilt_deg", "tilt_dir_rad"] {
+                for k in [
+                    "approach_dir",
+                    "retract_m",
+                    "tilt_deg",
+                    "tilt_dir_rad",
+                    "_proposal",
+                ] {
                     if let Some(v) = a.get(k).filter(|v| !v.is_null()) {
                         place[k] = v.clone();
                     }

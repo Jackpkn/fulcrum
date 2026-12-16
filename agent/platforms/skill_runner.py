@@ -195,6 +195,18 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
         _apply_held(adapter, {k: v for k, v in prim.items() if k != "op"})
     elif op == "phase":
         adapter._set_audit_context(active_target=target_label, phase=str(prim["name"]))
+    elif op == "set_aperture":
+        # This simulator integrates the sign of the command. Pulse and
+        # settle before measuring again so damping cannot mimic a grasp.
+        width = float(prim["width_m"])
+        for _ in range(4):
+            err = adapter._jaw_width_m() - width
+            if abs(err) <= 0.005:
+                break
+            for cmd in [np.sign(err), 0., 0., 0., 0.]:
+                if not adapter._step_env(np.array([0., 0., 0., 0., 0., 0., cmd])):
+                    break
+        adapter._gripper_cmd = 0.
     elif op == "grip":
         adapter._set_gripper(bool(prim["closed"]), int(prim["settle_steps"]))
     elif op == "plan_transit":
@@ -219,6 +231,9 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
     elif op == "check_path":
         return _check_path(adapter, prim)
     elif op == "idle":
+        if "released" in ctx:
+            from agent.platforms.release_view import release_view
+            ctx["wrist"] = release_view(adapter, ctx.pop("released"))
         adapter._set_audit_context(active_target=None, phase="idle")
     elif op == "observe_world":
         adapter.observe_world()
@@ -294,6 +309,10 @@ def run_skill_program(
         step = prog.next(None)
         for _ in range(MAX_PRIMITIVES):
             if step["step"] != "do":
+                if step["step"] == "done" and ctx.get("wrist"):
+                    step["report"]["_wrist"] = ctx["wrist"]
+                if step["step"] == "done" and ctx.get("used_wrist"):
+                    step["report"]["verification_view"] = "wrist"
                 return step
             result = _execute(adapter, step["primitive"], target_label, ctx)
             step = prog.next({"arm": _arm(adapter), "result": result})
@@ -359,6 +378,11 @@ def _check_carry(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, An
         min_clearance_m=float(prim["min_clearance_m"]),
         **kw,
     )
+    session = getattr(adapter, "_motion_session", None)
+    if session is not None and prim.get("route_id") is not None:
+        session.record["sweeps"].append({"id":prim["route_id"], "path":prim["waypoints"], "ok":bool(res.get("ok"))})
+        if res.get("ok"):
+            session.record["route_id"] = prim["route_id"]
     return {"kind": "path_check", "ok": bool(res.get("ok")), "detail": json.loads(json.dumps(res, default=_json_default))}
 
 
@@ -416,6 +440,8 @@ def _receptacle_floor(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[st
 
 def _run_skill(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     out = adapter.execute_skill(str(prim["name"]), dict(prim["args"]))
+    if prim["name"] == "place":
+        ctx["release_view"] = out.pop("_wrist", None)
     bottom = adapter._held_bottom_below_ee
     return {
         "kind": "skill_output",
@@ -440,7 +466,18 @@ def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]
             "visibility": m.get("visibility"),
         }
 
-    return {"kind": "tags", "tags": [view(str(lbl)) for lbl in prim["labels"]]}
+    labels = prim["labels"]
+    readings = [view(str(lbl)) for lbl in labels]
+    evidence = ctx.get("release_view")
+    # This observation is scoped to one verification. Never resurrect a
+    # missing track or replace a contradictory current pose in the map.
+    if evidence and len(labels)==2 and set(labels)==set(evidence) and all(readings):
+        item, support = readings
+        if (item["visibility"] in ("Merged", "Occluded") and support["visibility"] in ("Visible","Merged")
+                and np.linalg.norm(np.subtract(support["pos_world"][:2], evidence[labels[1]]["pos_world"][:2])) < .025):
+            readings = [evidence[k] for k in labels]
+            ctx["used_wrist"] = True
+    return {"kind": "tags", "tags": readings}
 
 
 def _hint_release(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
@@ -450,6 +487,7 @@ def _hint_release(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, A
 
 
 def _mark_settled(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    ctx["released"] = prim["label"]
     aud = adapter._contact_auditor
     if adapter._active_support_labels and aud is not None:
         released = adapter._held_audit_phys_target or adapter._resolve_audit_label(prim["label"], prim["release_xyz"])

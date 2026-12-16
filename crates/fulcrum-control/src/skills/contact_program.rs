@@ -663,9 +663,14 @@ enum PullStage {
     Start,
     FaceBefore,
     ApproachHigh,
+    Aperture,
+    RetryFront,
+    AtFront,
+    AtBar,
     Grasped,
     Stroke,
     Released,
+    BackedOut,
     Recorded,
     FaceAfter,
     Finished,
@@ -673,6 +678,7 @@ enum PullStage {
 
 /// Standoff in front of the handle along the pull direction, and the lift above it, for the horizontal
 /// approach (m). The hand comes in at bar height, never down from above the drawer.
+mod recovery;
 const PULL_STANDOFF_M: f64 = 0.10;
 const PULL_LIFT_M: f64 = 0.12;
 /// Stroke segment length (m). The drawer's joint damping force is damping * speed; short segments keep
@@ -697,6 +703,7 @@ pub struct Pull {
     yaw: Option<f64>,
     tilt: Tilt,
     face_before: Option<f64>,
+    retried: bool,
     jaw_closed: f64,
     grip_held: bool,
     slipped: bool,
@@ -728,6 +735,7 @@ impl Pull {
             yaw: None,
             tilt: None,
             face_before: None,
+            retried: false,
             jaw_closed: 0.0,
             grip_held: false,
             slipped: false,
@@ -758,7 +766,14 @@ impl Pull {
             vec![self.tilt],
             ee,
         );
-        let burst = st.burst();
+        let mut burst = st.burst();
+        // Default arm tolerance (12 mm) exceeds the object travel
+        // tolerance. Finish the last segment with a tighter servo bound.
+        if self.dist - travelled <= PULL_SEGMENT_M {
+            if let Primitive::MoveTo { limits, .. } = &mut burst {
+                limits.tol_m = Some(STROKE_TOL_M * 0.4);
+            }
+        }
         self.stroke = Some(st);
         burst
     }
@@ -799,6 +814,37 @@ impl SkillProgram for Pull {
             PullStage::FaceBefore => {
                 self.face_before = measured(o);
                 let (yaw, tilt) = pull_wrist(self.ax);
+                let low = p[2] - s.table_z < s.gripper_max_width_m && self.ax[2].abs() < 0.1;
+                // A vertical jaw plane puts the long side of the palm on the table.
+                // Roll the jaws diagonally and lift the rear of the wrist.
+                if low {
+                    let width = s.gripper_max_width_m;
+                    for c in &s.clusters {
+                        let v = sub(c.centroid, p);
+                        let along = dot(v, self.ax);
+                        let side = (v[0] * self.ax[1] - v[1] * self.ax[0]).abs();
+                        let radius = c.half_extents[0].max(c.half_extents[1]);
+                        if along > radius
+                            && along - radius < self.dist + 1.5 * width
+                            && side < radius + width
+                            && c.centroid[2] + c.half_extents[2] > p[2] - width * 0.5
+                        {
+                            return Step::fail(
+                                "PullCorridorBlocked",
+                                json!({"obstacle":c.centroid,"radius_m":radius}),
+                            );
+                        }
+                    }
+                    self.yaw = Some(yaw + 1.);
+                    self.tilt = tilt_pose(62., (-self.ax[1]).atan2(-self.ax[0]));
+                    self.stage = PullStage::Aperture;
+                    return self.q.act([
+                        grip(false, 8),
+                        Primitive::SetAperture {
+                            width_m: 0.75 * width,
+                        },
+                    ]);
+                }
                 self.yaw = Some(yaw);
                 self.tilt = tilt;
                 let front = add(p, scale(self.ax, PULL_STANDOFF_M));
@@ -809,6 +855,22 @@ impl SkillProgram for Pull {
                     mv(high, self.yaw, self.tilt, false, MotionLimits::default()),
                 ])
             }
+            PullStage::Aperture => {
+                let width = arm(o).jaw_width_m;
+                if !(0.65..=0.85).contains(&(width / s.gripper_max_width_m)) {
+                    return Step::fail("ApertureUnverified", json!({"jaw_width_m":width}));
+                }
+                let mut high = add(p, scale(self.ax, PULL_STANDOFF_M));
+                high[2] += PULL_LIFT_M;
+                self.stage = PullStage::ApproachHigh;
+                self.q.act([mv(
+                    high,
+                    self.yaw,
+                    self.tilt,
+                    false,
+                    MotionLimits::default(),
+                )])
+            }
             PullStage::ApproachHigh => {
                 let Some((reached, stalled)) = motion(o) else {
                     return protocol_error("approach_high");
@@ -817,18 +879,99 @@ impl SkillProgram for Pull {
                     return motion_fault(stalled);
                 }
                 let front = add(p, scale(self.ax, PULL_STANDOFF_M));
-                self.stage = PullStage::Grasped;
-                self.q.act([
-                    mv(front, self.yaw, self.tilt, true, MotionLimits::default()),
-                    mv(p, self.yaw, self.tilt, true, MotionLimits::default()),
-                    grip(true, 18),
-                ])
+                self.stage = PullStage::AtFront;
+                self.q.act([mv(
+                    front,
+                    self.yaw,
+                    self.tilt,
+                    true,
+                    MotionLimits {
+                        tol_m: Some(0.005),
+                        ..Default::default()
+                    },
+                )])
+            }
+            PullStage::RetryFront => {
+                if !matches!(motion(o), Some((true, _))) {
+                    return Step::fail("RetreatBlocked", json!({}));
+                }
+                self.yaw = self.yaw.map(|yaw| yaw - 0.05);
+                self.tilt = tilt_pose(65., (-self.ax[1]).atan2(-self.ax[0]));
+                self.stage = PullStage::AtFront;
+                self.q.act([mv(
+                    add(p, scale(self.ax, PULL_STANDOFF_M)),
+                    self.yaw,
+                    self.tilt,
+                    true,
+                    MotionLimits {
+                        tol_m: Some(0.005),
+                        ..Default::default()
+                    },
+                )])
+            }
+            PullStage::AtFront | PullStage::AtBar => {
+                let at_bar = matches!(stage, PullStage::AtBar);
+                let goal = if at_bar {
+                    p
+                } else {
+                    add(p, scale(self.ax, PULL_STANDOFF_M))
+                };
+                let Some((reached, stalled)) = motion(o) else {
+                    return protocol_error("handle_approach");
+                };
+                let actual = arm(o).ee_pos;
+                let diff = sub(actual, goal);
+                let error = dot(diff, diff).sqrt();
+                let tolerance = if at_bar { 0.006 } else { 0.014 };
+                if at_bar
+                    && stalled
+                    && !self.retried
+                    && recovery::axial_stall(diff, self.ax, s.gripper_max_width_m)
+                    && self.tilt.is_some_and(|t| t.0 == 62.)
+                {
+                    // Back out with jaws open before a single different approach.
+                    self.retried = true;
+                    self.stage = PullStage::RetryFront;
+                    return self.q.act([mv(
+                        add(p, scale(self.ax, PULL_STANDOFF_M)),
+                        self.yaw,
+                        self.tilt,
+                        true,
+                        MotionLimits::default(),
+                    )]);
+                }
+                if !reached || !error.is_finite() || error > tolerance {
+                    return Step::fail(
+                        "HandleNotReached",
+                        json!({"at_bar":at_bar,"goal":goal,"actual":actual,"error_m":error,"stalled":stalled}),
+                    );
+                }
+                if at_bar {
+                    self.stage = PullStage::Grasped;
+                    self.q.act([grip(true, 22)])
+                } else {
+                    self.stage = PullStage::AtBar;
+                    self.q.act([mv(
+                        p,
+                        self.yaw,
+                        self.tilt,
+                        true,
+                        MotionLimits {
+                            tol_m: Some(0.005),
+                            ..Default::default()
+                        },
+                    )])
+                }
             }
             PullStage::Grasped => {
                 let a = arm(o);
                 self.jaw_closed = a.jaw_width_m;
                 self.hand_start = a.ee_pos;
                 self.last_travel = 0.0;
+                if !a.jaw_width_m.is_finite() || a.jaw_width_m <= GRIP_EMPTY_WIDTH_M * 2. {
+                    self.slipped = true;
+                    return self.finish_stroke(a.ee_pos, a.jaw_width_m);
+                }
                 let burst = self.segment(a.ee_pos);
                 self.stage = PullStage::Stroke;
                 self.q.act([burst])
@@ -862,7 +1005,16 @@ impl SkillProgram for Pull {
                 }
                 self.finish_stroke(a.ee_pos, a.jaw_width_m)
             }
-            PullStage::Released => {
+            PullStage::Released if p[2] - s.table_z < s.gripper_max_width_m => {
+                self.stage = PullStage::BackedOut;
+                let away = add(arm(o).ee_pos, scale(self.ax, 0.06));
+                self.q
+                    .act([mv(away, self.yaw, self.tilt, true, MotionLimits::default())])
+            }
+            PullStage::Released | PullStage::BackedOut => {
+                if stage == PullStage::BackedOut && !matches!(motion(o), Some((true, _))) {
+                    return Step::fail("RetreatBlocked", json!({}));
+                }
                 let up = add(arm(o).ee_pos, [0.0, 0.0, 0.14]);
                 self.stage = PullStage::Recorded;
                 self.q.act([
@@ -1170,6 +1322,46 @@ mod tests {
         let seg: Vec<f64> = moves[3..].windows(2).map(|w| w[1][1] - w[0][1]).collect();
         assert!(!seg.is_empty() && seg.iter().all(|d| *d > 0.0 && *d <= PULL_SEGMENT_M + 1e-9));
         assert!(matches!(steps.last(), Some(Step::Done { .. })));
+    }
+
+    #[test]
+    fn failed_or_inaccurate_approach_never_closes() {
+        for (reached, z) in [(false, 0.9), (true, 0.95)] {
+            let mut pull = Pull::new(input(json!({})));
+            pull.stage = PullStage::AtBar;
+            let outcome = Outcome {
+                arm: ArmReading {
+                    ee_pos: [0.1, 0., z],
+                    ..Default::default()
+                },
+                result: PrimitiveResult::Motion {
+                    reached,
+                    stalled: !reached,
+                },
+            };
+            assert!(
+                matches!(pull.next(Some(&outcome)),Step::Fail{fault,..} if fault["kind"]=="HandleNotReached")
+            );
+        }
+    }
+
+    #[test]
+    fn empty_pinch_releases_without_pulling() {
+        let mut pull = Pull::new(input(json!({})));
+        pull.stage = PullStage::Grasped;
+        let outcome = Outcome {
+            arm: ArmReading {
+                jaw_width_m: 0.0021,
+                ..Default::default()
+            },
+            result: PrimitiveResult::Done,
+        };
+        assert!(matches!(
+            pull.next(Some(&outcome)),
+            Step::Do {
+                primitive: Primitive::Grip { closed: false, .. }
+            }
+        ));
     }
 
     #[test]

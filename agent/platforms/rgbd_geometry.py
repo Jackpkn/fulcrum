@@ -265,14 +265,11 @@ def handle_bar_point(
     box_uv: tuple[int, int, int, int],
     pull_dir: np.ndarray,
     *,
+    table_z: float | None = None,
     proud_min_m: float = 0.008,
     min_points: int = 12,
 ) -> np.ndarray | None:
-    """Centroid of the handle bar inside a tagged pixel box: the points standing proud of the front plane.
-
-    Depth points in the box are projected on the pull direction. Their median is the drawer front plane
-    (most of a front is flat); points more than `proud_min_m` beyond it are the handle. None when too few.
-    """
+    """Fit the exposed bar inside the selected box, excluding table and adjacent handles."""
     u0, v0, u1, v1 = box_uv
     depth = np.asarray(frame.depth_m, dtype=np.float64)
     h, w = depth.shape[:2]
@@ -287,8 +284,36 @@ def handle_bar_point(
         return None
     u = np.asarray(pull_dir, dtype=np.float64)
     along = pts @ (u / np.linalg.norm(u))
-    proud = pts[along > float(np.median(along)) + proud_min_m]
-    return proud.mean(axis=0) if proud.shape[0] >= min_points else None
+    if table_z is not None:
+        # A tightly cropped lower handle can have tabletop behind it.
+        # Exclude that surface before estimating the front of the bar.
+        above = pts[:, 2] > table_z + proud_min_m
+        pts, along = pts[above], along[above]
+        if len(pts) < min_points:
+            return None
+    # A neighbouring handle can overlap the crop. Estimate height from
+    # the dominant band before fitting the long axis of the selected bar.
+    if abs(u[2]) < .1:
+        band = np.abs(pts[:,2] - np.median(pts[:,2])) <= 2 * proud_min_m
+        pts, along = pts[band], along[band]
+        if len(pts) < min_points:
+            return None
+    front = float(np.percentile(along, 95))
+    proud = pts[along >= front - 2 * proud_min_m]
+    if len(proud) < min_points:
+        return None
+    if front - float(np.median(along)) <= proud_min_m:
+        # Allow tight crops only for a resolved narrow transverse bar.
+        across = np.cross(u, [0., 0., 1.])
+        span = np.ptp(proud @ across)
+        if span < 2 * proud_min_m or np.ptp(proud[:, 2]) > span * .55:
+            return None
+    lo, hi = np.percentile(proud, [5, 95], axis=0)
+    center = (lo + hi) * .5
+    if table_z is not None and center[2]-table_z < .08:
+        # The view of a low horizontal bar favours its upper surface.
+        center[2] -= min((hi[2]-lo[2])*.3, .004)
+    return center
 
 
 CAP_TOP_BAND_M = 0.014  # two cluster voxels (7 mm each): the rim band of a cap seen from above
