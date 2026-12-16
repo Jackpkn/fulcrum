@@ -9,12 +9,28 @@ import sys
 from pathlib import Path
 
 
+def reserve_trial(out, args):
+    """Reserve before MCP execution so interrupted attempts count too."""
+    seed = int(args["seed"])
+    for request in out.glob("*/request.json"):
+        if json.loads(request.read_text())["seed"] == seed:
+            raise ValueError(f"Seed {seed} already used in {request.parent.name}")
+    reserved = out / "first_attempts"
+    reserved.mkdir(exist_ok=True)
+    with (reserved / f"{seed}.json").open("x") as handle:
+        json.dump(args, handle)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--wrist-rgb",
         action="store_true",
         help="Include left and right wrist RGB views",
+    )
+    parser.add_argument(
+        "--unseen", action="store_true",
+        help="Reject seeds already run in the local Panda workcell history",
     )
     parser.add_argument("jobs", nargs="+", type=Path)
     options = parser.parse_args()
@@ -72,6 +88,8 @@ def main():
                 args["wrist_rgb"] = True
             task = args["scene"] + "-" + str(args["seed"])
             name = "panda_run" if "moves" in args else "panda_scan"
+            if options.unseen and name == "panda_run":
+                reserve_trial(out, args)
             result = rpc("tools/call", dict(name=name, arguments=args), i)
             suffixes = iter(("", "_left_wrist", "_right_wrist"))
             for item in result["content"]:
