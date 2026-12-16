@@ -33,18 +33,18 @@ impl PairServo {
         }
         Err("fabric still on finger")
     }
-    fn pinch_edge(&mut self, p: &mut Pair, retry: bool) -> ResultT<()> {
-        // Start the pads just above the support. The closing stroke
-        // gathers loose material. Pressure on the table cannot pass the lift.
-        for arm in p.iter_mut() {
-            arm.translation.z = if retry { 0.013 } else { 0.0115 };
-        }
-        if retry {
+    fn pinch_edge(&mut self, p: &mut Pair, retry: bool, outward: [Vector3<f64>; 2]) -> ResultT<()> {
+        let start = if retry {
+            for hand in p.iter_mut() {
+                hand.translation.z = 0.013;
+            }
             self.gap = [[0.022; 2]; 2];
-        }
-        self.go(*p, 0.09, [0.; 2], "seat fingertips")?;
-        // A wider initial span draws a ridge into the jaws before the lift.
-        let start = if retry { 0.022 } else { 0.030 };
+            self.go(*p, 0.09, [0.; 2], "seat fingertips")?;
+            0.022
+        } else {
+            self.enter_edge(p, outward)?;
+            0.004
+        };
         for n in 0..=100 {
             for i in 0..2 {
                 // A table can load both pads while the jaws are still wide.
@@ -101,6 +101,7 @@ impl PairServo {
         let before = Shape::observe(&cloud, axis).ok_or("insufficient fabric observation")?;
         // Rebind the edge to the visible silhouette after each deformation.
         let mut to = to;
+        let mut outward = [Vector3::zeros(); 2];
         for i in 0..2 {
             let dx = at[i][0] - to[i][0];
             let dy = at[i][1] - to[i][1];
@@ -109,6 +110,7 @@ impl PairServo {
                 return Err("short fold");
             }
             let (u, v) = (dx / len, dy / len);
+            outward[i] = Vector3::new(u, v, 0.);
             let edge = cloud
                 .iter()
                 .filter_map(|q| {
@@ -125,8 +127,8 @@ impl PairServo {
             // Pick the outer row first so loose fabric cannot wrap around
             // the shoe. After slip, seek a wider patch inside the boundary.
             let inset = if self.pinch_cloth {
-                // Both pads need room to gather a pleat near the corner.
-                if retry { 0.013 } else { 0.023 }
+                // First straddle the edge. A retry gathers a pleat further inside.
+                if retry { 0.013 } else { 0.002 }
             } else if retry {
                 0.016
             } else {
@@ -160,7 +162,7 @@ impl PairServo {
             )
         }
         if self.pinch_cloth {
-            self.pinch_edge(&mut p, retry)?;
+            self.pinch_edge(&mut p, retry, outward)?;
         } else {
             self.go(p, 0.115, [0.; 2], "seek fabric")?;
             for _ in 0..8 {

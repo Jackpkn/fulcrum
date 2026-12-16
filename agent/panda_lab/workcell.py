@@ -316,6 +316,10 @@ def build(task, seed, profile, empty=False, *, wrist_rgb=False):
             bottle(r, tree, profile)
         elif cloth:
             g = E.fromstring(garment(r))
+            if task == "pinch_shirt":
+                from .garments import tailor
+
+                tailor(g, r)
             if task == "pinch_towel":
                 # Cut a rectangular blank from the garment mesh. Re-index all
                 # triangles without anchoring a single vertex to the gripper.

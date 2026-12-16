@@ -72,8 +72,20 @@ def collision(a, b):
     return links[0] + " / " + ("bench" if "bench" in (a, b) else "surface")
 
 
+def edge_touch(task, phase, names, distance):
+    """Only allow shallow fingertip contact during a cloth entry preview."""
+    return (
+        task in ("pinch_shirt", "pinch_towel")
+        and phase in ("seat outer pad", "skim hem", "close over hem")
+        and "bench" in names
+        and any(name.endswith("_pad") for name in names)
+        and distance >= -0.0005
+    )
+
+
 class Preview:
     def __init__(self, task, depth):
+        self.task = task
         self.model, self.data = build(task, 0, 0, empty=True)
         self.names = [self.model.geom(i).name for i in range(self.model.ngeom)]
         self.hulls = [
@@ -98,7 +110,10 @@ class Preview:
                 d.qpos[9 * i + 7 : 9 * i + 9] = cmd["gap"][i]
             mj.mj_fwdPosition(m, d)
             for c in d.contact:
-                problem = collision(*[self.names[j] for j in c.geom])
+                names = [self.names[j] for j in c.geom]
+                if edge_touch(self.task, cmd.get("phase"), names, c.dist):
+                    continue
+                problem = collision(*names)
                 if problem:
                     return problem
             if no % 4 == 0 and len(self.points):

@@ -8,6 +8,7 @@ use serde_json::json;
 use std::io::{self, BufRead, Write};
 
 mod cap;
+mod edge;
 mod fabric;
 mod intercept;
 mod load;
@@ -111,6 +112,11 @@ impl PairServo {
             .all(|v| v.is_finite())
         {
             return Err("invalid feedback");
+        }
+        if matches!(label, "seat outer pad" | "skim hem" | "close over hem")
+            && s.contact.iter().flatten().any(|v| v.abs() > 2.0)
+        {
+            return Err("edge load limit");
         }
         self.ticks += 1;
         if let Some(event) = self.wrist_history.observe(
