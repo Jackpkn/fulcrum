@@ -38,3 +38,22 @@ first simulator command, including a hold. latest_capture_to_command_ns starts a
 the most recent MCP view request, which may differ from the planner's source frame
 during lookahead. These overlapping intervals must not be added. Saved replies
 measure replay overhead and do not measure online model latency.
+
+### Live paired visual events
+
+Build the release MuJoCo library with `cargo build --release -p fulcrum-mujoco --lib`.
+Use fresh output directories and run the following from the repository root.
+For speed studies, run sequentially, alternate order and repeat seeds.
+
+    export PYTHONPATH=.:third_party/LIBERO
+    .venv/bin/python -m scripts.libero.regression.interactive benchmarks/visual_base --baseline
+    .venv/bin/python -m scripts.libero.regression.interactive benchmarks/visual_live
+    .venv/bin/python -m scripts.libero.regression.compare_live benchmarks/visual_base benchmarks/visual_live
+
+Each AWAIT line gives the request path. Read system.md, N.txt and camera images,
+then publish a JSON motion reply by renaming a temporary file to N.json within
+240 seconds. Keep context within the episode. The provider uses the in-process
+LIBERO MCP tool handler and a file handoff to the visual planner. The planner
+wait includes human or agent scheduling. These calls have no token meter.
+Snapshot and reply bytes exclude the common system instructions and transport.
+The two runs share no learned routes. Keep both folders for video playback.
