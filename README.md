@@ -1,5 +1,7 @@
 # Fulcrum
 
+[Accepted architecture](docs/architecture/fulcrum.md) · [Current experiment](docs/architecture/current.md) · [Validation results](docs/validation/control.md)
+
 Fulcrum lets any pretrained vision-language model or coding agent (Claude Code, Antigravity, Cursor, Gemini, or GPT) run robot manipulation tasks without training model weights, while a fast Rust and C engine handles 3D vision, memory, collision checking, and 1,000 Hz motor control locally.
 
 The AI decides what needs to happen. Fulcrum handles how to move safely, track changes, recover from disturbances, and verify results.
