@@ -183,26 +183,41 @@ impl PairServo {
             }
         }
         let mut placed = false;
-        for (rank, landing) in choices.iter().enumerate() {
-            let mut arc = [0.; 2];
-            for i in 0..2 {
-                let [x, y, z] = landing[i];
-                place(&mut p[i], [x, y, (z + 0.012).max(0.021)]);
-                arc[i] = 0.49 * (at[i][0] - x).hypot(at[i][1] - y);
-            }
-            let prior = self.ticks;
-            match self.go(p, 0.23, arc, "fold") {
-                Ok(()) => {
-                    let _: bool = ask(json!({"metrics":{"candidate":rank,"landing":landing}}))?;
-                    placed = true;
-                    break;
+        let entry = p;
+        let variants: &[bool] = if self.pinch_cloth && !retry {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        'search: for spread in variants {
+            for (rank, landing) in choices.iter().enumerate() {
+                let mut arc = [0.; 2];
+                for i in 0..2 {
+                    if *spread {
+                        // Increase the outward tilt as the hands converge, keeping
+                        // the grasp centers fixed while separating the palms.
+                        p[i].rotation = super::edge::spread_palms(entry[i].rotation);
+                    }
+                    let [x, y, z] = landing[i];
+                    place(&mut p[i], [x, y, (z + 0.012).max(0.021)]);
+                    arc[i] = 0.49 * (at[i][0] - x).hypot(at[i][1] - y);
                 }
-                Err("collision forecast" | "outside joint workspace" | "joint rate limit")
-                    if self.ticks == prior =>
-                {
-                    continue;
+                let prior = self.ticks;
+                match self.go(p, 0.23, arc, "fold") {
+                    Ok(()) => {
+                        let _: bool = ask(
+                            json!({"metrics":{"spread":spread,"candidate":rank,"landing":landing}}),
+                        )?;
+                        placed = true;
+                        break 'search;
+                    }
+                    Err("collision forecast" | "outside joint workspace" | "joint rate limit")
+                        if self.ticks == prior =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
             }
         }
         if !placed {

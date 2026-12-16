@@ -29,7 +29,48 @@ impl PairServo {
             p[i].translation.vector += outward[i] * 0.006;
             p[i].translation.z = 0.065;
         }
-        self.go(*p, 0.12, [0.; 2], "align edge")?;
+        // Either finger can lead. Preview both wrist branches through the
+        // descent before committing to an approach at the edge.
+        let nominal = *p;
+        let mut aligned = false;
+        'search: for yaw in [0., 0.18, -0.18] {
+            for mask in 0..4 {
+                let mut candidate = nominal;
+                for (i, hand) in candidate.iter_mut().enumerate() {
+                    hand.rotation = Rot::from_axis_angle(&Vector3::z_axis(), yaw) * hand.rotation;
+                    if mask & (1 << i) != 0 {
+                        hand.rotation *=
+                            Rot::from_axis_angle(&Vector3::z_axis(), std::f64::consts::PI);
+                    }
+                }
+                let Ok(approach) = self.robot.trajectory(self.q, candidate, [0.; 2], 0.12) else {
+                    continue;
+                };
+                let Some(last) = approach.last() else {
+                    continue;
+                };
+                let mut seat = candidate;
+                for hand in &mut seat {
+                    hand.translation.z = height(OPEN) + 0.001;
+                }
+                if self.robot.trajectory(*last, seat, [0.; 2], 0.045).is_err() {
+                    continue;
+                }
+                let before = self.ticks;
+                match self.go(candidate, 0.12, [0.; 2], "align edge") {
+                    Ok(()) => {
+                        *p = candidate;
+                        aligned = true;
+                        break 'search;
+                    }
+                    Err("collision forecast") if self.ticks == before => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if !aligned {
+            return Err("no feasible edge approach");
+        }
         for arm in p.iter_mut() {
             arm.translation.z = height(OPEN) + 0.001;
         }
@@ -74,5 +115,21 @@ fn outer_pad_leads_on_both_sides() {
         assert!(outer.z < 0. && outer.dot(&out) > 0.9);
         let toe = outer * (OPEN + 0.008) + r * Vector3::z() * 0.009;
         assert!((toe.z + height(OPEN)).abs() < 1e-8);
+    }
+}
+
+pub(super) fn spread_palms(entry: Rot<f64>) -> Rot<f64> {
+    let sign = (entry * Vector3::y()).z.signum();
+    entry * Rot::from_axis_angle(&Vector3::x_axis(), -sign * 0.28)
+}
+
+#[test]
+fn tilted_palms_clear_the_center_at_landing() {
+    let home = Rot::from_axis_angle(&Vector3::x_axis(), std::f64::consts::PI);
+    for out in [Vector3::x(), -Vector3::x()] {
+        let entry = orient(home, out);
+        let palm = -Vector3::z() * 0.110;
+        let before = (entry * palm).dot(&out);
+        assert!((spread_palms(entry) * palm).dot(&out) > before + 0.02);
     }
 }
