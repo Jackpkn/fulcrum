@@ -12,6 +12,35 @@ arms. Both garments remained loaded after the test lift failed. A previous
 retreat dragged the cloth. The current controller stops before retreat. Neither
 case completed a fold. The approved scope is simulation and recorded cameras.
 
+### Wrist RGB comparison · 442aecf
+
+The optional hand-mounted RGB cameras follow the moving wrists. The
+[DROID Franka assembly](https://droid-dataset.github.io/droid/hardware-setup/assembly.html)
+provides a hardware precedent. Our virtual camera poses are illustrative.
+The simulation does not model bracket collisions, camera mass or wiring.
+The overhead sensor still supplies the planning view.
+
+    PYTHONPATH=. .venv/bin/python scripts/panda_panel.py --wrist-rgb scripts/panda/fixtures/shirt.json scripts/panda/fixtures/towel.json
+
+Omit the flag for the original run. MCP panda_scan and panda_run take
+`wrist_rgb: true` and return overhead, left and right images in that order.
+The controller receives image motion alongside contact feedback, with no
+authority for flow to change commands. The feature is off by default.
+
+| Fixture | First weak grip tick / image tick | Median rendering and flow per pair | Wrist run directory | Baseline directory |
+|---|---|---|---|---|
+| Shirt | left 675 / 675 | 32.71 ms | 33155a824a484ed0a9edad4c66f737c5 | becfef95a32546899acfbf28220ce0c1 |
+| Towel | right 684 / 680 | 31.16 ms | 20b2b631e1da4e9ea2da567c9ecfac42 | 232d1a3266bd4d7099783615fe4b48ad |
+
+Both comparisons used saved MCP decisions. Under benchmarks/panda_lab each
+run has a run.mp4 and trace.json. Wrist runs include wrist_contact_change
+events in metrics.json. Both delivered 148 paired samples at 20 Hz simulation
+time. Joint, aperture, contact and phase histories matched the baseline
+exactly. Both stopped with fabric still on a finger. The shirt's weak hand
+had only four tracked points and the other hand had larger image motion.
+Flow includes viewpoint motion. It cannot independently establish slip.
+The renderer warned about reduced depth accuracy on this graphics backend.
+
 Start with [fabric control](../../crates/fulcrum-control/src/bin/panda_motion/fabric.rs)
 and [feedback](../../crates/fulcrum-control/src/bin/panda_motion/main.rs)
 at commit `1b0864c`. The MCP simulation bridge is in `700dc8a`.
@@ -33,10 +62,10 @@ PYTHONPATH=. .venv/bin/python scripts/panda_panel.py scripts/panda/fixtures/shir
 
 ## Next experiment
 
-1. Replay both traces offline. Align pad loads, aperture, wrist displacement
-   from joint measurements and visible cloth motion on the same timeline.
-   Mark missing camera observations explicitly. Add sensing during the proof
-   lift if the images are missing.
+1. Compare local motion against the expected optical motion of the support
+   using camera calibration and measured joint displacement during the proof
+   lift. Reject weak or ambiguous evidence. Evaluate on the saved traces
+   before changing grip or release commands.
 2. Test whether one hand loses its pinch while the other still carries tension.
    Check alternatives including table pressure and fabric wrapped around the
    outer pad. The traces alone do not identify the cause.
