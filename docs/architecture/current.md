@@ -7,7 +7,31 @@
 
 ## Resume here
 
-The latest work stopped at two-finger cloth release on two simulated Franka
+### LIBERO visual events · 5aaa58c
+
+Keep the accepted architecture. Opt-in Rust tile updates use the previous
+fixed-view depth as a static prediction. The full sensor grid is scanned at
+observation boundaries. Only dirty tiles rebuild RGB-D means. Camera motion
+invalidates the cache. Changed depth cannot distinguish occlusion from motion.
+The planning bridge renders on demand. Same-observation text reuse requires a
+stateful planner and was covered by tests only. Fresh observations still send
+both views. Contact-dependent continuations wait for the outcome.
+
+[Paired data](../validation/visual-events.json) · local gallery at
+`benchmarks/visual_live/index.html`. Both live interactive MCP runs used the
+same working tree including pre-existing controller edits, seed 0 and initial
+state 3. The baseline disabled visual events. Both scored 6/6 with identical
+video bytes and 2,461 simulation steps each. Calls fell from 11 to 9 by avoiding
+two discarded replies. Both recorded four unverified placements and 12 contact
+flags. Shared-machine runs took 198.07 versus 212.00 seconds including operator
+handoffs, 114.16 versus 113.05 excluding non-overlapping planner wait. No
+reliable speedup or token measurement. Two native tests and 46 targeted Python
+tests passed. Next, investigate basket contact and placement verification on
+fresh layouts before promoting the flag. Measure sequential runs in both orders.
+
+### Prior cloth work
+
+The cloth work stopped at two-finger cloth release on two simulated Franka
 arms. Both garments remained loaded after the test lift failed. A previous
 retreat dragged the cloth. The current controller stops before retreat. Neither
 case completed a fold. The approved scope is simulation and recorded cameras.
