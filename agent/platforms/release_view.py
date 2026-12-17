@@ -112,10 +112,14 @@ def measure_nested_rims(points, base, item):
     return poses
 
 
-def release_view(adapter, label):
-    if len(adapter._active_support_labels) != 1 or adapter._held_label is not None:
+def release_view(adapter, label, *, support_label=None):
+    if adapter._held_label is not None:
         return None
-    dst = next(iter(adapter._active_support_labels))
+    if support_label is None:
+        if len(adapter._active_support_labels) != 1:
+            return None
+        support_label = next(iter(adapter._active_support_labels))
+    dst = support_label
     item, base = adapter._tags.get(label), adapter._tags.get(dst)
     if (
         not item

@@ -76,3 +76,23 @@ def test_nested_rims_need_two_separate_surfaces():
     assert (
         measure_nested_rims(np.vstack([plate, bowl + [0.13, 0, 0]]), base, item) is None
     )
+
+
+def test_second_measurement_requires_fresh_wrist_fit(monkeypatch):
+    def tag(status):
+        return dict(pos_world=[0., 0., 0.], half_extents=[.05]*3, visibility=status)
+
+    frames = [dict(item=tag("Visible"), base=tag("Visible")), None]
+    a = SimpleNamespace(_tags=dict(item=tag("Merged"), base=tag("Visible")),
+                        _capture_masked_wrist_rgbd=lambda: None)
+    ctx = dict(release_subject="item")
+
+    def capture(adapter, label, *, support_label):
+        assert (label, support_label) == ("item", "base")
+        return frames.pop(0)
+
+    monkeypatch.setattr("agent.platforms.release_view.release_view", capture)
+    query = dict(labels=["item", "base"])
+    assert _read_tags(a, query, ctx)["tags"][0]["visibility"] == "Visible"
+    assert _read_tags(a, query, ctx)["tags"][0]["visibility"] == "Merged"
+    assert not frames

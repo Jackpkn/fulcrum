@@ -480,7 +480,17 @@ def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]
             if pos is not None:
                 readings = [dict(item, pos_world=pos, visibility="Visible"),
                             dict(support, visibility="Visible")]
-    evidence = ctx.get("release_view")
+    # Expire the initial wrist fit on the first verification, even when
+    # contradicted by a live reading. Later checks need a new capture.
+    evidence = ctx.pop("release_view", None) if len(labels) == 2 else None
+    if (evidence is None and len(labels) == 2 and all(readings)
+            and ctx.get("release_subject") == labels[0]
+            and readings[0]["visibility"] in ("Merged", "Occluded")
+            and readings[1]["visibility"] in ("Visible", "Merged")
+            and callable(getattr(adapter, "_capture_masked_wrist_rgbd", None))):
+        from agent.platforms.release_view import release_view
+
+        evidence = release_view(adapter, labels[0], support_label=labels[1])
     # This observation is scoped to one verification. Never resurrect a
     # missing track or replace a contradictory current pose in the map.
     if evidence and len(labels)==2 and set(labels)==set(evidence) and all(readings):
@@ -488,13 +498,13 @@ def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]
         if (item["visibility"] in ("Merged", "Occluded") and support["visibility"] in ("Visible","Merged")
                 and np.linalg.norm(np.subtract(support["pos_world"][:2], evidence[labels[1]]["pos_world"][:2])) < .025):
             readings = [evidence[k] for k in labels]
-            ctx.pop("release_view", None)
             ctx["used_wrist"] = True
     return {"kind": "tags", "tags": readings}
 
 
 def _hint_release(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     tag = adapter._tags[str(prim["label"])]
+    ctx["release_subject"] = str(prim["label"])
     tag["_release_hint"] = prim["xyz"]
     return _done()
 
