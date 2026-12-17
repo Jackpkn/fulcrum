@@ -32,6 +32,10 @@ pub struct KinematicsFrame {
 
 /// Abstract hardware / simulator driver consumed by `ManipulationKernel`.
 pub trait RobotBackend {
+    /// Optional receiver sensor. Samples must be comparable over one pour.
+    fn receiver_quantity(&self, _center: [f32; 3], _half_extents: [f32; 3]) -> Option<f64> {
+        None
+    }
     fn spec(&self) -> &RobotSpec;
     fn state(&self) -> ArmState;
     fn forward_kinematics(&self, q: &[f64]) -> KinematicsFrame;

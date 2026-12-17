@@ -273,12 +273,13 @@ class GeminiStudioProvider(VLMProvider):
             "generationConfig": {
                 "temperature": 0.1,
                 "maxOutputTokens": 4096,
-                "thinkingConfig": {"thinkingBudget": 512},
+                "thinkingConfig": {"thinkingLevel": "LOW"} if self.model.startswith("gemini-4") else {"thinkingBudget": 512},
                 "responseMimeType": "application/json",
             },
         }
         last_exc: Exception | None = None
-        for attempt in range(4):
+        attempts = getattr(self,"max_attempts",4)
+        for attempt in range(attempts):
             try:
                 body = _post_json(url, payload, headers, timeout=45.0)
                 u = body.get("usageMetadata") or {}
@@ -297,7 +298,7 @@ class GeminiStudioProvider(VLMProvider):
                 msg = str(exc)
                 if "HTTP 400" in msg or "HTTP 401" in msg or "HTTP 403" in msg:
                     raise
-                if attempt < 3:
+                if attempt+1 < attempts:
                     time.sleep(4.0 * (2**attempt) if "HTTP 429" in msg else 2.0)
         raise last_exc if last_exc is not None else RuntimeError("Gemini request failed")
 
@@ -356,7 +357,10 @@ class ClaudeCliProvider(VLMProvider):
             # Schema-constrained output: the reply is validated against the schema, never free text.
             cmd += ["--json-schema", json.dumps(self.output_schema)]
         last_err = ""
-        for _attempt in range(2):
+        cap = getattr(self, "call_budget_usd", None)
+        if cap is not None:
+            cmd += ["--max-budget-usd", str(cap)]
+        for _attempt in range(1 if cap is not None else 2):
             proc = subprocess.run(cmd, input=json.dumps(msg) + "\n", capture_output=True, text=True, timeout=180)
             result = _last_result_event(proc.stdout)
             if result is None or result.get("is_error"):
@@ -378,7 +382,7 @@ class ClaudeCliProvider(VLMProvider):
                 return extract_json_object(str(result.get("result", "")))
             except ValueError as exc:
                 last_err = f"unparseable reply: {exc}"
-        raise RuntimeError(f"claude CLI gave no usable reply after 2 attempts: {last_err}")
+        raise RuntimeError(f"claude CLI gave no usable reply: {last_err}")
 
 
 def create_provider(backend: str, *, model: str | None = None, base_url: str | None = None) -> VLMProvider:

@@ -222,6 +222,18 @@ pub fn execute_insert(
         Some(0.10),
     )?;
 
+    // A contact reflex can terminate the approach on the rim. Check the
+    // measured wrist before opening so recovery can keep the object held.
+    let actual = backend.forward_kinematics(&backend.state().q).ee_pos;
+    let error = actual - seat_pos;
+    let lateral_limit = 0.5 * f64::from(rec.half_extents[0].min(rec.half_extents[1]));
+    if !error.iter().all(|x| x.is_finite())
+        || error.x.hypot(error.y) > lateral_limit
+        || actual.z > rec_top_z + src_hz + 0.005
+    {
+        return Err(SafetyFault::simple(FaultKind::MotionStalled));
+    }
+
     // 3. Open fingers cleanly once seated and retract straight up.
     let q_seat = backend.state().q;
     for _ in 0..160 {

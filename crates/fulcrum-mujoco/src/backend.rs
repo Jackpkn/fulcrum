@@ -309,6 +309,7 @@ pub struct MujocoBackend {
     realtime_scale: f64,
     pace_steps: u64,
     perception_mode: PerceptionMode,
+    has_particles: bool,
 }
 
 unsafe impl Send for MujocoBackend {}
@@ -392,7 +393,9 @@ impl MujocoBackend {
             RobotPreset::Ur6Dof => "ur_6dof_arm",
             RobotPreset::Capsule7Dof => "capsule_7dof_arm",
         };
-        Self::from_xml_str(name, &xml, "ee_tip", &home_q)
+        let mut backend = Self::from_xml_str(name, &xml, "ee_tip", &home_q)?;
+        backend.has_particles = extras.pour.is_some_and(|p| p.n_beads > 0);
+        Ok(backend)
     }
 
     /// Load ANY external MuJoCo MJCF file on disk (auto-discovers DOF, links, wrist & fingers!).
@@ -536,6 +539,7 @@ impl MujocoBackend {
             realtime_scale: 0.0,
             pace_steps: 0,
             perception_mode: PerceptionMode::SimOracle,
+            has_particles: false,
         })
     }
 
@@ -699,6 +703,20 @@ impl Drop for MujocoBackend {
 }
 
 impl RobotBackend for MujocoBackend {
+    fn receiver_quantity(&self, center: [f32; 3], half: [f32; 3]) -> Option<f64> {
+        // Simulator-only measurement. Depth observations must never leak bead identities.
+        if !self.has_particles || !matches!(self.perception_mode, PerceptionMode::SimOracle) {
+            return None;
+        }
+        let radius = f64::from(half[0].min(half[1]));
+        let sample = |z: f32| {
+            self.count_beads_in_region(center[0].into(), center[1].into(), radius, z.into())
+        };
+        Some(f64::from(
+            sample(center[2] + half[2]) - sample(center[2] - half[2]),
+        ))
+    }
+
     fn spec(&self) -> &RobotSpec {
         &self.spec
     }

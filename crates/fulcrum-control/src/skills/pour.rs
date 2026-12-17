@@ -53,6 +53,7 @@ pub fn execute_pour(
         backend.state().timestamp_ns,
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
+    let before = backend.receiver_quantity(tgt.pos_world, tgt.half_extents);
     let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
     let tgt_top_z = tgt.pos_world[2] as f64 + tgt.half_extents[2] as f64;
     let src_h = (src_init.half_extents[2] as f64) * 2.0;
@@ -206,6 +207,13 @@ pub fn execute_pour(
         t_tilt.elapsed().as_micros() as u64,
         backend.state().timestamp_ns.saturating_sub(sim_tilt) / 1_000_000,
     );
+
+    if let Some(initial) = before {
+        let final_amount = backend.receiver_quantity(tgt.pos_world, tgt.half_extents);
+        if !initial.is_finite() || !final_amount.is_some_and(|v| v.is_finite() && v > initial) {
+            return Err(SafetyFault::simple(FaultKind::TrackingLost));
+        }
+    }
 
     ctx.mem.deltas.push(
         backend.state().timestamp_ns,

@@ -15,3 +15,4 @@ third_party/robosuite_v15/
 .venv-robocasa/
 third_party/rgbench_garments/
 third_party/rgbench_captures/
+benchmarks/
