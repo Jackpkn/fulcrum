@@ -20,6 +20,24 @@ def outcome(row):
     return "Goal reached" if row["success"] else "Goal unmet"
 
 
+def planning_metrics(row):
+    usage = row.get("usage", [])
+    if row.get("adaptive") and len(usage) != row["planner_calls"]:
+        raise ValueError("Missing adaptive call evidence")
+    unmetered = not usage or any(call.get("unmetered") for call in usage)
+    return dict(
+        overlap_s=row.get("overlap_s", 0),
+        discarded=row.get("discarded_lookahead", 0),
+        lookahead_accepted=sum(e.get("commit") is True for e in row.get("lookahead", [])),
+        images=sum(e.get("images", 0) for e in usage),
+        image_bytes=sum(e.get("image_bytes", 0) for e in usage),
+        snapshot_bytes=sum(e.get("snapshot_bytes", 0) for e in usage),
+        reply_bytes=sum(e.get("reply_bytes", 0) for e in usage),
+        **{key: None if unmetered else row.get(key)
+           for key in ("input_tokens", "output_tokens", "total_tokens", "cost_usd")},
+    )
+
+
 def collect(roots):
     manifest = json.loads((roots[0] / "manifest.json").read_text())
     for base in roots[1:]:
@@ -50,6 +68,7 @@ def collect(roots):
             goal=row["task_language"],
             success=int(row["success"]),
             calls=row["planner_calls"],
+            **planning_metrics(row),
             steps=row["sim_steps"],
             wall_s=row["wall_s"],
             planner_s=row["vlm_wall_s"],
@@ -81,12 +100,18 @@ def main():
     summary,button{cursor:pointer}button{padding:9px;margin:12px 6px 20px 0}b{color:#72e5cf}
     .fail b{color:#ffaf87}small{color:#bfd3e5}a{color:lightblue}</style>""",
         f"<h1>Fulcrum · {passed}/100 goals reached</h1>",
-        '<p>New layouts on previously attempted task IDs. Local time excludes planner wait. Last event describes controller feedback. LIBERO scores the goal separately. <a href="scores.csv">Scores</a></p>',
+        '<p>New layouts on previously attempted task IDs. Local time excludes planner wait. The last reported fault can precede recovery. Token and cost fields are blank for unmetered requests. LIBERO scores the goal separately. <a href="scores.csv">Scores</a></p>',
     ]
+    page.append(f'<p>{sum(r["calls"] for r in rows)} planner requests · '
+                f'{sum(r["overlap_s"] > 0 for r in rows)} episodes with overlap · '
+                f'{sum(r["success"] and r["contact_flags"] == 0 for r in rows)} successes without contact flags</p>')
     for title, mode in [
         ("All", ""),
         ("Failures", "fail"),
         ("Passes", "pass"),
+        ("Multiple calls", "multi"),
+        ("Overlapping", "overlap"),
+        ("Contact flags", "contact"),
         ("Diagnostics", "paired"),
     ]:
         page.append(
@@ -96,6 +121,9 @@ def main():
     for row in rows:
         i = row["index"]
         state = "pass" if row["success"] else "fail"
+        filters = " ".join(k for k, active in (
+            ("multi", row["calls"] > 1), ("overlap", row["overlap_s"] > 0),
+            ("contact", row["contact_flags"])) if active)
         diag = ""
         for folder, replay in [(args.live_retries, False), (args.diagnostics, True)]:
             if not folder:
@@ -116,11 +144,12 @@ def main():
                 label = "Program replay" if replay else "Live retry"
                 diag += f'<details><summary>{label} · {"PASS" if retry["success"] else "FAIL"} · {html.escape(outcome(retry))}</summary><video controls muted preload="none" src="{html.escape(url)}"></video></details>'
         page.append(
-            f"""<section class="{state} {'paired' if diag else ''}">
+            f"""<section class="{state} {filters} {'paired' if diag else ''}">
         <b>#{i:03d} · {state.upper()}</b> · {row["suite"]} / {row["task_id"]} · state {row["init_state_idx"]}
         <h3>{html.escape(row["goal"])}</h3>
         <video controls muted preload="none" poster="{html.escape(os.path.relpath(next(root/f'{i:03d}/views/1_agentview_som.png' for root in args.roots if (root/f'{i:03d}/result.json').exists()),out))}" src="{html.escape(row["video"])}"></video>
-        <p>{row["local_s"]:.2f}s local · {row["wall_s"]:.2f}s wall · {row["calls"]} call · {row["steps"]} steps</p>
+        <p>{row["local_s"]:.2f}s local · {row["wall_s"]:.2f}s wall · {row["calls"]} calls · {row["steps"]} steps</p>
+        <p>{row["overlap_s"]:.2f}s overlap · {row["lookahead_accepted"]} accepted · {row["discarded"]} discarded</p>
         <small>{html.escape(row["last_event"])} · {row["contact_flags"]} contact flags</small>{diag}</section>"""
         )
     (out / "index.html").write_text("\n".join(page) + "</main>")

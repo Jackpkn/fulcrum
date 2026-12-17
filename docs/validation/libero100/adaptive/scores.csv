@@ -1,0 +1,101 @@
+index,suite,task_id,init_state_idx,prior_task,goal,success,calls,overlap_s,discarded,lookahead_accepted,images,image_bytes,snapshot_bytes,reply_bytes,input_tokens,output_tokens,total_tokens,cost_usd,steps,wall_s,planner_s,local_s,contact_flags,last_event,video
+0,libero_90,54,49,True,pick up the tomato sauce and put it in the basket,1,1,0.0,0,0,2,291452,1078,297,,,,,235,78.73,65.27,13.456,0,PlacementUnverified,videos/libero_90_task_54_seed49_async.mp4
+1,libero_spatial,5,47,True,pick up the black bowl on the ramekin and place it on the plate,0,3,0.0,0,0,6,746375,5007,700,,,,,785,178.29,132.23,46.053,4,TrackingDiverged,videos/libero_spatial_task_5_seed47_async.mp4
+2,libero_90,59,41,True,pick up the tomato sauce and put it in the tray,1,1,0.0,0,0,2,271983,918,286,,,,,259,75.19,61.12,14.066,2,PlacementUnverified,videos/libero_90_task_59_seed41_async.mp4
+3,libero_90,57,26,True,pick up the cream cheese and put it in the tray,1,1,0.0,0,0,2,267245,1075,295,,,,,319,73.35,57.55,15.799,2,PlacementUnverified,videos/libero_90_task_57_seed26_async.mp4
+4,libero_90,18,14,True,put the frying pan on the stove,1,2,0.0,0,0,4,417632,2166,484,,,,,718,90.09,51.21,38.874,4,PlacementUnverified,videos/libero_90_task_18_seed14_async.mp4
+5,libero_goal,7,18,True,turn on the stove,1,1,0.0,0,0,2,244426,1172,174,,,,,157,51.28,37.87,13.406,0,TrackingDiverged,videos/libero_goal_task_7_seed18_async.mp4
+6,libero_spatial,8,21,True,pick up the black bowl next to the plate and place it on the plate,0,4,0.0,0,0,6,773084,5846,489,,,,,177,108.56,90.81,17.744,0,GripperBusy,videos/libero_spatial_task_8_seed21_async.mp4
+7,libero_goal,3,46,True,open the top drawer and put the bowl inside,0,4,0.0,0,0,8,957396,7432,723,,,,,276,95.53,74.4,21.13,0,ViewBlocked,videos/libero_goal_task_3_seed46_async.mp4
+8,libero_90,39,32,True,turn off the stove,0,2,0.0,0,0,4,363972,2055,228,,,,,188,58.4,43.62,14.784,0,Goal unmet,videos/libero_90_task_39_seed32_async.mp4
+9,libero_90,89,31,True,pick up the book on the right and place it under the cabinet shelf,0,4,0.0,0,0,4,381569,4587,431,,,,,182,85.55,73.8,11.748,1,ReleaseObstructed,videos/libero_90_task_89_seed31_async.mp4
+10,libero_90,21,15,True,turn on the stove and put the frying pan on it,1,2,8.97,0,1,2,195620,1822,465,,,,,719,49.01,25.11,32.873,3,PlacementUnverified,videos/libero_90_task_21_seed15_async.mp4
+11,libero_goal,0,35,True,open the middle drawer of the cabinet,1,1,0.0,0,0,2,247747,1205,242,,,,,286,26.32,11.16,15.158,1,Goal reached,videos/libero_goal_task_0_seed35_async.mp4
+12,libero_90,81,10,True,pick up the book and place it in the front compartment of the caddy,0,3,0.0,0,0,6,659161,4003,604,,,,,517,68.04,42.49,25.512,1,PlacementUnverified,videos/libero_90_task_81_seed10_async.mp4
+13,libero_goal,6,13,True,put the cream cheese in the bowl,1,1,0.0,0,0,2,245055,1358,290,,,,,237,33.13,18.59,14.541,0,ReleaseObstructed,videos/libero_goal_task_6_seed13_async.mp4
+14,libero_90,19,16,True,put the moka pot on the stove,1,1,0.0,0,0,2,193827,649,292,,,,,177,36.31,26.0,10.283,0,TrackingLost,videos/libero_90_task_19_seed16_async.mp4
+15,libero_90,76,28,True,pick up the yellow and white mug and place it to the right of the caddy,0,2,0.0,0,0,4,408448,2044,357,,,,,245,49.68,41.47,8.203,2,Goal unmet,videos/libero_90_task_76_seed28_async.mp4
+16,libero_90,66,45,True,put the red mug on the right plate,1,1,0.0,0,0,2,263000,741,280,,,,,292,22.2,10.85,11.347,0,Goal reached,videos/libero_90_task_66_seed45_async.mp4
+17,libero_object,2,26,True,pick up the salad dressing and place it in the basket,1,1,0.0,0,0,2,335021,1002,302,,,,,262,37.98,21.45,16.458,0,PlacementUnverified,videos/libero_object_task_2_seed26_async.mp4
+18,libero_90,48,11,True,pick up the ketchup and put it in the basket,1,1,0.0,0,0,2,276654,826,301,,,,,258,36.5,21.35,15.092,0,PlacementUnverified,videos/libero_90_task_48_seed11_async.mp4
+19,libero_90,3,23,True,put the butter at the back in the top drawer of the cabinet and close it,1,2,0.0,0,0,4,367093,2248,533,,,,,503,64.33,37.73,26.59,5,ObjectShortOfTarget,videos/libero_90_task_3_seed23_async.mp4
+20,libero_10,7,19,True,put both the alphabet soup and the cream cheese box in the basket,1,3,10.989,1,0,4,550202,3814,715,,,,,515,77.86,59.13,29.707,7,PlacementUnverified,videos/libero_10_task_7_seed19_async.mp4
+21,libero_90,87,31,True,pick up the book on the left and place it on top of the shelf,1,1,0.0,0,0,2,195034,719,294,,,,,279,22.78,12.71,10.066,2,PlacementUnverified,videos/libero_90_task_87_seed31_async.mp4
+22,libero_90,64,26,True,stack the right bowl on the left bowl and place them in the tray,0,4,0.0,0,0,8,1132271,6565,832,,,,,542,119.6,79.15,40.43,2,PlacementUnverified,videos/libero_90_task_64_seed26_async.mp4
+23,libero_spatial,0,38,True,pick up the black bowl between the plate and the ramekin and place it on the plate,1,1,0.0,0,0,2,246272,1068,305,,,,,244,61.01,34.7,26.302,0,Goal reached,videos/libero_spatial_task_0_seed38_async.mp4
+24,libero_10,0,23,True,put both the alphabet soup and the tomato sauce in the basket,1,3,14.799,1,0,4,574629,4592,711,,,,,497,83.01,66.92,30.871,10,PlacementUnverified,videos/libero_10_task_0_seed23_async.mp4
+25,libero_object,7,47,True,pick up the milk and place it in the basket,1,1,0.0,0,0,2,337469,1144,295,,,,,272,37.26,19.0,18.251,0,PlacementUnverified,videos/libero_object_task_7_seed47_async.mp4
+26,libero_90,8,39,True,open the top drawer of the cabinet and put the bowl in it,1,3,0.0,0,0,6,582418,4026,889,,,,,568,101.87,71.69,30.172,3,PlacementUnverified,videos/libero_90_task_8_seed39_async.mp4
+27,libero_90,53,14,True,pick up the orange juice and put it in the basket,1,2,0.0,0,0,4,588853,2836,538,,,,,420,74.92,54.03,20.867,1,PlacementUnverified,videos/libero_90_task_53_seed14_async.mp4
+28,libero_90,23,46,True,close the bottom drawer of the cabinet and open the top drawer,0,1,0.0,0,0,2,202620,949,306,,,,,43,23.23,17.81,5.423,1,TrackingDiverged,videos/libero_90_task_23_seed46_async.mp4
+29,libero_90,65,14,True,put the red mug on the left plate,1,1,0.0,0,0,2,265510,739,280,,,,,298,27.36,11.1,16.262,0,PlacementUnverified,videos/libero_90_task_65_seed14_async.mp4
+30,libero_90,71,41,True,put the red mug on the plate,1,1,0.0,0,0,2,275503,652,280,,,,,288,44.64,28.95,15.684,0,Goal reached,videos/libero_90_task_71_seed41_async.mp4
+31,libero_90,5,28,True,put the chocolate pudding in the top drawer of the cabinet and close it,0,3,0.0,0,0,6,557203,4237,626,,,,,611,114.89,76.75,38.077,1,GripperEmpty,videos/libero_90_task_5_seed28_async.mp4
+32,libero_90,58,29,True,pick up the ketchup and put it in the tray,0,1,0.0,0,0,2,272024,983,297,,,,,61,29.8,24.85,4.935,0,TrackingDiverged,videos/libero_90_task_58_seed29_async.mp4
+33,libero_90,61,31,True,pick up the chocolate pudding and put it in the tray,1,1,0.0,0,0,2,293721,1005,296,,,,,313,48.96,28.6,20.354,2,PlacementUnverified,videos/libero_90_task_61_seed31_async.mp4
+34,libero_90,28,30,True,close the top drawer of the cabinet,1,1,0.0,0,0,2,198737,744,232,,,,,224,53.96,34.03,19.93,0,ObjectShortOfTarget,videos/libero_90_task_28_seed30_async.mp4
+35,libero_90,80,41,True,pick up the book and place it in the right compartment of the caddy,0,2,0.0,0,0,4,411017,2012,360,,,,,245,60.18,45.39,14.78,3,PlacementUnverified,videos/libero_90_task_80_seed41_async.mp4
+36,libero_90,75,27,True,pick up the book and place it in the right compartment of the caddy,0,2,0.0,0,0,4,408843,2006,360,,,,,260,67.05,49.93,17.115,3,PlacementUnverified,videos/libero_90_task_75_seed27_async.mp4
+37,libero_90,72,23,True,put the white mug on the plate,0,3,0.0,0,0,6,811135,2975,620,,,,,246,60.27,43.25,17.009,0,TrackingLost,videos/libero_90_task_72_seed23_async.mp4
+38,libero_90,56,19,True,pick up the butter and put it in the tray,1,1,0.0,0,0,2,269479,1062,296,,,,,282,36.14,24.77,11.364,2,PlacementUnverified,videos/libero_90_task_56_seed19_async.mp4
+39,libero_90,45,11,True,turn on the stove and put the frying pan on it,1,4,7.607,1,0,6,572669,5016,957,,,,,439,151.9,124.87,34.568,4,TrackingLost,videos/libero_90_task_45_seed11_async.mp4
+40,libero_90,9,44,True,put the black bowl on the plate,1,1,0.0,0,0,2,188886,579,282,,,,,266,37.19,15.52,21.668,0,Goal reached,videos/libero_90_task_9_seed44_async.mp4
+41,libero_90,22,18,True,close the bottom drawer of the cabinet,0,1,0.0,0,0,2,205023,1135,232,,,,,45,23.1,14.76,8.341,1,TrackingDiverged,videos/libero_90_task_22_seed18_async.mp4
+42,libero_90,47,37,True,pick up the cream cheese box and put it in the basket,1,1,0.0,0,0,2,273079,777,292,,,,,257,71.48,50.7,20.719,2,PlacementUnverified,videos/libero_90_task_47_seed37_async.mp4
+43,libero_90,17,31,True,stack the middle black bowl on the back black bowl,1,1,0.0,0,0,2,220449,772,278,,,,,280,65.28,37.89,27.361,0,PlacementUnverified,videos/libero_90_task_17_seed31_async.mp4
+44,libero_90,67,27,True,put the white mug on the left plate,1,1,0.0,0,0,2,267156,740,284,,,,,277,56.91,38.73,18.145,0,Goal reached,videos/libero_90_task_67_seed27_async.mp4
+45,libero_object,3,23,True,pick up the bbq sauce and place it in the basket,1,1,0.0,0,0,2,335493,840,293,,,,,255,41.93,23.83,18.064,0,PlacementUnverified,videos/libero_object_task_3_seed23_async.mp4
+46,libero_90,69,37,True,put the chocolate pudding to the left of the plate,1,1,0.0,0,0,2,276343,616,315,,,,,294,44.19,25.72,18.374,0,Goal reached,videos/libero_90_task_69_seed37_async.mp4
+47,libero_90,34,17,True,put the yellow and white mug to the front of the white mug,1,1,0.0,0,0,2,180282,558,313,,,,,294,50.7,31.16,19.528,0,Goal reached,videos/libero_90_task_34_seed17_async.mp4
+48,libero_90,43,35,True,put the white bowl on top of the cabinet,1,1,0.0,0,0,2,188844,827,293,,,,,282,33.42,16.08,17.264,3,PlacementUnverified,videos/libero_90_task_43_seed35_async.mp4
+49,libero_object,6,48,True,pick up the butter and place it in the basket,1,1,0.0,0,0,2,339219,990,299,,,,,304,61.15,39.75,21.316,0,PlacementUnverified,videos/libero_object_task_6_seed48_async.mp4
+50,libero_10,3,35,True,put the black bowl in the bottom drawer of the cabinet and close it,0,2,0.0,0,0,4,409979,2767,523,,,,,347,65.8,35.76,29.932,7,TrackingDiverged,videos/libero_10_task_3_seed35_async.mp4
+51,libero_90,32,27,True,put the ketchup in the top drawer of the cabinet,1,1,0.0,0,0,2,196143,765,303,,,,,251,40.95,24.09,16.863,1,PlacementUnverified,videos/libero_90_task_32_seed27_async.mp4
+52,libero_90,50,16,True,pick up the alphabet soup and put it in the basket,1,1,0.0,0,0,2,288883,1082,296,,,,,262,55.93,25.92,29.993,2,PlacementUnverified,videos/libero_90_task_50_seed16_async.mp4
+53,libero_spatial,1,17,True,pick up the black bowl next to the ramekin and place it on the plate,1,1,0.0,0,0,2,235261,1193,312,,,,,414,74.27,30.76,43.379,0,PlacementUnverified,videos/libero_spatial_task_1_seed17_async.mp4
+54,libero_90,24,44,True,put the black bowl in the bottom drawer of the cabinet,1,1,0.0,0,0,2,209601,1158,284,,,,,299,38.67,17.79,20.863,4,Goal reached,videos/libero_90_task_24_seed44_async.mp4
+55,libero_90,70,19,True,put the chocolate pudding to the right of the plate,1,1,0.0,0,0,2,275214,697,316,,,,,282,36.61,17.88,18.658,0,Goal reached,videos/libero_90_task_70_seed19_async.mp4
+56,libero_spatial,7,23,True,pick up the black bowl on the stove and place it on the plate,1,1,0.0,0,0,2,249667,1023,326,,,,,334,48.66,25.11,23.548,2,Goal reached,videos/libero_spatial_task_7_seed23_async.mp4
+57,libero_10,2,47,True,turn on the stove and put the moka pot on it,0,4,8.755,1,0,6,594231,4876,893,,,,,472,133.98,110.38,32.237,0,TrackingLost,videos/libero_10_task_2_seed47_async.mp4
+58,libero_90,40,10,True,put the frying pan on the cabinet shelf,0,4,0.0,0,0,4,369420,4435,425,,,,,221,96.29,78.74,17.546,2,SweptCollision,videos/libero_90_task_40_seed10_async.mp4
+59,libero_90,14,13,True,put the middle black bowl on the plate,1,1,0.0,0,0,2,219695,748,280,,,,,249,37.59,18.84,18.746,0,Goal reached,videos/libero_90_task_14_seed13_async.mp4
+60,libero_90,30,39,True,put the black bowl on the plate,1,1,0.0,0,0,2,201235,734,282,,,,,257,38.14,20.98,17.156,0,Goal reached,videos/libero_90_task_30_seed39_async.mp4
+61,libero_10,8,15,True,put both moka pots on the stove,0,4,19.932,1,0,6,568973,5390,952,,,,,847,111.21,76.55,54.582,3,GripperEmpty,videos/libero_10_task_8_seed15_async.mp4
+62,libero_goal,1,26,True,put the bowl on the stove,1,1,0.0,0,0,2,248511,1030,290,,,,,302,38.59,18.65,19.934,3,PlacementUnverified,videos/libero_goal_task_1_seed26_async.mp4
+63,libero_90,46,27,True,pick up the alphabet soup and put it in the basket,1,1,0.0,0,0,2,276116,771,288,,,,,256,43.38,25.75,17.624,0,PlacementUnverified,videos/libero_90_task_46_seed27_async.mp4
+64,libero_90,51,42,True,pick up the butter and put it in the basket,1,1,0.0,0,0,2,290133,985,298,,,,,258,45.01,23.5,21.501,2,PlacementUnverified,videos/libero_90_task_51_seed42_async.mp4
+65,libero_90,49,31,True,pick up the tomato sauce and put it in the basket,1,1,0.0,0,0,2,276853,767,298,,,,,262,42.05,25.52,16.525,0,PlacementUnverified,videos/libero_90_task_49_seed31_async.mp4
+66,libero_90,82,43,True,pick up the book and place it in the left compartment of the caddy,1,1,0.0,0,0,2,220916,650,304,,,,,268,29.18,13.77,15.405,3,PlacementUnverified,videos/libero_90_task_82_seed43_async.mp4
+67,libero_spatial,6,12,True,pick up the black bowl next to the cookie box and place it on the plate,1,1,0.0,0,0,2,248954,968,312,,,,,416,73.57,30.85,42.696,2,Goal reached,videos/libero_spatial_task_6_seed12_async.mp4
+68,libero_90,6,29,True,open the bottom drawer of the cabinet,1,3,0.0,0,0,6,567262,3469,762,,,,,574,127.21,87.16,39.986,0,PullCorridorBlocked,videos/libero_90_task_6_seed29_async.mp4
+69,libero_10,1,45,True,put both the cream cheese box and the butter in the basket,1,3,16.527,1,0,4,580290,4480,720,,,,,550,81.12,59.83,37.796,0,PlacementUnverified,videos/libero_10_task_1_seed45_async.mp4
+70,libero_90,78,28,True,pick up the book and place it in the front compartment of the caddy,0,2,0.0,0,0,4,416515,1923,346,,,,,226,74.92,55.86,19.026,2,PlacementUnverified,videos/libero_90_task_78_seed28_async.mp4
+71,libero_90,15,23,True,put the middle black bowl on top of the cabinet,1,1,0.0,0,0,2,219350,689,304,,,,,347,54.55,33.47,21.068,2,PlacementUnverified,videos/libero_90_task_15_seed23_async.mp4
+72,libero_90,77,13,True,pick up the book and place it in the back compartment of the caddy,0,3,0.0,0,0,6,612550,3681,676,,,,,378,102.53,86.17,16.358,6,TrackingLost,videos/libero_90_task_77_seed13_async.mp4
+73,libero_90,25,24,True,put the black bowl on top of the cabinet,1,1,0.0,0,0,2,208338,831,294,,,,,313,29.85,14.87,14.974,3,Goal reached,videos/libero_90_task_25_seed24_async.mp4
+74,libero_90,68,48,True,put the yellow and white mug on the right plate,1,1,0.0,0,0,2,265788,760,286,,,,,291,33.39,15.92,17.474,0,PlacementUnverified,videos/libero_90_task_68_seed48_async.mp4
+75,libero_90,16,29,True,stack the black bowl at the front on the black bowl in the middle,0,4,0.0,0,0,4,471071,4393,439,,,,,236,103.3,88.88,14.413,0,SweptCollision,videos/libero_90_task_16_seed29_async.mp4
+76,libero_90,86,21,True,pick up the book in the middle and place it on the cabinet shelf,0,3,0.0,0,0,6,574833,4053,631,,,,,521,105.46,83.21,22.244,7,PlacementUnverified,videos/libero_90_task_86_seed21_async.mp4
+77,libero_90,85,27,True,pick up the white mug and place it to the right of the caddy,1,1,0.0,0,0,2,219083,636,308,,,,,275,27.33,14.51,12.821,0,Goal reached,videos/libero_90_task_85_seed27_async.mp4
+78,libero_90,42,13,True,put the frying pan under the cabinet shelf,0,4,0.0,0,0,8,794292,6392,758,,,,,980,187.24,138.69,48.546,2,UnreachablePose,videos/libero_90_task_42_seed13_async.mp4
+79,libero_90,74,24,True,pick up the book and place it in the left compartment of the caddy,1,1,0.0,0,0,2,205993,727,319,,,,,291,41.55,28.76,12.791,3,PlacementUnverified,videos/libero_90_task_74_seed24_async.mp4
+80,libero_90,88,18,True,pick up the book on the right and place it on the cabinet shelf,0,3,0.0,0,0,6,564375,4082,611,,,,,519,166.62,141.94,24.672,0,GripperEmpty,videos/libero_90_task_88_seed18_async.mp4
+81,libero_object,9,14,True,pick up the orange juice and place it in the basket,1,1,0.0,0,0,2,338326,920,297,,,,,259,32.35,19.9,12.452,0,PlacementUnverified,videos/libero_object_task_9_seed14_async.mp4
+82,libero_90,33,48,True,close the microwave,0,1,0.0,0,0,2,176399,550,233,,,,,38,40.89,38.34,2.551,0,TrackingDiverged,videos/libero_90_task_33_seed48_async.mp4
+83,libero_spatial,2,33,True,pick up the black bowl from table center and place it on the plate,0,4,0.0,0,0,4,507144,4953,619,,,,,181,135.72,121.77,13.952,0,UnreachablePose,videos/libero_spatial_task_2_seed33_async.mp4
+84,libero_goal,2,43,True,put the wine bottle on top of the cabinet,1,1,0.0,0,0,2,244080,1221,299,,,,,243,33.04,17.13,15.905,0,PlacementUnverified,videos/libero_goal_task_2_seed43_async.mp4
+85,libero_90,27,21,True,put the wine bottle on the wine rack,0,3,0.0,0,0,6,643084,5256,645,,,,,547,132.38,111.3,21.073,1,GripperEmpty,videos/libero_90_task_27_seed21_async.mp4
+86,libero_90,73,41,True,pick up the book and place it in the front compartment of the caddy,0,2,0.0,0,0,4,413391,2063,347,,,,,250,104.41,92.61,11.801,2,PlacementUnverified,videos/libero_90_task_73_seed41_async.mp4
+87,libero_90,62,38,True,pick up the salad dressing and put it in the tray,1,1,0.0,0,0,2,294679,844,300,,,,,301,87.48,70.77,16.705,0,PlacementUnverified,videos/libero_90_task_62_seed38_async.mp4
+88,libero_object,1,38,True,pick up the cream cheese and place it in the basket,1,1,0.0,0,0,2,337757,1001,296,,,,,290,88.74,73.44,15.284,2,PlacementUnverified,videos/libero_object_task_1_seed38_async.mp4
+89,libero_90,26,14,True,put the wine bottle in the bottom drawer of the cabinet,1,1,0.0,0,0,2,209691,1009,296,,,,,285,26.73,11.42,15.314,3,PlacementUnverified,videos/libero_90_task_26_seed14_async.mp4
+90,libero_object,0,15,True,pick up the alphabet soup and place it in the basket,1,1,0.0,0,0,2,335288,999,297,,,,,284,34.42,16.47,17.952,0,PlacementUnverified,videos/libero_object_task_0_seed15_async.mp4
+91,libero_10,4,28,True,put the white mug on the left plate and put the yellow and white mug on the right plate,1,2,18.035,0,1,2,269886,2351,569,,,,,570,50.04,34.36,33.71,0,Goal reached,videos/libero_10_task_4_seed28_async.mp4
+92,libero_spatial,4,32,True,pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate,1,1,0.0,0,0,2,235233,847,325,,,,,383,51.56,24.16,27.397,2,Goal reached,videos/libero_spatial_task_4_seed32_async.mp4
+93,libero_goal,5,40,True,push the plate to the front of the stove,0,4,0.0,0,0,8,877816,8548,704,,,,,753,110.55,68.65,41.899,2,SweptCollision,videos/libero_goal_task_5_seed40_async.mp4
+94,libero_object,4,30,True,pick up the ketchup and place it in the basket,1,1,0.0,0,0,2,335347,993,301,,,,,271,63.39,46.17,17.218,0,PlacementUnverified,videos/libero_object_task_4_seed30_async.mp4
+95,libero_90,52,25,True,pick up the milk and put it in the basket,1,1,0.0,0,0,2,290385,1209,297,,,,,247,44.05,27.44,16.608,0,PlacementUnverified,videos/libero_90_task_52_seed25_async.mp4
+96,libero_goal,9,17,True,put the wine bottle on the rack,1,1,0.0,0,0,2,245060,1206,291,,,,,234,35.15,18.09,17.059,0,PlacementUnverified,videos/libero_goal_task_9_seed17_async.mp4
+97,libero_90,29,15,True,put the black bowl in the top drawer of the cabinet,1,1,0.0,0,0,2,197299,1000,291,,,,,291,32.98,19.38,13.602,3,PlacementUnverified,videos/libero_90_task_29_seed15_async.mp4
+98,libero_90,79,14,True,pick up the book and place it in the left compartment of the caddy,1,1,0.0,0,0,2,210970,575,304,,,,,278,20.75,12.64,8.111,3,PlacementUnverified,videos/libero_90_task_79_seed14_async.mp4
+99,libero_90,41,44,True,put the frying pan on top of the cabinet,0,4,0.0,0,0,6,578362,5108,669,,,,,516,49.77,34.13,15.643,1,SweptCollision,videos/libero_90_task_41_seed44_async.mp4

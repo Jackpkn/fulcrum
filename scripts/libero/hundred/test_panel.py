@@ -49,3 +49,17 @@ def test_event_and_goal_are_independent():
         == "PlacementUnverified"
     )
     assert outcome(dict(success=False, reports=["OK carry"])) == "Goal unmet"
+
+
+def test_adaptive_cost_is_unknown_and_overlap_is_not_acceptance():
+    from .report import planning_metrics
+    import pytest
+
+    row = dict(adaptive=True, planner_calls=2, usage=[dict(unmetered=True)] * 2,
+               overlap_s=1.25, discarded_lookahead=1, cost_usd=0, total_tokens=0,
+               lookahead=[dict(start=True), dict(commit=False)])
+    result = planning_metrics(row)
+    assert result["lookahead_accepted"] == 0 and result["discarded"] == 1
+    assert result["total_tokens"] is None and result["cost_usd"] is None
+    with pytest.raises(ValueError):
+        planning_metrics(dict(row, usage=[]))

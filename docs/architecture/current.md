@@ -7,6 +7,32 @@
 
 ## Resume here
 
+### Adaptive D · live LIBERO panel at 53d15c4
+
+[Manifest](../validation/libero100/adaptive/manifest.json) · [Scores](../validation/libero100/adaptive/scores.csv).
+Cold shared SQLite database, seven workers, 596 recorded layouts excluded
+before freezing seed 923718. All task IDs previously encountered. 100 new
+task/layout pairs, 91 distinct instruction strings. Existing provider and backend
+edits retained. Interactive MCP visual decisions were made by the agent, sometimes
+batched. The call count measures planner requests, not API inference or billing.
+The agent selected different strategies from the prior run. No model training.
+
+69/100 goals, 37 successes free of contact flags, 147 flags across 53 episodes.
+177 requests, 38 multi-request episodes, 8 with overlap (105.614 s total),
+2 accepted continuations, 6 discarded. Wall median 52.76 s including interactive
+scheduling, local median 17.684 s excluding unoverlapped planner wait. Cost and
+tokens unmetered. All 100 videos probed and archive checked. Local gallery
+benchmarks/adaptiveD/index.html and archive benchmarks/adaptiveD.zip.
+The earlier four-worker one-request panel reached 54/100. On 76 shared task IDs
+the scores were 41 then 55, with different layouts. No causal improvement claim.
+76 controller tests and 50 targeted Python checks passed including report tests.
+
+Review 091 for accepted lookahead, 068 for clearing a blocked drawer, 057
+for stale stove identity and 083 for a planner binding the wrong destination.
+The planning vocabulary cannot independently place after a blocked transfer.
+Next test a bounded held-object recovery against the same saved failure frames
+and compare identical layouts with matched worker counts and memory ablation.
+
 ### Six execution priorities · saved LIBERO programs
 
 At d95a4fe a transient placement dropout triggers one observation cycle

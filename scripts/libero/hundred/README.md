@@ -37,3 +37,20 @@ The local duration excludes non-overlapping planner wait and includes
 simulation, perception, movement and recording during the episode. Parallel
 runs share machine resources. Wall duration includes scheduling and file
 handoff. The final event is a controller observation, not causal attribution.
+
+### Adaptive D
+
+Freeze a fresh panel as above. Run the following command for each worker
+against the same new output directory with the manifest in place.
+
+    .venv/bin/python -m scripts.libero.hundred.run benchmarks/new --adaptive
+
+This opt-in mode uses a shared routes.sqlite, with ratings read at episode
+start. Worker order can affect later episodes. It permits four planner requests
+including recovery. Use the interactive MCP handoff for each request. Set more
+only for independent continuation with already bound objects. A speculative
+response must use names, without tags, pixels or absolute targets. The Rust
+policy reserves a request for recovery. Execution still checks live evidence.
+Planner requests may be handled in batches. Unknown token and billing fields
+remain blank. Run the report module as above to review overlap and contact flags.
+Do not mix adaptive and single-request workers in the same directory.
