@@ -7,6 +7,41 @@
 
 ## Resume here
 
+### Six execution priorities · saved LIBERO programs
+
+At d95a4fe a transient placement dropout triggers one observation cycle
+and restarts the two-sample check. Persistent missing evidence remains a
+fault. Rim carry retries advance the pinch rank. Only verified placement
+earns positive grip and route credit. Existing scores were not migrated.
+6e782da ranks continuous straight-segment axis-aligned payload clearance
+ahead of prior route preferences. This assumes fixed orientation and static
+boxes. The independent arm and payload sweep still decides feasibility.
+
+6b65b8d checks shared destinations across steps, retains measured failures
+after unrelated progress and starts eligible continuation requests earlier
+while the approved prefix runs. A simulated planner reproduced execution
+after a missing destination before the fix. Planner overlap is tested with
+a stub. The one-request replay protocol does not exercise live lookahead.
+f8776f6 requests fresh wrist evidence for eligible ambiguous placements.
+Do not count an overhead merge or a release hint as a verified placement.
+
+109 Rust control, Panda and memory tests passed. 136 Python tests passed
+on the pre-wrist build with local graphics enabled. 56 focused Python tests
+passed after the wrist change. Preserve existing local provider and backend
+edits when reproducing this run.
+
+[Matched replays](../validation/libero100/release-replays.csv) use the
+hundred runner with --replay benchmarks/hundred1 --only 0 1 2 3 5 6 8 10 14 23.
+Local gallery at benchmarks/reviewf8776f6/index.html. Both builds reached
+5/10 goals, with 13 contact flags, seven unverified placements (three
+scored successful) and one stale plan. No outcome changed with wrist
+fallback. Median wall time 7.975 vs 6.525 s under variable concurrent load.
+Zero live calls. The original three successes persisted. Cases 3 and 8
+already recovered in earlier diagnostics, so no new gain established.
+Next capture paired depth and failed fit reasons for cases 0, 1, 3, 5,
+10, 14 and 23 before changing the geometric verifier. Test async overlap
+and memory benefit separately with repeated live observations.
+
 ### Disturbance checks · 6b99e3d and 80b5848
 
 The torque executor used to accept excessive upward force as touchdown

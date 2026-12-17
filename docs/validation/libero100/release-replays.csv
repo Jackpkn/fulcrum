@@ -1,0 +1,21 @@
+case,revision,original_goal,goal,event,flags,steps,wall_s,live_calls
+0,6b65b8d,1,1,PlacementUnverified,0,305,9.95,0
+0,f8776f6,1,1,PlacementUnverified,0,305,7.99,0
+1,6b65b8d,1,1,PlacementUnverified,1,468,14.32,0
+1,f8776f6,1,1,PlacementUnverified,1,468,16.92,0
+2,6b65b8d,1,1,Goal reached,0,298,5.16,0
+2,f8776f6,1,1,Goal reached,0,298,10.98,0
+3,6b65b8d,0,1,PlacementUnverified,6,551,16.39,0
+3,f8776f6,0,1,PlacementUnverified,6,551,21.47,0
+5,6b65b8d,0,0,PlacementUnverified,0,290,7.89,0
+5,f8776f6,0,0,PlacementUnverified,0,290,7.1,0
+6,6b65b8d,0,0,Stale plan,0,274,5.66,0
+6,f8776f6,0,0,Stale plan,0,274,5.71,0
+8,6b65b8d,0,1,Goal reached,0,272,5.82,0
+8,f8776f6,0,1,Goal reached,0,272,5.95,0
+10,6b65b8d,0,0,PlacementUnverified,2,295,12.27,0
+10,f8776f6,0,0,PlacementUnverified,2,295,4.67,0
+14,6b65b8d,0,0,PlacementUnverified,1,274,6.46,0
+14,f8776f6,0,0,PlacementUnverified,1,274,3.55,0
+23,6b65b8d,0,0,PlacementUnverified,3,289,8.06,0
+23,f8776f6,0,0,PlacementUnverified,3,289,5.17,0
