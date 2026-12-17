@@ -54,3 +54,13 @@ policy reserves a request for recovery. Execution still checks live evidence.
 Planner requests may be handled in batches. Unknown token and billing fields
 remain blank. Run the report module as above to review overlap and contact flags.
 Do not mix adaptive and single-request workers in the same directory.
+
+For an experience-only comparison use two new output directories. Run one
+worker at a time with the same source and case indices in manifest order.
+
+    .venv/bin/python -m scripts.libero.hundred.run benchmarks/cold --replay benchmarks/adaptiveD --only 40 43 59 60 75 83
+    .venv/bin/python -m scripts.libero.hundred.run benchmarks/shared --replay benchmarks/adaptiveD --only 40 43 59 60 75 83 --share-experience
+
+Both arms of the comparison replay only the first decision. The shared run
+starts empty and learns across cases. Compare selected sectors and physical
+outcomes. A replay does not measure planner inference or recovery decisions.

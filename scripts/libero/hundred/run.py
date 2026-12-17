@@ -14,6 +14,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--adaptive", action="store_true")
+    parser.add_argument("--share-experience", action="store_true",
+                        help="Share a single initially empty ratings store across sequential one-call replays")
     parser.add_argument("--freeze", type=int)
     parser.add_argument("--only", nargs="+", type=int)
     parser.add_argument(
@@ -22,11 +24,15 @@ def main():
         help="Read previously saved programs for separate controller diagnostics",
     )
     args = parser.parse_args()
+    if args.share_experience and not args.replay:
+        parser.error("Use --share-experience with --replay")
     if args.adaptive and args.replay:
         parser.error("Use live decisions for adaptive episodes")
     if args.replay and args.freeze is not None:
         parser.error("Freeze and replay are separate operations")
     out = args.out.resolve()
+    if args.share_experience and out.exists():
+        parser.error("Shared-memory replay requires a new output directory")
     manifest = out / "manifest.json"
     if args.freeze is not None:
         seen = history(
@@ -59,6 +65,8 @@ def main():
         out.mkdir(exist_ok=True, parents=True)
         manifest = args.replay / "manifest.json"
     rows = json.loads(manifest.read_text())["rows"]
+    shared = args.adaptive or args.share_experience
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     (out / "videos").mkdir(exist_ok=True)
     for i, row in enumerate(rows):
         if args.only and i not in args.only:
@@ -89,12 +97,15 @@ def main():
             via_mcp=True,
             visual_events=True,
             motion_programs=True,
-            route_memory=(out if args.adaptive else folder) / "routes.sqlite",
+            route_memory=(out if shared else folder) / "routes.sqlite",
             record_stride=4,
         )
         result.update(
             adaptive=args.adaptive,
             replay=bool(args.replay),
+            shared_experience=shared,
+            controller_revision=revision,
+            live_requests=0 if args.replay else result["planner_calls"],
             episode_seed=seed,
             prior_task=row["prior_task"],
             input_tokens=None,
