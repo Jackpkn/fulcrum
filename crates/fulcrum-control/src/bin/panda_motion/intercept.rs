@@ -66,10 +66,10 @@ impl PairServo {
         let _: bool = ask(
             json!({"metrics":{"pitch":selected,"prediction_us":prediction_start.elapsed().as_micros(),"speed":self.track.speed(),"arrival":arrival,"now":now}}),
         )?;
-        self.go(p, 0.065, [0.; 2], "lower")?;
+        self.go_observed(p, 0.065, [0.; 2], "lower", tracking.then_some(at))?;
         if tracking {
             let t = self.ticks as f64 / 100.;
-            if !self.track.ready(t) {
+            if !self.track.confirms(&at, t) {
                 return Err("target lost during descent");
             }
             for i in 0..2 {

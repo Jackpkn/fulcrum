@@ -165,6 +165,16 @@ impl PairServo {
         Ok(())
     }
     fn go(&mut self, p: Pair, speed: f64, arc: [f64; 2], label: &str) -> ResultT<()> {
+        self.go_observed(p, speed, arc, label, None)
+    }
+    fn go_observed(
+        &mut self,
+        p: Pair,
+        speed: f64,
+        arc: [f64; 2],
+        label: &str,
+        targets: Option<[Point; 2]>,
+    ) -> ResultT<()> {
         let timer = std::time::Instant::now();
         let path = self.robot.trajectory(self.q, p, arc, speed)?;
         let clear: bool = ask(
@@ -175,6 +185,11 @@ impl PairServo {
         }
         let mut dry = [0; 2];
         for q in path {
+            if let Some(at) = &targets {
+                if !self.track.confirms(at, self.ticks as f64 / 100.) {
+                    return Err("intercept target unconfirmed");
+                }
+            }
             self.q = q;
             self.tick(label)?;
             for i in 0..2 {

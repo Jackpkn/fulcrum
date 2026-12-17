@@ -9,16 +9,17 @@ pub struct Track {
     offset: [f64; 2],
     velocity: [f64; 2],
     seen: f64,
+    latest: Option<f64>,
 
     updates: usize,
 }
 impl Track {
     pub fn update(&mut self, s: &Sight) {
-        if !s.t.is_finite()
-            || s.t < 0.
-            || (!self.reference.is_empty() && s.t <= self.seen)
-            || !s.peaks.iter().flatten().all(|value| value.is_finite())
-        {
+        if !s.t.is_finite() || s.t < 0. || self.latest.is_some_and(|last| s.t <= last) {
+            return;
+        }
+        self.latest = Some(s.t);
+        if !s.peaks.iter().flatten().all(|value| value.is_finite()) {
             return;
         }
         if self.reference.is_empty() {
@@ -31,6 +32,10 @@ impl Track {
             return;
         }
         let dt = s.t - self.seen;
+        // Preserve the binding frame but require renewed motion consensus.
+        if dt > 0.65 {
+            self.updates = 0;
+        }
         // Check incremental motion too. When objects tilt, their visible
         // peaks can shift in opposite directions relative to the first scan.
         let mut increments = Vec::new();
@@ -128,7 +133,72 @@ impl Track {
     pub fn ready(&self, t: f64) -> bool {
         self.updates >= 3 && t >= self.seen && t - self.seen <= 0.65
     }
+    /// Check each binding independently. Other items on a conveyor can
+    /// keep a velocity estimate alive after a target has been removed.
+    pub fn confirms(&self, targets: &[Pt; 2], now: f64) -> bool {
+        if !self.ready(now) || self.latest != Some(self.seen) {
+            return false;
+        }
+        let mut first = None;
+        for target in targets {
+            let predicted = self.predict(*target, self.seen);
+            let mut matches = self.previous.iter().enumerate().filter(|(_, p)| {
+                distance(**p, predicted) < 0.005 && (p[2] - predicted[2]).abs() < 0.006
+            });
+            let Some((index, _)) = matches.next() else {
+                return false;
+            };
+            if matches.next().is_some() || first == Some(index) {
+                return false;
+            }
+            first = Some(index);
+        }
+        true
+    }
+
     pub fn speed(&self) -> [f64; 2] {
         self.velocity
+    }
+}
+
+#[cfg(test)]
+mod disturbances {
+    use super::*;
+
+    #[test]
+    fn surrounding_motion_cannot_confirm_a_missing_target() {
+        use rand::{RngExt, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(724601);
+        for _ in 0..100 {
+            let mut track = Track::default();
+            let v = rng.random_range(-0.02..0.02);
+            let frame = |t: f64| Sight {
+                t,
+                peaks: (0..4)
+                    .map(|i| [i as f64 * 0.08 + v * t, 0., 0.05])
+                    .collect(),
+            };
+            let targets = [frame(0.).peaks[0], frame(0.).peaks[1]];
+            for i in 0..5 {
+                track.update(&frame(i as f64 * 0.1));
+            }
+            assert!(track.confirms(&targets, 0.4));
+            let mut missing = frame(0.5);
+            missing.peaks.remove(0);
+            track.update(&missing);
+            assert!(track.ready(0.5));
+            assert!(!track.confirms(&targets, 0.5));
+            track.update(&frame(0.6));
+            assert!(track.confirms(&targets, 0.6));
+            track.update(&Sight {
+                t: 0.7,
+                peaks: vec![],
+            });
+            assert!(!track.confirms(&targets, 0.7));
+            track.update(&frame(0.65));
+            assert!(!track.confirms(&targets, 0.7));
+            track.update(&frame(1.5));
+            assert!(!track.ready(1.5));
+        }
     }
 }
