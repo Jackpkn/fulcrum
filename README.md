@@ -1,37 +1,22 @@
 # Fulcrum
 
-[Accepted architecture](docs/architecture/fulcrum.md) · [Current experiment](docs/architecture/current.md) · [Validation results](docs/validation/control.md)
+Fulcrum lets a general-purpose vision-language model direct a robot without training a new robotics policy. The model chooses a strategy while a local Rust and C engine uses RGB-D observations to plan motion, check clearance and verify progress. The robot can keep moving while the model plans the next step.
 
-Fulcrum lets any pretrained vision-language model or coding agent (Claude Code, Antigravity, Cursor, Gemini, or GPT) run robot manipulation tasks without training model weights, while a fast Rust and C engine handles 3D vision, memory, collision checking, and 1,000 Hz motor control locally.
+## Manipulation demos
 
-The AI decides what needs to happen. Fulcrum handles how to move safely, track changes, recover from disturbances, and verify results.
+These are selected successful runs in simulation. Click an accelerated preview to open the full recording with both the external and wrist camera views.
 
-## Live Demos
+| **Open a bottle with two arms** | **Stack plates and load fruit** |
+| :--- | :--- |
+| [![One arm holds the bottle while the other removes the cap](assets/demos/bottle.gif)](assets/demos/bottle.mp4) | [![A gripper stacks red plates and transfers a banana and an orange](assets/demos/stack.gif)](assets/demos/stack.mp4) |
+| One arm steadies the bottle while the other turns the cap through several wrist rotations, lifts it off and sets it on the table. [Full video · 1:13](assets/demos/bottle.mp4) | The gripper nests one plate inside another, then handles a curved banana and a rolling orange. [Full video · 0:56](assets/demos/stack.mp4) |
+| **Clear a blocked drawer** | **Sort two mugs onto separate plates** |
+| [![Robot moves a bowl out of the way and pulls open the bottom drawer](assets/demos/drawer.gif)](assets/demos/drawer.mp4) | [![Robot places the white mug on the left plate and the two-tone mug on the right](assets/demos/mugs.gif)](assets/demos/mugs.mp4) |
+| The robot clears the space in front of the cabinet before pulling the bottom drawer open. [Full video · 0:32](assets/demos/drawer.mp4) | The robot places the white mug on the left and the yellow-and-white mug on the right. It plans the second transfer during the first. [Full video · 0:32](assets/demos/mugs.mp4) |
 
-Two-arm bottle opening (left arm holds the bottle steady against spin while the right arm ratchets the cap in wrist cycles and sets it down clear):
+**LIBERO results** · Fulcrum completed 69 of 100 first attempts on new layouts of previously encountered tasks. The contact audit flagged no unintended contact in 37 of those successes, including the drawer and mug runs (068 and 091). The bottle and plate demos are separate experiments.
 
-<video src="videos/open_bottle/two_arm_success.mp4" controls autoplay loop muted playsinline width="100%"></video>
-
-LIBERO-Long 10-task benchmark reel with pure RGB-D perception:
-
-<video src="videos/fulcrum_libero_long_10of10_reel.mp4" controls autoplay loop muted playsinline width="100%"></video>
-
-Scanned YCB objects (concentric ceramic plate stacking, curved banana waist grasp, zero-drop rolling orange) and cloth folding:
-
-<video src="videos/ycb_real_plate_stack_banana_orange_1x.mp4" controls autoplay loop muted playsinline width="100%"></video>
-
-<video src="videos/fold_skirt_seed0.mp4" controls autoplay loop muted playsinline width="100%"></video>
-
-## Tasks and Demos
-
-| Task | How Fulcrum handles it | Demo |
-| --- | --- | --- |
-| Two-arm bottle opening | Left arm holds bottle with preload; right arm unscrews cap and sets it clear | [two_arm_success.mp4](videos/open_bottle/two_arm_success.mp4), [two_arm_vlm_sonnet.mp4](videos/open_bottle/two_arm_vlm_sonnet.mp4) |
-| LIBERO-Long (`libero_10`) | Multi-view RGB-D clustering, rim grasps, swept wrist collision guard | [fulcrum_libero_long_10of10_reel.mp4](videos/fulcrum_libero_long_10of10_reel.mp4), [claude_libero10_task0.mp4](videos/claude_libero10_task0.mp4), [libero_10_task_3_rim_async_1x.mp4](videos/libero_10_task_3_rim_async_1x.mp4) |
-| Scanned YCB manipulation | Concentric plate nesting, banana medial-spine grasp, rolling orange carry | [ycb_real_plate_stack_banana_orange_1x.mp4](videos/ycb_real_plate_stack_banana_orange_1x.mp4), [pivot_plate_stack_s1_70.mp4](videos/pivot_plate_stack_s1_70.mp4) |
-| Open-world tabletop benchmark | Discovers unknown objects from depth, push, drawer pull, pour, rotated pick | [fulcrum_panda_rgbd_benchmark.mp4](videos/fulcrum_panda_rgbd_benchmark.mp4) |
-| Thin tools and cloth folding | Thin-pinch grasp for flat knives/screwdrivers and garment fold execution | [knife_thin_pinch.mp4](videos/thin_pinch/knife_thin_pinch.mp4), [screwdriver_pick.mp4](videos/thin_pinch/screwdriver_pick.mp4), [fold_skirt_seed0.mp4](videos/fold_skirt_seed0.mp4), [cloth_real summary](videos/cloth_real/summary.json) |
-| LIBERO-90 and real RGB-D sets | Sample LIBERO-90 MCP episodes and HOPE/YCB-V depth clustering runs | [all.mp4](videos/libero90_mcp_17/all.mp4), [results.csv](videos/libero90_mcp_17/results.csv), [hope_summary.json](videos/real_rgbd/hope_summary.json), [ycbv_summary.json](videos/real_rgbd/ycbv_summary.json) |
+[All 100 results](docs/validation/libero100/adaptive/scores.csv) · [Architecture](docs/architecture/fulcrum.md) · [Current experiment](docs/architecture/current.md) · [Validation](docs/validation/control.md)
 
 ## How It Works
 
