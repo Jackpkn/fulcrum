@@ -78,6 +78,17 @@ class PlanOp:
         """Tracked-object labels this operation depends on (sources, handles, destinations)."""
         return referenced_labels_of_args(self.args)
 
+    @property
+    def moved_labels(self) -> frozenset[str]:
+        """A carry moves its payload, not the destination it depends on."""
+        if self.skill in ("preview", "inspect"):
+            return frozenset()
+        if self.skill in ("carry", "insert", "relocate", "pick", "place"):
+            return referenced_labels_of_args({
+                k: self.args.get(k) for k in ("label", "source_label")
+            })
+        return self.referenced_labels
+
     def to_dict(self) -> dict[str, Any]:
         return {"skill": self.skill, "args": dict(self.args)}
 
@@ -461,9 +472,7 @@ class EventDrivenAsyncOrchestrator:
         stamp = PlanStamp(
             self._plan_version, snapshot_object_states(snapshot_world, labels)
         )
-        own_progress = labels_referenced_by(
-            completed_since + ([self._active_op] if self._active_op else [])
-        )
+        own_progress = frozenset().union(*(op.moved_labels for op in completed_since))
         if own_progress and self._latest_world:
             stamp = stamp.rebaselined(own_progress & labels, self._latest_world)
         return stamp
@@ -504,6 +513,7 @@ class EventDrivenAsyncOrchestrator:
         self._latest_world = self._capture_world_main_thread()
         ops_executed = 0
         discarded = 0
+        future = None
         failures = FailedAttempts(self._pose_tolerance_m)
         with ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="fulcrum-plan"
@@ -515,8 +525,17 @@ class EventDrivenAsyncOrchestrator:
                 if self._adapter.check_success():
                     break
                 if not self._pending:
+                    # A stale, blocked or skipped prefix invalidates its speculation.
+                    if future is not None:
+                        # Providers may be stateful. Drain before the next request.
+                        if not future.cancel():
+                            future.exception()
+                        future = None
+                        discarded += 1
+                        self._reports.append("LOOKAHEAD_DISCARDED")
                     if (
                         self._planner_done
+                        or time.monotonic() - t0 >= self._max_wall_s
                         or self._planner_calls >= self._max_planner_calls
                     ):
                         break
@@ -548,14 +567,15 @@ class EventDrivenAsyncOrchestrator:
                     continue
                 self._active_op = op
                 self._active_started_t = time.monotonic()
-                future = None
                 if (
-                    self._mode == "async"
+                    future is None
+                    and self._mode == "async"
                     and self._more
-                    and not self._pending
                     and self._planner_calls < self._max_planner_calls
-                    and ops_executed + 1 < self._max_ops
-                    and (self._speculate is None or self._speculate(op.skill))
+                    and ops_executed + 1 + len(self._pending) < self._max_ops
+                    and (self._speculate is None or all(
+                        self._speculate(item.skill) for item in [op, *self._pending]
+                    ))
                 ):
                     snap = self._latest_world
                     if self._planner_view:
@@ -574,12 +594,12 @@ class EventDrivenAsyncOrchestrator:
                 ok = bool(res.get("ok", False))
                 if ok:
                     if op.skill not in ("inspect", "preview"):
-                        failures.progress()
+                        failures.progress(op.moved_labels)
                     self._faulted_labels -= op.referenced_labels
                     self._completed.append(op)
                     if self._pending_stamp is not None:
                         self._pending_stamp = self._pending_stamp.rebaselined(
-                            op.referenced_labels, self._latest_world
+                            op.moved_labels, self._latest_world
                         )
                     details = {
                         k: v
@@ -606,7 +626,8 @@ class EventDrivenAsyncOrchestrator:
                     ):
                         self._planner_done = True
                 terminal = self._adapter.check_success() or self._planner_done
-                if future is not None:
+                # Keep running an admitted prefix without waiting on inference.
+                if future is not None and (terminal or not self._pending):
                     # Account for in-flight calls even on success. Never apply tags,
                     # image coordinates or terminal decisions from a prior frame.
                     try:
@@ -614,7 +635,8 @@ class EventDrivenAsyncOrchestrator:
                     except Exception as exc:
                         self._reports.append(f"lookahead_error: {type(exc).__name__}")
                         reply = {}
-                    if reply.get("stop") and reply.get("rejection"):
+                    future = None
+                    if ok and not terminal and reply.get("stop") and reply.get("rejection"):
                         self._planner_done = True
                     fresh = (
                         ok

@@ -47,9 +47,9 @@ class PlanStamp:
     objects: Mapping[str, ObjectStamp]
 
     def rebaselined(self, labels: Iterable[str], world: dict[str, Any]) -> PlanStamp:
-        """Replace the stamps of `labels` with their live state (drop those no longer tracked)."""
+        """Refresh measured progress. Preserve lost tracks to invalidate stale actions."""
         live = snapshot_object_states(world, labels)
-        merged = {k: v for k, v in self.objects.items() if k not in set(labels)}
+        merged = dict(self.objects)
         merged.update(live)
         return replace(self, objects=merged)
 
@@ -93,6 +93,8 @@ def snapshot_object_states(world: dict[str, Any], labels: Iterable[str]) -> dict
         label = str(obj.get("label", "")).strip()
         pos = obj.get("pos_world")
         if obj.get("visibility", "Visible") not in ("Visible", "HeldByGripper") or label not in wanted or pos is None or len(pos) < 3:
+            continue
+        if not all(math.isfinite(float(v)) for v in pos[:3]):
             continue
         out[label] = ObjectStamp(
             label=label,

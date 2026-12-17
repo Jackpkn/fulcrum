@@ -41,5 +41,10 @@ class FailedAttempts:
             for label, obj in now.items()
         )
 
-    def progress(self):
-        self.failed.clear()
+    def progress(self, moved_labels):
+        # A successful operation elsewhere cannot erase a measured failure.
+        # Keep the legacy reset for adapters with no object observations.
+        self.failed = {
+            key: states for key, states in self.failed.items()
+            if states and moved_labels.isdisjoint(states)
+        }
