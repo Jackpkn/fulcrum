@@ -25,6 +25,39 @@ struct Route {
     length: f64,
     score: f64,
 }
+/// Minimum signed L-infinity separation of an axis-aligned payload
+/// translating along a segment. Each face distance is affine in time.
+/// Their upper envelope attains its minimum at an endpoint or intersection.
+fn segment_gap(start: Point, end: Point, half: Point, obstacle: &[f64; 6]) -> f64 {
+    let faces: [(f64, f64); 6] = std::array::from_fn(|k| {
+        let axis = k / 2;
+        let sign = if k % 2 == 0 { 1. } else { -1. };
+        let radius = half[axis] + obstacle[axis + 3];
+        (
+            sign * (start[axis] - obstacle[axis]) - radius,
+            sign * (end[axis] - start[axis]),
+        )
+    });
+    let gap = |t: f64| {
+        faces
+            .iter()
+            .map(|(b, m)| b + m * t)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let mut best = gap(0.).min(gap(1.));
+    for (i, &(b, m)) in faces.iter().enumerate() {
+        for &(other, slope) in &faces[..i] {
+            if slope != m {
+                let t = (other - b) / (m - slope);
+                if t > 0. && t < 1. {
+                    best = best.min(gap(t));
+                }
+            }
+        }
+    }
+    best
+}
+
 fn rollout(r: &Request, id: usize, via: &[Point]) -> Option<Route> {
     let [x, y, z] = r.start;
     let dx = r.end[0] - x;
@@ -51,18 +84,8 @@ fn rollout(r: &Request, id: usize, via: &[Point]) -> Option<Route> {
         }
         let len = (0..3).map(|i| (p[i] - prev[i]).powi(2)).sum::<f64>().sqrt();
         length += len;
-        let steps = (len / 0.01).ceil().clamp(1., 256.) as usize;
-        for j in 0..=steps {
-            let t = j as f64 / steps as f64;
-            for o in &r.obstacles {
-                let separation = (0..3)
-                    .map(|i| {
-                        let v = prev[i] + (p[i] - prev[i]) * t;
-                        (v - o[i]).abs() - o[i + 3] - r.half[i]
-                    })
-                    .fold(f64::NEG_INFINITY, f64::max);
-                clearance = clearance.min(separation);
-            }
+        for obstacle in &r.obstacles {
+            clearance = clearance.min(segment_gap(prev, *p, r.half, obstacle));
         }
         prev = *p;
     }
@@ -79,7 +102,8 @@ fn rollout(r: &Request, id: usize, via: &[Point]) -> Option<Route> {
     })
 }
 fn routes(r: Request) -> Result<Value, &'static str> {
-    if r.via.len() > 3
+    if r.obstacles.iter().any(|o| o[3..].iter().any(|h| *h < 0.))
+        || r.via.len() > 3
         || r.obstacles.len() > 512
         || r.via.windows(2).any(|w| w[0][0] >= w[1][0])
         || r.via.iter().any(|&[t, d, h]| {
@@ -112,7 +136,12 @@ fn routes(r: Request) -> Result<Value, &'static str> {
             .filter_map(|h| h.join().ok().flatten())
             .collect::<Vec<_>>()
     });
-    options.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // History and route length cannot outrank a clear alternative.
+    options.sort_by(|a, b| {
+        (a.clearance <= 0.)
+            .cmp(&(b.clearance <= 0.))
+            .then_with(|| b.score.total_cmp(&a.score))
+    });
     if options.is_empty() {
         return Err("NoWorkspaceRoute");
     }
@@ -165,6 +194,26 @@ mod tests {
         assert_ne!(v["routes"][0]["id"], 0);
         assert_eq!(v["routes"][0]["points"][1], json!([0.4, 0., 0.3]));
     }
+    #[test]
+    fn obstacle_between_samples_beats_cached_preference() {
+        let mut r = req();
+        r.half = [0.001; 3];
+        r.obstacles = vec![[0.205, 0., 0.3, 0.001, 0.001, 0.001]];
+        r.experience = [3, -3, -3, -3];
+        let direct = rollout(&r, 0, &[]).unwrap();
+        assert!((direct.clearance + 0.002).abs() < 1e-10);
+        let ranked = routes(r).unwrap();
+        assert_ne!(ranked["routes"][0]["id"], 0);
+        assert!(ranked["routes"][0]["clearance"].as_f64().unwrap() > 0.);
+    }
+
+    #[test]
+    fn diagonal_graze_and_stationary_payload() {
+        let obs = [0.5, 0.75, 0., 0.125, 0.125, 0.125];
+        assert_eq!(segment_gap([0.; 3], [1., 1., 0.], [0.; 3], &obs), 0.);
+        assert_eq!(segment_gap([0.; 3], [0.; 3], [0.; 3], &obs), 0.625);
+    }
+
     #[test]
     fn rejects_unbounded_motion() {
         let mut r = req();
