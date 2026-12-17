@@ -1,0 +1,20 @@
+run,revision,case,goal,live_requests,wall_s,overlap_s,flags,last_status,video
+adaptiveD,53d15c4,75,False,4,103.3,0.0,0,SweptCollision,libero_90_task_16_seed29_async.mp4
+held955,955b353,75,False,3,37.39,0.0,0,SweptCollision,libero_90_task_16_seed29_async.mp4
+adaptiveD,53d15c4,83,False,4,135.72,0.0,0,UnreachablePose,libero_spatial_task_2_seed33_async.mp4
+held955,955b353,83,True,1,14.86,0.0,0,Goal reached,libero_spatial_task_2_seed33_async.mp4
+adaptiveD,53d15c4,91,True,2,50.04,18.035,0,Goal reached,libero_10_task_4_seed28_async.mp4
+held955,955b353,91,True,2,26.22,4.472,0,Goal reached,libero_10_task_4_seed28_async.mp4
+rim955,30b8863,75,True,1,22.09,0.0,2,PlacementUnverified,libero_90_task_16_seed29_async.mp4
+ratings_cold,38d1956,40,True,0,6.84,0.0,0,Goal reached,libero_90_task_9_seed44_async.mp4
+ratings_shared,38d1956,40,True,0,5.3,0.0,0,Goal reached,libero_90_task_9_seed44_async.mp4
+ratings_cold,38d1956,43,True,0,8.64,0.0,0,PlacementUnverified,libero_90_task_17_seed31_async.mp4
+ratings_shared,38d1956,43,True,0,6.1,0.0,0,PlacementUnverified,libero_90_task_17_seed31_async.mp4
+ratings_cold,38d1956,59,True,0,7.39,0.0,0,Goal reached,libero_90_task_14_seed13_async.mp4
+ratings_shared,38d1956,59,True,0,6.9,0.0,0,Goal reached,libero_90_task_14_seed13_async.mp4
+ratings_cold,38d1956,60,True,0,4.47,0.0,0,Goal reached,libero_90_task_30_seed39_async.mp4
+ratings_shared,38d1956,60,True,0,4.54,0.0,0,Goal reached,libero_90_task_30_seed39_async.mp4
+ratings_cold,38d1956,75,False,0,4.9,0.0,0,SweptCollision,libero_90_task_16_seed29_async.mp4
+ratings_shared,38d1956,75,False,0,4.66,0.0,0,SweptCollision,libero_90_task_16_seed29_async.mp4
+ratings_cold,38d1956,83,False,0,21.02,0.0,0,PlacementUnverified,libero_spatial_task_2_seed33_async.mp4
+ratings_shared,38d1956,83,False,0,4.24,0.0,0,UnreachablePose,libero_spatial_task_2_seed33_async.mp4

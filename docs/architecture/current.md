@@ -7,6 +7,30 @@
 
 ## Resume here
 
+### Transfer review · selected known layouts
+
+[Results by revision](../validation/libero100/transfer-review.csv). Local gallery
+benchmarks/held955/index.html has 19 duration-checked videos. Preserve the
+original 69/100. Interactive MCP at 955b353 reached 2/3 vs 1/3 on 53d15c4,
+6 vs 10 requests. Scheduling and different agent decisions confound timing.
+Usage unmetered. Earlier interrupted 075 remains in transfer955 outside scores.
+083 needed the agent to correct the plate ID. Optional image bounds reject
+inconsistent IDs. 091 retained both mugs with 4.472 s overlap. 075 stalled
+again after one held transfer recovery. SweptCollision can denote a stall
+even with clear preflight and zero audited contacts.
+
+38d1956 sequential single-worker saved first decisions, 040/043/059/060/075/083,
+passed 4/6 with reset and 4/6 with shared experience. Five changed sectors.
+Both missed 075 and 083, including the archived wrong plate. Zero live requests.
+
+30b8863 preserves projected coordinates on unchanged text retries. 77 Rust and
+53 focused Python checks passed. Separate 075 reset with agent-selected inward
+rim grip reached the goal, but PlacementUnverified and two bowl-to-bowl flags
+during retract and idle remain. No autonomous grip change demonstrated.
+Next compare pre-pick Rust candidate ranking by clearance through the entire
+transfer against current ranking on these layouts. Inspect release verification
+and retain raw contact flags. Validate on fresh layouts before generalizing.
+
 ### Adaptive D · live LIBERO panel at 53d15c4
 
 [Manifest](../validation/libero100/adaptive/manifest.json) · [Scores](../validation/libero100/adaptive/scores.csv).
