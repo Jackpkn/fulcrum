@@ -160,6 +160,7 @@ def run_episode(
     motion_programs: bool = False,
     route_memory: Path | None = None,
     visual_events: bool = False,
+    adaptive: bool = False,
     record_stride: int = 1,
 ) -> dict[str, Any]:
     """Run one fully autonomous VLM episode on `(suite, task_id, init_state_idx)`.
@@ -222,6 +223,12 @@ def run_episode(
     cost_usd = 0.0
     budget_exhausted = False
 
+    lookahead = None
+    if adaptive:
+        from agent.motion.lookahead import Lookahead
+        if not visual_events or mode != "async":
+            raise ValueError("Adaptive reasoning requires async visual events")
+        lookahead = Lookahead()
     visual = None
     if visual_events:
         from agent.motion.visual import VisualEvents
@@ -291,7 +298,8 @@ def run_episode(
             max_wall_s=max_wall_s,
             snapshot_enricher=visual.observe if visual else enrich_with_images,
             planner_view=(lambda w: visual.prepare(w, enrich_with_images)) if visual else None,
-            speculate=visual.speculate if visual else None,
+            speculate=visual.speculate if visual and not adaptive else None,
+            lookahead=lookahead,
             operation_executor=session.execute if session and not via_mcp else None,
             pose_tolerance_m=pose_tolerance_m,
             budget_note=lambda: f"usd_left={max(0.0, max_usd - cost_usd):.2f}",
@@ -300,6 +308,7 @@ def run_episode(
         vid_info = adapter.save_video()
         auditor = adapter.contact_auditor
         return {
+            **({"lookahead": lookahead.events} if lookahead else {}),
             **({"visual_events": visual.events} if visual else {}),
             "suite": suite,
             "task_id": task_id,

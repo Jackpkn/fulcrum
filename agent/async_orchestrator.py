@@ -200,6 +200,7 @@ class EventDrivenAsyncOrchestrator:
         max_wall_s: float = 120.0,
         planner_view=None,
         speculate=None,
+        lookahead=None,
         snapshot_enricher: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         pose_tolerance_m: float | None = None,
         budget_note: Callable[[], str] | None = None,
@@ -220,6 +221,7 @@ class EventDrivenAsyncOrchestrator:
         self._max_wall_s = float(max_wall_s)
         self._planner_view = planner_view
         self._speculate = speculate
+        self._lookahead = lookahead
         self._snapshot_enricher = snapshot_enricher
 
         self._lock = threading.Lock()
@@ -573,6 +575,10 @@ class EventDrivenAsyncOrchestrator:
                     and self._more
                     and self._planner_calls < self._max_planner_calls
                     and ops_executed + 1 + len(self._pending) < self._max_ops
+                    and (self._lookahead is None or self._lookahead.begin(
+                        [op, *self._pending], self._latest_world,
+                        self._max_planner_calls - self._planner_calls,
+                    ))
                     and (self._speculate is None or all(
                         self._speculate(item.skill) for item in [op, *self._pending]
                     ))
@@ -648,6 +654,10 @@ class EventDrivenAsyncOrchestrator:
                         fresh
                         and reply.get("plan")
                         and not frame_bound(reply)
+                        and (self._lookahead is None or self._lookahead.admit(
+                            [PlanOp.from_dict(item) for item in reply["plan"]],
+                            self._latest_world, self._pose_tolerance_m,
+                        ))
                     ):
                         self._accept(reply, snap, count)
                     else:

@@ -177,3 +177,33 @@ fn continuation_requires_evidence() {
     assert_eq!(fulcrum_visual_event(false, false, true, true), 2);
     assert_eq!(fulcrum_visual_event(false, false, false, false), 2);
 }
+
+/// Reserve a final observation for recovery. Speculation grants no motion
+/// authority. Only an unchanged, independently tracked continuation can commit.
+#[unsafe(no_mangle)]
+pub extern "C" fn fulcrum_lookahead(
+    remaining: u32,
+    visible: u32,
+    required: u32,
+    changed: bool,
+    committing: bool,
+) -> bool {
+    if changed || required == 0 || visible < required {
+        return false;
+    }
+    if committing {
+        true
+    } else {
+        remaining >= 2 && visible > required
+    }
+}
+
+#[test]
+fn lookahead_needs_independent_evidence_and_recovery_budget() {
+    assert!(fulcrum_lookahead(2, 3, 2, false, false));
+    assert!(!fulcrum_lookahead(1, 3, 2, false, false));
+    assert!(!fulcrum_lookahead(2, 2, 2, false, false));
+    assert!(!fulcrum_lookahead(2, 2, 2, true, true));
+    assert!(!fulcrum_lookahead(2, 1, 2, false, true));
+    assert!(fulcrum_lookahead(0, 2, 2, false, true));
+}

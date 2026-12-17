@@ -50,3 +50,23 @@ def test_no_duplicate_view_or_stale_reuse(visual):
     assert visual.prepare({}, render)["_images_b64"]
     visual.session.preview = "new"
     assert visual.prepare({}, render)["_images_b64"]
+
+
+def test_independent_continuation_requires_stable_tags():
+    from agent.async_orchestrator import PlanOp
+    from agent.motion.lookahead import Lookahead
+
+    gate = Lookahead()
+    world = dict(objects=[dict(label=k, pos_world=[i, 0., 0.])
+                          for i, k in enumerate(("a", "b", "bin"))],
+                 containment=[], gripper_state={})
+    def carry(k):
+        return [PlanOp("carry", dict(label=k, target_label="bin"))]
+
+    assert not gate.begin(carry("a"), world, 1)
+    assert gate.begin(carry("a"), world, 3)
+    assert gate.admit(carry("b"), world, .01)
+    assert not gate.admit(carry("a"), world, .01)
+    assert not gate.admit(carry("unknown"), world, .01)
+    world["objects"][2]["pos_world"][0] += .05
+    assert not gate.admit(carry("b"), world, .01)

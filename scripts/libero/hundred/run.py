@@ -1,4 +1,4 @@
-"""Run one live visual program per task through the in-process LIBERO MCP server."""
+"""Run live visual programs per task through the in-process LIBERO MCP server."""
 
 import argparse
 import json
@@ -13,6 +13,7 @@ from ..regression.protocol import seed_episode
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
+    parser.add_argument("--adaptive", action="store_true")
     parser.add_argument("--freeze", type=int)
     parser.add_argument("--only", nargs="+", type=int)
     parser.add_argument(
@@ -21,6 +22,8 @@ def main():
         help="Read previously saved programs for separate controller diagnostics",
     )
     args = parser.parse_args()
+    if args.adaptive and args.replay:
+        parser.error("Use live decisions for adaptive episodes")
     if args.replay and args.freeze is not None:
         parser.error("Freeze and replay are separate operations")
     out = args.out.resolve()
@@ -81,14 +84,16 @@ def main():
             mode="async",
             provider=provider,
             record_dir=out / "videos",
-            max_planner_calls=1,
+            max_planner_calls=4 if args.adaptive else 1,
+            adaptive=args.adaptive,
             via_mcp=True,
             visual_events=True,
             motion_programs=True,
-            route_memory=folder / "routes.sqlite",
+            route_memory=(out if args.adaptive else folder) / "routes.sqlite",
             record_stride=4,
         )
         result.update(
+            adaptive=args.adaptive,
             replay=bool(args.replay),
             episode_seed=seed,
             prior_task=row["prior_task"],
