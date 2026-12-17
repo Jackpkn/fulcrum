@@ -254,11 +254,17 @@ impl<'a> SkillContext<'a> {
                     if let Some((track_key, offset)) = live_track_key {
                         if is_last {
                             let now_ns = backend.state().timestamp_ns;
-                            let slot = self.mem.objects.require_tracked(
+                            let slot = match self.mem.objects.require_tracked(
                                 track_key,
                                 now_ns,
                                 self.cfg.spatial.tracking_max_age_ns,
-                            )?;
+                            ) {
+                                Ok(slot) => slot,
+                                Err(fault) => {
+                                    self.enter_safe_hold(backend, fault);
+                                    return Err(fault);
+                                }
+                            };
                             let base_pos = Vector3::new(
                                 slot.pos_world[0] as f64 + offset.x,
                                 slot.pos_world[1] as f64 + offset.y,
@@ -298,6 +304,10 @@ impl<'a> SkillContext<'a> {
 
                 let tick_t0 = Instant::now();
                 let (st, fk, m_mat, h_bias) = backend.live_kin_and_dyn();
+                if !valid_feedback(&st, self.cfg.robot.dof) {
+                    return Err(SafetyFault::simple(FaultKind::EmergencyStop));
+                }
+                self.observer.prime(&m_mat, &st.qdot);
                 let tau_nom = GeometricFabricController::compute_torque(
                     &self.cfg.robot,
                     &motion_cfg,
@@ -333,12 +343,29 @@ impl<'a> SkillContext<'a> {
                     }
                 }
 
+                if !tau.iter().all(|v| v.is_finite()) || !gripper_width_m.is_finite() {
+                    return Err(SafetyFault::simple(FaultKind::EmergencyStop));
+                }
                 backend.step_torque(&tau, gripper_width_m);
 
                 let st_next = backend.state();
+                // A software hold also needs valid feedback. Never synthesize
+                // another torque from a corrupt or stalled sample.
+                if !valid_feedback(&st_next, self.cfg.robot.dof)
+                    || !fresh_step(st.timestamp_ns, st_next.timestamp_ns, dt)
+                {
+                    return Err(SafetyFault::simple(FaultKind::EmergencyStop));
+                }
                 let f_ext =
                     self.observer
                         .update(&m_mat, &h_bias, &fk.jac_p, &st_next.qdot, &tau, dt);
+                if let Err(fault) = self
+                    .observer
+                    .check_residual(&self.cfg.robot.torque_limits_nm)
+                {
+                    self.enter_safe_hold(backend, fault);
+                    return Err(fault);
+                }
                 self.peak_force_n = self.peak_force_n.max(f_ext.norm() as f32);
                 last_contact_force_n = f_ext.norm();
 
@@ -353,7 +380,7 @@ impl<'a> SkillContext<'a> {
 
                 match self.observer.evaluate_reflex(
                     f_ext,
-                    st.jaw_width_m,
+                    st_next.jaw_width_m,
                     holding,
                     expect_touchdown,
                     force_limit_n,
@@ -442,4 +469,26 @@ fn shield_stop_complete(
 ) -> bool {
     crate::shield::max_brake_rate(spec, m, h, &nalgebra::DVector::from_column_slice(qdot))
         .is_some_and(|c| c * spec.control_dt_s >= 1.0)
+}
+
+fn valid_feedback(st: &crate::backend::ArmState, dof: usize) -> bool {
+    st.q.len() == dof
+        && st.qdot.len() == dof
+        && st.jaw_width_m.is_finite()
+        && st.q.iter().chain(&st.qdot).all(|x| x.is_finite())
+}
+
+// Synchronous step backend. A full missing interval invalidates integration.
+fn fresh_step(before: u64, after: u64, dt: f64) -> bool {
+    after > before && ((after - before) as f64) < 2.0e9 * dt
+}
+
+#[test]
+fn stale_or_skipped_feedback_interrupts_integration() {
+    for delay in [1_000_000, 999_999, 1_000_001] {
+        assert!(fresh_step(100, 100 + delay, 0.001));
+    }
+    for next in [99, 100, 2_000_100, 3_000_100] {
+        assert!(!fresh_step(100, next, 0.001));
+    }
 }

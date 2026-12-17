@@ -1,7 +1,7 @@
 //! 1 kHz Sensorless Generalized-Momentum External Force Observer (MIHC).
 //! Detects touchdown, jam, unexpected contact, and payload slip with zero F/T sensor.
 
-use fulcrum_types::{SafetyConfig, SafetyFault};
+use fulcrum_types::{FaultKind, SafetyConfig, SafetyFault};
 use nalgebra::{DMatrix, DVector, Vector3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +45,29 @@ impl MomentumObserver {
         self.nominal_payload_n = payload_n.max(0.0);
     }
 
+    /// Seed from the pre-command sample so the first impulse is observable.
+    pub(crate) fn prime(&mut self, mass: &DMatrix<f64>, velocity: &[f64]) {
+        if !self.initialized {
+            self.integral = mass * DVector::from_column_slice(velocity);
+            self.initialized = true;
+        }
+    }
+
+    /// Projection through the wrist Jacobian can hide a proximal disturbance.
+    /// Actuator ratings are an outer sanity bound, not human contact limits.
+    pub(crate) fn check_residual(&self, limits_nm: &[f64]) -> Result<(), SafetyFault> {
+        if limits_nm.len() != self.dof
+            || self
+                .r_hat
+                .iter()
+                .zip(limits_nm)
+                .any(|(r, l)| !r.is_finite() || !l.is_finite() || *l <= 0. || r.abs() > *l)
+        {
+            return Err(SafetyFault::simple(FaultKind::EmergencyStop));
+        }
+        Ok(())
+    }
+
     /// Update external torque residual `r_hat` without differentiating noisy accelerations,
     /// and map to 3D world-frame external force at the end-effector via damped Jacobian transpose.
     pub fn update(
@@ -78,7 +101,7 @@ impl MomentumObserver {
             let f = inv * (jac_p * &self.r_hat);
             Vector3::new(f[0], f[1], f[2])
         } else {
-            Vector3::zeros()
+            Vector3::repeat(f64::NAN)
         }
     }
 
@@ -93,8 +116,12 @@ impl MomentumObserver {
         safety: &SafetyConfig,
     ) -> Result<ContactReflex, SafetyFault> {
         let f_mag = f_ext.norm();
-        if expect_touchdown && f_ext.z >= safety.touchdown_force_n {
-            return Ok(ContactReflex::Touchdown);
+        if !f_mag.is_finite()
+            || !jaw_width_m.is_finite()
+            || !force_limit_n.is_finite()
+            || force_limit_n <= 0.
+        {
+            return Err(SafetyFault::simple(FaultKind::EmergencyStop));
         }
         if f_mag > force_limit_n {
             let axis = if f_mag > 1e-6 {
@@ -121,7 +148,12 @@ impl MomentumObserver {
                 }
             }
         }
-        let _ = self.dof;
+        if expect_touchdown && f_ext.z >= safety.touchdown_force_n {
+            return Ok(ContactReflex::Touchdown);
+        }
         Ok(ContactReflex::None)
     }
 }
+
+#[cfg(test)]
+mod tests;
