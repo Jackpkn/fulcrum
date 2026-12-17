@@ -443,6 +443,7 @@ class MotionSession:
             delta = -1
         elif (
             result.get("ok")
+            and result.get("placement_verified") is True
             and result.get("release_xyz")
             and args.get("target_label")
             and not args.get("relation")
@@ -467,6 +468,7 @@ class MotionSession:
         if (
             selected
             and result.get("ok")
+            and result.get("placement_verified") is True
             and result.get("release_xyz")
             and not args.get("relation")
             and not self.a._tags[args["label"]].get("is_thin_plate")

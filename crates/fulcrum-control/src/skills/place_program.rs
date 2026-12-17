@@ -895,6 +895,7 @@ pub struct Carry {
     gentle: bool,
     dst_xyz: V3,
     floor_z: Option<f64>,
+    refreshed: bool,
     retry: i64,
     max_retries: i64,
     res: Value,
@@ -949,6 +950,7 @@ impl Carry {
             gentle: false,
             dst_xyz: [0.0; 3],
             floor_z: None,
+            refreshed: false,
             retry: 0,
             max_retries: 2,
             res: Value::Null,
@@ -1187,6 +1189,10 @@ impl Carry {
         if let Some(src) = &self.src {
             pick["label"] = json!(src);
         }
+        // A full carry retry must not restart the same rim pinch.
+        if self.retry > 0 && pick["grasp_mode"] == "rim" {
+            pick["_pick_retry"] = json!(self.retry);
+        }
         if self.src_is_plate {
             pick["_place_target_xyz"] = json!(self.dst_xyz);
             pick["_place_exclude_labels"] = json!(self.dst.iter().collect::<Vec<_>>());
@@ -1201,6 +1207,25 @@ impl Carry {
             Primitive::RunSkill {
                 name: "pick".into(),
                 args: pick,
+            },
+        ])
+    }
+
+    fn reobserve_release(&mut self, detail: Value) -> Step {
+        let (Some(src), Some(dst)) = (self.src.clone(), self.dst.clone()) else {
+            return protocol_error("missing_tracks");
+        };
+        if self.refreshed {
+            return Step::fail("PlacementUnverified", detail);
+        }
+        // A single dropout invalidates both samples. Never repeat the release.
+        self.refreshed = true;
+        self.stage = CarryStage::Verify(None);
+        self.q.act([
+            grip(false, 3),
+            Primitive::ObserveWorld,
+            Primitive::ReadTags {
+                labels: vec![src, dst],
             },
         ])
     }
@@ -1432,11 +1457,10 @@ impl SkillProgram for Carry {
                     return protocol_error("verify");
                 };
                 let (Some(Some(s)), Some(Some(d))) = (tags.first(), tags.get(1)) else {
-                    return Step::fail("PlacementUnverified", json!({}));
+                    return self.reobserve_release(json!({"missing_track":true}));
                 };
                 if !placement_visible(s, d) {
-                    return Step::fail(
-                        "PlacementUnverified",
+                    return self.reobserve_release(
                         json!({"label": self.src, "target": self.dst, "source_visibility":s.visibility,"target_visibility":d.visibility}),
                     );
                 }
@@ -1476,6 +1500,8 @@ impl SkillProgram for Carry {
                         "steps": null,
                     }));
                 }
+                self.res["placement_verified"] = json!(true);
+                self.res["reobserved"] = json!(self.refreshed);
                 done(self.res.clone())
             }
             CarryStage::Output => match result {
@@ -1513,6 +1539,15 @@ mod tests {
 
     /// Drive a carry; `place_out` is what the nested place returns, `rest_xy` where the cup is seen after.
     fn drive_carry(args: Value, place_out: Value, rest_xy: [f64; 2]) -> Vec<Step> {
+        with_dropouts(args, place_out, rest_xy, 0)
+    }
+
+    fn with_dropouts(
+        args: Value,
+        place_out: Value,
+        rest_xy: [f64; 2],
+        mut misses: usize,
+    ) -> Vec<Step> {
         let mut prog = Carry::new(carry_input(args));
         let mut steps = vec![prog.next(None)];
         for _ in 0..40 {
@@ -1530,6 +1565,12 @@ mod tests {
                     output: place_out.clone(),
                     held_bottom_below_ee_m: None,
                 },
+                Primitive::ReadTags { labels } if labels.len() == 2 && misses > 0 => {
+                    misses -= 1;
+                    PrimitiveResult::Tags {
+                        tags: vec![None, None],
+                    }
+                }
                 Primitive::ReadTags { labels } => PrimitiveResult::Tags {
                     tags: labels
                         .iter()
@@ -1604,6 +1645,39 @@ mod tests {
             assert!(!placement_visible(&src, &dst));
             assert!(!placement_visible(&dst, &src));
         }
+    }
+
+    #[test]
+    fn dropout_requires_two_fresh_samples_and_only_one_release() {
+        for misses in [1, 2] {
+            let steps = with_dropouts(
+                json!({"label":"cup","target_label":"plate"}),
+                json!({"ok":true,"release_xyz":[0.2,0.,0.86]}),
+                [0.2, 0.],
+                misses,
+            );
+            assert_eq!(ran(&steps, "place"), 1);
+            if misses == 1 {
+                assert!(
+                    matches!(steps.last(),Some(Step::Done{report}) if report["placement_verified"]==true && report["reobserved"]==true)
+                );
+                assert_eq!(steps.iter().filter(|s|matches!(s,Step::Do{primitive:Primitive::ReadTags{labels}} if labels.len()==2)).count(),3);
+            } else {
+                assert!(
+                    matches!(steps.last(),Some(Step::Fail{fault,..}) if fault["kind"]=="PlacementUnverified")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn carry_retry_advances_rim_choice() {
+        let steps = drive_carry(
+            json!({"label":"cup","target_label":"plate","grasp_mode":"rim","_carry_retry":1}),
+            json!({"ok":true,"release_xyz":[0.2,0.,0.86]}),
+            [0.2, 0.],
+        );
+        assert!(steps.iter().any(|s|matches!(s,Step::Do{primitive:Primitive::RunSkill{name,args}} if name=="pick" && args["_pick_retry"]==1)));
     }
 
     #[test]

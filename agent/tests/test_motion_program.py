@@ -133,7 +133,7 @@ def test_persistent_sweep_evidence(tmp_path):
             "route_id": 2,
             "sweeps": [{"id": 1, "ok": False}, {"id": 0, "ok": False}],
         }
-        session.learn({"ok": True, "release_xyz": [0, 0, 0]}, {"label": "a"})
+        session.learn({"ok": True, "release_xyz": [0, 0, 0], "placement_verified": True}, {"label": "a"})
         session.close()
     session = MotionSession(a, tmp_path / "routes.sqlite")
     assert (
@@ -278,3 +278,22 @@ def test_memory_skips_failed_approach_but_preserves_clearance(tmp_path):
             assert s.record["selected_sector"] == choice
         finally:
             s.close()
+
+
+def test_unconfirmed_release_cannot_train_route_or_grip(tmp_path):
+    a = SimpleNamespace(_cam_size=256, _tags={"a": {}})
+    s = MotionSession(a, tmp_path / "routes.sqlite")
+    try:
+        s.key = "shape"
+        s.record = {"route_id": 2, "sweeps": []}
+        args = {"label": "a", "target_label": "b"}
+        result = {"ok": True, "release_xyz": [0, 0, 0]}
+        s.learn(result, args)
+        s.learn_grip(("shape", 2), result, args)
+        assert not s.grips and not s.ratings
+        s.learn_grip(("shape", 2), {"fault": {"kind": "GripperEmpty"}}, args)
+        assert s.grips["shape", 2] == -1
+        s.learn_grip(("shape", 2), dict(result, placement_verified=True), args)
+        assert s.grips["shape", 2] == 0
+    finally:
+        s.close()
