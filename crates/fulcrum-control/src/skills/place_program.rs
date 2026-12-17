@@ -859,6 +859,7 @@ pub struct CarryInput {
     pub scene: PickScene,
     pub tags: HashMap<String, CarryTag>,
     pub held_label: Option<String>,
+    pub held_bottom_below_ee_m: Option<f64>,
     /// Main camera's horizontal `(right, front)` unit vectors.
     pub camera_axes_xy: [[f64; 2]; 2],
     #[serde(default)]
@@ -871,6 +872,7 @@ enum CarryStage {
     Edge,
     Floor,
     Picked,
+    Resume,
     Placed,
     SlipRecover,
     SlipRetry,
@@ -1088,8 +1090,24 @@ impl Carry {
                     .trim()
                     .to_string()
             });
+        if a.get("_resume") == Some(&Value::Bool(true)) {
+            if self.src.is_none()
+                || self.src != self.inp.held_label
+                || self.dst == self.src
+                || !self
+                    .dst
+                    .as_ref()
+                    .is_some_and(|d| self.inp.tags.contains_key(d))
+                || self.src_is_plate
+                || !self.relation.is_empty()
+            {
+                return Step::fail("InvalidHeldTransfer", json!({}));
+            }
+            self.max_retries = 0;
+        } else {
+            self.max_retries = int_arg(&a, "max_retries", 2);
+        }
         self.retry = int_arg(&a, "_carry_retry", 0);
-        self.max_retries = int_arg(&a, "max_retries", 2);
         let dst_obj = self
             .dst
             .as_ref()
@@ -1201,6 +1219,10 @@ impl Carry {
             (Some(d), true) => vec![d.clone()],
             _ => vec![],
         };
+        if a.get("_resume") == Some(&Value::Bool(true)) {
+            self.stage = CarryStage::Resume;
+            return Step::act(Primitive::SetSupports { labels: supports });
+        }
         self.stage = CarryStage::Picked;
         self.q.act([
             Primitive::SetSupports { labels: supports },
@@ -1228,6 +1250,61 @@ impl Carry {
                 labels: vec![src, dst],
             },
         ])
+    }
+
+    fn transfer(&mut self, bottom_m: Option<f64>) -> Step {
+        if let (Some(floor), Some(bottom)) = (self.floor_z, bottom_m) {
+            // Seat the payload on the measured floor instead of dropping it from the rim.
+            let mut seat_z = floor + bottom + SEAT_CLEARANCE_M;
+            // A partial depth slice of the payload can make a thin plate read deep. However deep it
+            // reads, the fingertips stay above its lip by the lip's measurement uncertainty (one
+            // depth sample there).
+            let lip = self
+                .dst
+                .as_ref()
+                .and_then(|d| self.inp.tags.get(d))
+                .filter(|d| d.is_thin_plate)
+                .and_then(|d| d.pos_world.zip(d.half_extents))
+                .map(|(p, he)| [p[0], p[1], p[2] + he[2]]);
+            if let Some(lip) = lip {
+                let sc = &self.inp.scene;
+                seat_z = seat_z.max(lip[2] + sc.fingertip_reach_m + sc.depth_sample_m(lip));
+            }
+            self.dst_xyz[2] = self.dst_xyz[2].min(seat_z);
+            self.gentle = true;
+        }
+        let a = &self.inp.args;
+        let spiral = match a.get("spiral_search") {
+            Some(v) => truthy(Some(v)),
+            None => self.inp.name == "insert",
+        };
+        let mut place = json!({
+            "xyz": self.dst_xyz,
+            "yaw_rad": a
+                .get("place_yaw_rad")
+                .or_else(|| a.get("yaw_rad"))
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| json!(self.relation_yaw)),
+            "spiral_search": spiral,
+            "gentle_touchdown": self.gentle,
+        });
+        for k in [
+            "approach_dir",
+            "retract_m",
+            "tilt_deg",
+            "tilt_dir_rad",
+            "_proposal",
+        ] {
+            if let Some(v) = a.get(k).filter(|v| !v.is_null()) {
+                place[k] = v.clone();
+            }
+        }
+        self.stage = CarryStage::Placed;
+        self.q.act([Primitive::RunSkill {
+            name: "place".into(),
+            args: place,
+        }])
     }
 
     fn retry_carry(&mut self) -> Step {
@@ -1309,58 +1386,19 @@ impl SkillProgram for Carry {
                         .push_back(Primitive::SetSupports { labels: vec![] });
                     return Step::act(self.q.0.pop_front().expect("queued"));
                 }
-                if let (Some(floor), Some(bottom)) = (self.floor_z, held_bottom_below_ee_m) {
-                    // Seat the payload on the measured floor instead of dropping it from the rim.
-                    let mut seat_z = floor + bottom + SEAT_CLEARANCE_M;
-                    // A partial depth slice of the payload can make a thin plate read deep. However deep it
-                    // reads, the fingertips stay above its lip by the lip's measurement uncertainty (one
-                    // depth sample there).
-                    let lip = self
-                        .dst
-                        .as_ref()
-                        .and_then(|d| self.inp.tags.get(d))
-                        .filter(|d| d.is_thin_plate)
-                        .and_then(|d| d.pos_world.zip(d.half_extents))
-                        .map(|(p, he)| [p[0], p[1], p[2] + he[2]]);
-                    if let Some(lip) = lip {
-                        let sc = &self.inp.scene;
-                        seat_z = seat_z.max(lip[2] + sc.fingertip_reach_m + sc.depth_sample_m(lip));
-                    }
-                    self.dst_xyz[2] = self.dst_xyz[2].min(seat_z);
-                    self.gentle = true;
+                self.transfer(*held_bottom_below_ee_m)
+            }
+            CarryStage::Resume => {
+                let jaw = arm(o).jaw_width_m;
+                if !jaw.is_finite()
+                    || jaw <= crate::skills::pick_program::GRIP_EMPTY_WIDTH_M
+                    || feedback::opened(jaw, self.inp.scene.gripper_max_width_m)
+                {
+                    self.stage = CarryStage::Output;
+                    self.res = json!({"ok":false,"fault":{"kind":"GripUnconfirmed"}});
+                    return Step::act(Primitive::SetSupports { labels: vec![] });
                 }
-                let a = &self.inp.args;
-                let spiral = match a.get("spiral_search") {
-                    Some(v) => truthy(Some(v)),
-                    None => self.inp.name == "insert",
-                };
-                let mut place = json!({
-                    "xyz": self.dst_xyz,
-                    "yaw_rad": a
-                        .get("place_yaw_rad")
-                        .or_else(|| a.get("yaw_rad"))
-                        .filter(|v| !v.is_null())
-                        .cloned()
-                        .unwrap_or_else(|| json!(self.relation_yaw)),
-                    "spiral_search": spiral,
-                    "gentle_touchdown": self.gentle,
-                });
-                for k in [
-                    "approach_dir",
-                    "retract_m",
-                    "tilt_deg",
-                    "tilt_dir_rad",
-                    "_proposal",
-                ] {
-                    if let Some(v) = a.get(k).filter(|v| !v.is_null()) {
-                        place[k] = v.clone();
-                    }
-                }
-                self.stage = CarryStage::Placed;
-                self.q.act([Primitive::RunSkill {
-                    name: "place".into(),
-                    args: place,
-                }])
+                self.transfer(self.inp.held_bottom_below_ee_m)
             }
             CarryStage::Placed => {
                 let Some(PrimitiveResult::SkillOutput { output, .. }) = result else {
@@ -1667,6 +1705,45 @@ mod tests {
                     matches!(steps.last(),Some(Step::Fail{fault,..}) if fault["kind"]=="PlacementUnverified")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn resume_skips_pick_and_checks_identity_and_jaw() {
+        for (label, jaw) in [
+            ("other", 0.01),
+            ("cup", 0.001),
+            ("cup", 0.078),
+            ("cup", 0.012),
+        ] {
+            let mut input =
+                carry_input(json!({"label":"cup","target_label":"plate","_resume":true}));
+            input.held_label = Some(label.into());
+            let mut program = Carry::new(input);
+            let mut step = program.next(None);
+            let mut places = 0;
+            for _ in 0..10 {
+                match step {
+                    Step::Do {
+                        primitive: Primitive::RunSkill { name, .. },
+                    } => {
+                        assert_eq!(name, "place");
+                        places += 1;
+                        break;
+                    }
+                    Step::Do { .. } => {
+                        step = program.next(Some(&Outcome {
+                            arm: ArmReading {
+                                jaw_width_m: jaw,
+                                ..Default::default()
+                            },
+                            result: PrimitiveResult::Done,
+                        }))
+                    }
+                    _ => break,
+                }
+            }
+            assert_eq!(places, usize::from(label == "cup" && jaw == 0.012));
         }
     }
 

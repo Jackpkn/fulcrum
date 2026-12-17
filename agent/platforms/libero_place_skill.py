@@ -95,6 +95,7 @@ def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, A
                 for lbl, meta in adapter._tags.items()
             },
             "held_label": adapter._held_label,
+            "held_bottom_below_ee_m": adapter._held_bottom_below_ee,
             "camera_axes_xy": [[float(v) for v in right_u], [float(v) for v in front_u]],
             "args": args,
         },

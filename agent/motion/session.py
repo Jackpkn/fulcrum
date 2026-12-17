@@ -32,6 +32,7 @@ class MotionSession:
     def __init__(self, adapter, memory=None):
         self.a = adapter
         self.size = adapter._cam_size
+        self.resume_label = None
         self.preview = None
         self.trace = []
         self.db = sqlite3.connect(str(memory or ":memory:"))
@@ -296,14 +297,31 @@ class MotionSession:
             self.record["execution_s"] = round(time.monotonic() - started, 4)
             a._motion_session = None
             self.limit = None
+        fault = result.get("fault")
+        if (name in ("carry", "insert") and not result.get("ok")
+                and isinstance(fault, dict)
+                and fault.get("kind") in {"SweptCollision", "UnreachablePose", "WristSweptCollision"}
+                and getattr(a, "_held_label", None) == args.get("label")):
+            self.resume_label = args["label"]
         self.record["result"] = result
         return result
 
     def _execute(self, name, args):
         a = self.a
+        ticket, self.resume_label = self.resume_label, None
         src = a._tags.get(args.get("label") or args.get("handle_label"))
         dst = a._tags.get(args.get("target_label"))
         require(src is not None, "TrackingLost")
+        if name == "resume_place":
+            require(ticket and ticket == args["label"] == a._held_label
+                    and src.get("visibility") == "HeldByGripper", "GripUnconfirmed")
+            require(dst and dst.get("visibility") == "Visible", "TrackingLost")
+            require(self.reference is None and not src.get("fragile")
+                    and a._gripper_cmd > 0 and a._held_initial_jaw_w > 0
+                    and not a._is_mid_transit_slip(), "GripUnconfirmed")
+            proposal = self.setup(src, dst, args.get("via", []))
+            return a.execute_skill("carry", dict(label=ticket, target_label=args["target_label"],
+                                                  _resume=True, _proposal=proposal, max_retries=0))
         if name == "inspect":
             return self.inspect(src)
         require(src.get("visibility", "Visible") == "Visible", "TrackingLost")

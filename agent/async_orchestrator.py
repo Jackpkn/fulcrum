@@ -255,6 +255,8 @@ class EventDrivenAsyncOrchestrator:
         of its goal relations verified): that is relabel-and-rehandle. While its goal is unmet, or after its
         op faulted, a re-tag is the planner correcting the tracker and is allowed."""
         label = str(item.get("label", ""))
+        if label and label == (self._latest_world.get("gripper_state") or {}).get("held_label"):
+            return "held payload cannot be rebound"
         if item.get("cluster_id") is None or label in self._faulted_labels:
             return None
         mine = [
@@ -457,6 +459,9 @@ class EventDrivenAsyncOrchestrator:
                 new_pending, snapshot_world, completed_since
             )
             self._reconciled_plans += 1
+            if self._lookahead and holding and reply.get("done") and not incoming:
+                self._reports.append("STOPPED: no further motion requested while holding")
+                self._planner_done = True
             if bool(reply.get("done", False)) and not holding and not self._pending:
                 self._planner_done = self._accept_done_locked(
                     self._latest_world or snapshot_world

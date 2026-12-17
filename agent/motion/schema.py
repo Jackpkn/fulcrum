@@ -2,6 +2,11 @@
 import math
 
 GUIDE = """
+When tagging by cluster_id also supply confirm_box=[left,top,right,bottom] from the
+image independently of the badge. A conflicting projection requires a fresh decision.
+If a transfer was blocked before release and HOLDING still names its payload,
+use resume_place with the held label, visible target_label and revised via.
+Never relabel the payload. One attempt only. Return done if recovery is infeasible.
 Use handling="fragile" on delicate carries. Relocate obstructions with relocate(label,surface_uv) only on clear observed support.
 Motion mode supersedes the examples above. Return strict JSON only. Tag all relevant objects on the first view.
 Plan motion for each carry or insert. Use named objects, no start_xyz. Add "via" inside args:
@@ -23,6 +28,7 @@ ordered programs with "more":false. Do not duplicate a failed motion without cha
 """
 
 FIELDS = {
+    "resume_place": "label target_label via",
     "relocate": "label surface_uv rim_dir_xy grasp_mode handling",
     "carry": "label target_label handling relation via grasp_uv pick_yaw_rad rim_dir_xy grasp_mode wrist_servo approach_dir",
     "insert": "label target_label handling via grasp_uv pick_yaw_rad rim_dir_xy grasp_mode wrist_servo approach_dir spiral_search",
@@ -108,11 +114,11 @@ def validate(reply, size):
             label(a.get("handle_label" if name == "pull_articulated" else "label")),
             "MissingLabel",
         )
-        if name in ("inspect", "preview"):
+        if name in ("inspect", "preview", "resume_place"):
             require(
                 len(ops) == 1 and not reply.get("more"), "ObservationMustStandAlone"
             )
-        if name in ("carry", "insert", "preview"):
+        if name in ("carry", "insert", "preview", "resume_place"):
             require(
                 label(a.get("target_label")) and a["label"] != a["target_label"],
                 "MissingDestination",
@@ -180,4 +186,21 @@ def validate(reply, size):
                 in ("rim", "handle", "center", "ridge", "spine", "plate_scoop"),
                 "InvalidGrasp",
             )
+    return reply
+
+
+def confirm_bindings(reply, world, size):
+    """Require agreement when the planner supplies independent image bounds."""
+    for tag in reply.get("tags", []):
+        if "confirm_box" not in tag:
+            continue
+        box = tag["confirm_box"]
+        require(vec(box, 4) and "box_uv" not in tag and type(tag.get("cluster_id")) is int
+                and 0 <= box[0] < box[2] <= size and 0 <= box[1] < box[3] <= size,
+                "InvalidConfirmation")
+        matches = [c.get("pixel_uv") for c in world.get("clusters", [])
+                   if c.get("cluster_id") == tag["cluster_id"]]
+        require(len(matches) == 1 and vec(matches[0], 2)
+                and all(box[i] <= matches[0][i] < box[i+2] for i in range(2)),
+                "BindingConflict " + tag["label"])
     return reply

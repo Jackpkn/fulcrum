@@ -282,7 +282,8 @@ def run_episode(
         if session:
             call_log.append(dict(provider.last_usage, wall_s=round(time.monotonic()-t_v0,3)))
             try:
-                return validate(reply, session.size)
+                from agent.motion.schema import confirm_bindings
+                return confirm_bindings(validate(reply, session.size), snap_world, session.size)
             except (KeyError, ValueError, TypeError) as exc:
                 return {"rejection":str(exc)[:125]}
         return reply if isinstance(reply, dict) else {}
