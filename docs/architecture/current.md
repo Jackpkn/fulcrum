@@ -7,6 +7,27 @@
 
 ## Resume here
 
+### Disturbance checks · 6b99e3d and 80b5848
+
+The torque executor used to accept excessive upward force as touchdown
+and ignore nonfinite feedback in the reflex check. Both failures reproduced
+before the fix. Seed momentum before movement, check the latest jaw width,
+and prioritize faults. Invalid state or a stalled/skipped synchronous step
+returns EmergencyStop without computing a hold from corrupt samples.
+Joint residuals above actuator ratings catch gross anomalies only.
+A synthetic first-step impulse invisible to the wrist projection tripped
+this check. No human contact threshold or hardware stop was validated.
+
+The dual Panda moving lift now requires distinct depth peaks during
+descent and before pinch. 100 seeded synthetic velocity traces covered
+removal, reappearance, blank, delayed and expired frames. The assumed
+5 mm horizontal gate can refuse occluded valid picks or confuse a substitute.
+71 control, 4 Panda binary, 30 memory and 18 Python Panda tests passed.
+No new LIBERO score or live VLM trial. Next run matched moving lift scenes
+with camera dropouts and target substitutions in simulation. Measure false
+stops, time from disturbance to interruption and residual travel. Check
+the backend watchdog separately before any hardware use.
+
 ### LIBERO 100 · live MCP
 
 [Manifest](../validation/libero100/manifest.json) · [First scores](../validation/libero100/scores.csv)
