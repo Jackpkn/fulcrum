@@ -70,3 +70,17 @@ def test_independent_continuation_requires_stable_tags():
     assert not gate.admit(carry("unknown"), world, .01)
     world["objects"][2]["pos_world"][0] += .05
     assert not gate.admit(carry("b"), world, .01)
+
+
+def test_confirmation_reuses_coordinates_only_within_observation(visual):
+    from agent.motion.schema import confirm_bindings
+
+    world = {"clusters": [{"cluster_id": 2}]}
+    reply = {"tags": [{"label": "dish", "cluster_id": 2, "confirm_box": [1, 1, 8, 8]}]}
+    visual.observe(world)
+    visual.prepare(world, lambda _: {"clusters": [{"cluster_id": 2, "pixel_uv": [4, 5]}]})
+    repeat = visual.prepare(world, lambda _: pytest.fail("unexpected render"))
+    assert confirm_bindings(reply, repeat, 20) == reply
+    visual.observe(world)
+    visual.prepare(world, lambda _: {"clusters": []})
+    assert visual.prepare(world, lambda _: pytest.fail("unexpected render"))["clusters"] == []

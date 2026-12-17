@@ -14,6 +14,7 @@ class VisualEvents:
         self.events = []
         self.key = None
         self.sent = None
+        self.projected_clusters = []
         self.update = _lib().fulcrum_visual_update
         self.update.argtypes = [ct.c_uint32] * 2 + [ct.c_void_p] * 6
         self.update.restype = ct.c_bool
@@ -93,11 +94,13 @@ class VisualEvents:
         uncertain = self.key is None or self.session.preview is not None
         if self.policy(False, False, repeat, uncertain) == 1:
             event["text_reuses"] = event.get("text_reuses", 0) + 1
-            return dict(world, _images_b64=[], _reuse_view=True)
+            return dict(world, clusters=self.projected_clusters, _images_b64=[], _reuse_view=True)
         self.sent = len(self.events)
         event["renders"] = event.get("renders", 0) + 1
+        rendered = render(world)
+        self.projected_clusters = rendered.get("clusters", [])
         return dict(
-            render(world), _change=dict(event) if len(self.events) > 1 else None
+            rendered, _change=dict(event) if len(self.events) > 1 else None
         )
 
     def describe(self, prompt, snap):
