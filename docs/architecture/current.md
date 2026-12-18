@@ -7,6 +7,23 @@
 
 ## Resume here
 
+### Oak cup placement · 231ee6d
+
+Right arm, original oak simulation, hand-selected camera pixels. With the paired
+binaries built as below, run `.venv/bin/python -m scripts.panda.oak_cup benchmarks/oak/cup3 --cup 330 253 --handle 329 290 --box 258 279`.
+Use `scripts.panda.oak_cup_audit benchmarks/oak/cup3` and
+`scripts.panda.oak_video cup3` as Python modules for scoring and HD replay.
+
+The first attempt cup1 placed the cup but brushed the basket. Checking measured
+table space for the opening fingers shifted the release 50 mm farther right
+on cup2. The same saved depth frame was used for both. Cup2 lifted 45.6 mm,
+settled 230.2 mm camera-right of the box with 2.1 mm offset on the other axis,
+and recorded only finger-to-mug robot contacts. 20 targeted tests passed.
+Local videos in benchmarks/oak/wide. These are two trials of one layout.
+Grasp offsets and clearance sizes are heuristic. Next vary handle direction
+and clutter, measuring unintended contact and release drift separately.
+
+
 ### Oak bottle insertion · 3fd635f
 
 Run `.venv/bin/python -m scripts.panda.oak_insert benchmarks/oak/new --cap 281 86 --rim 246 179`
