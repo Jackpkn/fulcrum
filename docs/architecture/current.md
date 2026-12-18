@@ -7,6 +7,26 @@
 
 ## Resume here
 
+### Oak bottle insertion · 3fd635f
+
+Run `.venv/bin/python -m scripts.panda.oak_insert benchmarks/oak/new --cap 281 86 --rim 246 179`
+after building the paired binaries below. Add `--brace` in a separate folder.
+Use `.venv/bin/python -m scripts.panda.oak_review benchmarks/oak/new` for offline video and scoring.
+Tests used the same saved depth frame, manually chosen pixels and original rigid
+models. The pixel arguments were extracted after testing and reproduce the same
+3D measurements. Rust paired IK with Python sequencing, no OMPL or live VLM.
+
+Local trials in benchmarks/oak. First lift1 slipped during transfer. A deeper
+pinch and faster motion in lift2 lifted 184.7 mm but seated only about 23 mm
+into the 155.4 mm jar, supported by walls. The bottle body spans 80.8 mm,
+wider than the modeled neck. Paired1 gripped the rim but the arms collided and
+the bottle fell. Restoring inter-arm preview blocked the conflicting approach
+in paired2 and paired3. Lift3 incorrectly rejected closing on empty pad geometry.
+Using the wider measured or commanded aperture for preview reproduced lift2
+exactly in lift4. No full insertion. The empty workcell preview omits carried
+geometry. Next check size compatibility before grasp and include payload in
+paired clearance. This is a fixed-layout simulation diagnostic only.
+
 ### Oak tabletop · paired reach check at 0bd1c86
 
 Build with `cargo build --release -p fulcrum-control --bin panda_reach -p fulcrum-mujoco --bin panda_model`.
