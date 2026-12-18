@@ -681,10 +681,12 @@ fn bottle_accent_rgba(id: &str, category: &str, body_rgba: [f64; 4]) -> [f64; 4]
         [0.06, 0.24, 0.72, 0.96]
     } else if key.contains("coke") || key.contains("cola") {
         [0.78, 0.10, 0.12, 0.96]
+    } else if body_rgba[0] > body_rgba[1] + 0.08 && body_rgba[0] > body_rgba[2] + 0.08 {
+        [0.78, 0.12, 0.14, 0.96]
     } else if body_rgba[1] > body_rgba[0] && body_rgba[1] >= body_rgba[2] {
         [0.16, 0.64, 0.24, 0.96]
     } else if body_rgba[2] > body_rgba[0] {
-        [0.14, 0.45, 0.85, 0.96]
+        [0.10, 0.36, 0.82, 0.96]
     } else {
         [0.18, 0.58, 0.30, 0.96]
     }

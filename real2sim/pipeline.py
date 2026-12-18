@@ -280,16 +280,12 @@ def _ground_and_depenetrate_objects(objects: list[ObjectSpec], support: SupportS
             if need_hx > hx or need_hy > hy:
                 by_id[parent.id] = replace(parent, shape=replace(parent.shape, half_extents=(need_hx, need_hy, hz)))
 
-    # Step 2: Seat free tabletop objects cleanly onto support top (leaving meshes untouched if already above table).
+    # Step 2: Seat free tabletop objects cleanly onto support top (using exact bounds for meshes too).
     for oid, obj in list(by_id.items()):
         if obj.inside_of is not None:
             continue
-        if obj.shape.kind == "mesh":
-            z_safe = max(obj.pos_xyz[2], support_top + 0.042)
-            by_id[oid] = replace(obj, pos_xyz=(obj.pos_xyz[0], obj.pos_xyz[1], z_safe))
-            continue
         expected_z = support_top + shape_bottom_offset(obj.shape) + 0.0008
-        if abs(obj.pos_xyz[2] - expected_z) < 0.065 or obj.pos_xyz[2] < expected_z:
+        if obj.shape.kind == "mesh" or abs(obj.pos_xyz[2] - expected_z) < 0.08 or obj.pos_xyz[2] < expected_z:
             by_id[oid] = replace(obj, pos_xyz=(obj.pos_xyz[0], obj.pos_xyz[1], expected_z))
 
     # Step 3: Depenetrate sibling free tabletop objects in XY so adjacent items do not clip on frame 0.

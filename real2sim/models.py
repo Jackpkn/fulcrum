@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 import math
+from pathlib import Path
 from typing import Any
 
 
@@ -358,6 +360,28 @@ class DraftObject:
     suggested_articulation: ArticulationSpec | None = None
 
 
+@lru_cache(maxsize=32)
+def obj_mesh_bounds(asset_path: str) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+    """Reads axis-aligned min/max bounds from a Wavefront .obj mesh if present locally."""
+    p = Path(asset_path)
+    if not p.is_file() or p.suffix.lower() != ".obj":
+        return None
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    with p.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith("v "):
+                parts = line.split()
+                if len(parts) >= 4:
+                    xs.append(float(parts[1]))
+                    ys.append(float(parts[2]))
+                    zs.append(float(parts[3]))
+    if not xs:
+        return None
+    return ((min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs)))
+
+
 def shape_bottom_offset(shape: GeomShape) -> float:
     """Vertical distance from body origin down to lowest geometric point."""
     if shape.kind in ("box", "hollow_box") and shape.half_extents is not None:
@@ -370,6 +394,10 @@ def shape_bottom_offset(shape: GeomShape) -> float:
         return float(shape.radius)
     if shape.kind == "capsule" and shape.radius is not None and shape.half_height is not None:
         return float(shape.radius + shape.half_height)
+    if shape.kind == "mesh" and shape.asset_path and shape.scale:
+        bounds = obj_mesh_bounds(shape.asset_path)
+        if bounds is not None:
+            return float(-bounds[0][2] * shape.scale[2])
     return 0.045
 
 
@@ -381,6 +409,12 @@ def shape_xy_radius(shape: GeomShape) -> float:
         return float(shape.radius)
     if shape.kind == "bottle" and shape.body_radius is not None:
         return float(shape.body_radius)
+    if shape.kind == "mesh" and shape.asset_path and shape.scale:
+        bounds = obj_mesh_bounds(shape.asset_path)
+        if bounds is not None:
+            dx = (bounds[1][0] - bounds[0][0]) * shape.scale[0]
+            dy = (bounds[1][1] - bounds[0][1]) * shape.scale[1]
+            return 0.5 * max(dx, dy)
     return 0.055
 
 

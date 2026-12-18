@@ -14,6 +14,7 @@ from real2sim.models import (
     GeomShape,
     ObjectSpec,
     SupportSpec,
+    obj_mesh_bounds,
     shape_bottom_offset,
 )
 
@@ -134,7 +135,7 @@ def _front_fallback_camera_view(
     hx, hy, hz = support.half_extents
     z_top = cz + hz
     # Estimate viewing distance so full support width `2*hy` and edge baskets fit cleanly inside horizontal FOV.
-    cam_dist = max(0.95, (hy * 1.72) * (fx / max(1.0, 0.5 * float(w))))
+    cam_dist = max(0.75, (hy * 1.25) * (fx / max(1.0, 0.5 * float(w))))
     cam_pos = np.array([cx - cam_dist, cy, z_top + 0.34], dtype=np.float64)
     target = np.array([cx, cy, z_top + 0.05], dtype=np.float64)
     forward = target - cam_pos
@@ -254,13 +255,18 @@ def ground_objects_with_masks(
             "wire" in obj.category.lower() or "basket" in obj.category.lower()
         )
         if sampled_rgb is not None and not is_wire_basket:
-            if mat_kind in ("glass", "clear_plastic"):
-                # Keep glass/clear plastic transparent while picking subtle tint if saturated.
+            if mat_kind == "glass":
+                # Clear glass vessels show background wood/wall through walls; keep crisp crystal tint.
+                rgba = (obj.rgba[0], obj.rgba[1], obj.rgba[2], min(obj.rgba[3], 0.30))
+            elif mat_kind == "clear_plastic":
+                bottle_tint = _sample_bottle_accent_rgb(rgb, m) if obj.shape.kind == "bottle" else sampled_rgb
+                tint = bottle_tint if bottle_tint is not None else sampled_rgb
+                # Keep clear plastic transparent while retaining hue so bottle label/cap matches photo.
                 rgba = (
-                    0.5 * obj.rgba[0] + 0.5 * sampled_rgb[0],
-                    0.5 * obj.rgba[1] + 0.5 * sampled_rgb[1],
-                    0.5 * obj.rgba[2] + 0.5 * sampled_rgb[2],
-                    min(obj.rgba[3], 0.36),
+                    0.35 * obj.rgba[0] + 0.65 * tint[0],
+                    0.35 * obj.rgba[1] + 0.65 * tint[1],
+                    0.35 * obj.rgba[2] + 0.65 * tint[2],
+                    min(obj.rgba[3], 0.34),
                 )
             else:
                 rgba = (sampled_rgb[0], sampled_rgb[1], sampled_rgb[2], obj.rgba[3])
@@ -270,10 +276,21 @@ def ground_objects_with_masks(
         v_bot = float(np.percentile(ys, 97))
         u_left = float(np.percentile(xs, 3))
         u_right = float(np.percentile(xs, 97))
-        if mat_kind in ("glass", "clear_plastic") and boxes_norm is not None and i < len(boxes_norm) and boxes_norm[i] is not None:
+        if boxes_norm is not None and i < len(boxes_norm) and boxes_norm[i] is not None:
             bx1, by1, bx2, by2 = boxes_norm[i]  # type: ignore[misc]
-            v_top = min(v_top, by1 * h + 0.02 * (by2 - by1) * h)
-            v_bot = max(v_bot, by2 * h - 0.01 * (by2 - by1) * h)
+            # Anchor full outer bounds cleanly when SAM drops shaded faces, handles, or clear glass walls.
+            span_w = max(1.0, (bx2 - bx1) * w)
+            span_h = max(1.0, (by2 - by1) * h)
+            if mat_kind in ("glass", "clear_plastic"):
+                u_left = min(u_left, bx1 * w + 0.01 * span_w)
+                u_right = max(u_right, bx2 * w - 0.01 * span_w)
+                v_top = min(v_top, by1 * h + 0.01 * span_h)
+                v_bot = max(v_bot, by2 * h - 0.01 * span_h)
+            elif (u_right - u_left) < 0.80 * span_w or (v_bot - v_top) < 0.80 * span_h:
+                u_left = min(u_left, bx1 * w + 0.04 * span_w)
+                u_right = max(u_right, bx2 * w - 0.04 * span_w)
+                v_top = min(v_top, by1 * h + 0.02 * span_h)
+                v_bot = max(v_bot, by2 * h - 0.02 * span_h)
         bot_band = xs[ys >= np.percentile(ys, 90)]
         u_foot = float(np.median(bot_band)) if len(bot_band) > 0 else 0.5 * (u_left + u_right)
 
@@ -290,12 +307,15 @@ def ground_objects_with_masks(
                 p_world = np.array([wx, wy, z_top], dtype=np.float64)
                 depth = max(0.20, float(np.dot(p_world - view.cam_pos, view.cam_forward)))
                 cos_pitch = max(0.35, float(view.cam_up[2]))
-                world_h = ((v_bot - v_top) * depth) / (view.fy * cos_pitch)
+                sin_pitch = math.sqrt(max(0.0, 1.0 - cos_pitch * cos_pitch))
                 world_w = ((u_right - u_left) * depth) / view.fx
+                raw_h = ((v_bot - v_top) * depth) / (view.fy * cos_pitch)
+                # Remove top-face depth foreshortening (~0.75 * world_w * sin_pitch) from elevated view.
+                world_h = max(0.55 * raw_h, raw_h - 0.75 * world_w * sin_pitch)
                 shape = _rescale_analytic_shape(shape, world_w=world_w, world_h=world_h)
 
-        # Keep ground Z synchronized cleanly with new shape height.
-        if obj.inside_of is None and shape.kind != "mesh":
+        # Keep ground Z synchronized cleanly with new shape height (including scaled .obj meshes).
+        if obj.inside_of is None:
             pos_xyz = (pos_xyz[0], pos_xyz[1], z_top + shape_bottom_offset(shape) + 0.0008)
 
         updated[i] = replace(obj, pos_xyz=pos_xyz, shape=shape, rgba=rgba)
@@ -303,12 +323,33 @@ def ground_objects_with_masks(
     return updated
 
 
+def _sample_bottle_accent_rgb(rgb: np.ndarray, mask: np.ndarray) -> tuple[float, float, float] | None:
+    """Finds dominant chromatic label/cap color on transparent bottle masks for matching sleeve/cap tint."""
+    pts = rgb[mask].astype(np.float32)
+    if len(pts) < 20:
+        return None
+    sat = pts.max(axis=1) - pts.min(axis=1)
+    chroma = pts[sat > 38.0]
+    if len(chroma) < 12:
+        return None
+    med = np.median(chroma, axis=0) / 255.0
+    return (float(med[0]), float(med[1]), float(med[2]))
+
+
 def _rescale_analytic_shape(shape: GeomShape, *, world_w: float, world_h: float) -> GeomShape:
-    """Adjusts primitive/bottle/hollow dimensions smoothly from silhouette projection within physical bounds."""
-    if shape.kind == "mesh":
-        return shape
+    """Adjusts primitive/bottle/hollow/mesh dimensions smoothly from silhouette projection within physical bounds."""
     w_clamped = float(np.clip(world_w, 0.028, 0.48))
     h_clamped = float(np.clip(world_h, 0.024, 0.42))
+    if shape.kind == "mesh" and shape.asset_path:
+        bounds = obj_mesh_bounds(shape.asset_path)
+        if bounds is None:
+            return shape
+        dx = max(1e-4, bounds[1][0] - bounds[0][0])
+        dy = max(1e-4, bounds[1][1] - bounds[0][1])
+        dz = max(1e-4, bounds[1][2] - bounds[0][2])
+        s_xy = float(np.clip(w_clamped / max(dx, dy), 0.35, 2.5))
+        s_z = float(np.clip(h_clamped / dz, 0.35, 2.5))
+        return replace(shape, scale=(s_xy, s_xy, s_z))
     if shape.kind == "cylinder":
         return replace(shape, radius=float(np.clip(0.5 * w_clamped, 0.016, 0.16)), half_height=0.5 * h_clamped)
     if shape.kind == "hollow_cylinder":
