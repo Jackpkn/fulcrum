@@ -7,6 +7,26 @@
 
 ## Resume here
 
+### Oak tabletop · paired reach check at 0bd1c86
+
+Build with `cargo build --release -p fulcrum-control --bin panda_reach -p fulcrum-mujoco --bin panda_model`.
+Run `.venv/bin/python -m scripts.panda.oak_reach benchmarks/oak/repeat1` with a new output directory.
+The original oak XML has six free objects and no arms. The wrapper adds two
+fixed-base Panda models with finger grippers. In the first run (local
+`benchmarks/oak/first/reach.mp4` and `results.json`), the Rust paired IK path
+and camera-based preview took 407 ms and 205 ms including process startup for
+jar/mug and box/can respectively. Both hover reaches and both returns settled
+within 0.05 mm of commanded tool targets with no recorded robot contacts.
+The coincident-goal test rejected both arcs at wrist link 6. 19 focused Python
+tests passed. This did not exercise OMPL or object pickup.
+
+Pixel selections were made manually from a fixed overhead view. The single
+depth snapshot has a renderer precision warning and a cropped field of view.
+The preview samples observed surfaces and an empty calibrated workcell. It
+does not certify unseen obstacles. Contact pairs and tool errors are evaluation
+only. Next test a measured grasp and lift, updating depth after interactions.
+
+
 ### Optional native OMPL fallback · 137ff70
 
 The native GlobalPlanner can exhaust its search on a blocked direct segment.
