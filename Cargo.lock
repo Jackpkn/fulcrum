@@ -201,6 +201,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fulcrum-real2sim"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rand",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fulcrum-shm"
 version = "0.1.0"
 dependencies = [
