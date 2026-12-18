@@ -30,7 +30,7 @@ impl SceneCompiler for MujocoXmlCompiler {
         let _ = writeln!(xml, "    <global offwidth=\"1280\" offheight=\"960\"/>");
         let _ = writeln!(
             xml,
-            "    <headlight active=\"1\" ambient=\"0.34 0.34 0.36\" diffuse=\"0.56 0.56 0.56\" specular=\"0.35 0.35 0.35\"/>"
+            "    <headlight active=\"1\" ambient=\"0.26 0.26 0.28\" diffuse=\"0.40 0.40 0.40\" specular=\"0.30 0.30 0.30\"/>"
         );
         let _ = writeln!(xml, "  </visual>");
         let _ = writeln!(xml, "  <asset>");

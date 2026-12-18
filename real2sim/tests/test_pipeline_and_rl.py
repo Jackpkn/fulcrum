@@ -419,3 +419,97 @@ def test_pepsi_bottle_inside_hollow_glass_jar_and_depenetration(tmp_path: Path) 
     assert np.linalg.norm(inner_pos[:2] - jar_pos[:2]) < 0.03
     assert inner_pos[2] > jar_pos[2] - 0.02
     assert outer_pos[2] > 0.48
+
+
+def test_segmentation_projective_grounding_and_mobilesam_onnx(tmp_path: Path) -> None:
+    import base64
+    import io
+    from PIL import Image, ImageDraw
+    from real2sim.vision import GrabCutSegmenter, MobileSamOnnxSegmenter, resolve_mobilesam_paths
+
+    # Create a clean synthetic bench image (tan wood bench + vivid red soda can + blue crate)
+    w, h = 480, 320
+    img = Image.new("RGB", (w, h), (210, 215, 220))
+    draw = ImageDraw.Draw(img)
+    # Trapezoid table polygon matching [front_left, front_right, back_right, back_left]
+    draw.polygon([(30, 300), (450, 300), (400, 145), (80, 145)], fill=(182, 138, 96))
+    # Blue box on left (x=110..190, y=155..235)
+    draw.rectangle((110, 155, 190, 235), fill=(35, 95, 215))
+    # Tall red soda can on right (x=305..355, y=130..250)
+    draw.rectangle((305, 130, 355, 250), fill=(215, 32, 36))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    # VLM intentionally supplies rough placeholder colors/sizes; segmentation must ground true pixel colors & positions!
+    reply = {
+        "scene_name": "seg_bench_test",
+        "table_quad_xy": [[62, 938], [938, 938], [833, 453], [167, 453]],
+        "support": {
+            "name": "table",
+            "center_xyz": [0.5, 0.0, 0.35],
+            "half_extents": [0.40, 0.50, 0.05],
+            "friction": {"min": 0.4, "max": 0.8},
+            "rgba": [0.5, 0.5, 0.5, 1.0],
+        },
+        "objects": [
+            {
+                "id": "blue_crate",
+                "query": "crate",
+                "category": "box",
+                "bbox_xyxy": [220, 470, 405, 745],
+                "pos_xyz": [0.5, 0.0, 0.45],
+                "rgba": [0.5, 0.5, 0.5, 1.0],
+                "movable": True,
+            },
+            {
+                "id": "red_can",
+                "query": "soda can",
+                "category": "can",
+                "bbox_xyxy": [625, 395, 750, 790],
+                "pos_xyz": [0.5, 0.0, 0.46],
+                "rgba": [0.5, 0.5, 0.5, 1.0],
+                "movable": True,
+            },
+        ],
+    }
+
+    # 1. Test GrabCut + PnP + Homography pixel grounding
+    pipe = Real2SimPipeline(
+        VlmSceneExtractor(_StubVlmProvider(reply)),
+        LocalCatalogRetriever(),
+        segmenter=GrabCutSegmenter(),
+    )
+    spec = pipe.build_scene_spec([("cam", b64)])
+    assert pipe.last_segmentation_overlay is not None
+    assert spec.cameras and spec.cameras[0].name == "r2s_preview"
+    # Wood bench sampled RGB should match warm tan (R > B)
+    assert spec.support.rgba[0] > spec.support.rgba[2] + 0.15
+
+    by_id = {o.id: o for o in spec.objects}
+    # Screen-left crate must map to +Y, screen-right can must map to -Y!
+    assert by_id["blue_crate"].pos_xyz[1] > 0.10
+    assert by_id["red_can"].pos_xyz[1] < -0.10
+    # Pixel-sampled RGB must recover blue crate (B > R) and red can (R > B)!
+    assert by_id["blue_crate"].rgba[2] > by_id["blue_crate"].rgba[0] + 0.30
+    assert by_id["red_can"].rgba[0] > by_id["red_can"].rgba[2] + 0.30
+
+    # 2. Verify real MobileSAM ONNX + GroundingDINO-tiny weights when present in HF cache
+    from real2sim.vision import GroundingDinoBoxDetector, resolve_grounding_dino_dir
+
+    try:
+        resolve_mobilesam_paths()
+        resolve_grounding_dino_dir()
+    except FileNotFoundError:
+        pytest.skip("MobileSAM / GroundingDINO cache not present")
+    sam_pipe = Real2SimPipeline(
+        VlmSceneExtractor(_StubVlmProvider(reply)),
+        LocalCatalogRetriever(),
+        segmenter=MobileSamOnnxSegmenter(),
+        detector=GroundingDinoBoxDetector(),
+    )
+    sam_spec = sam_pipe.build_scene_spec([("cam", b64)])
+    assert len(sam_pipe.last_masks) == 2
+    assert all(m is not None and int(np.count_nonzero(m)) > 300 for m in sam_pipe.last_masks)
+    assert sam_spec.cameras and sam_spec.cameras[0].name == "r2s_preview"

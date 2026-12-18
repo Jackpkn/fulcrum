@@ -2,9 +2,40 @@
 
 from __future__ import annotations
 
-from typing import Protocol, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol, Sequence
 
 from real2sim.models import DraftObject, DraftScene, RetrievedAsset, SceneSpec
+
+if TYPE_CHECKING:
+    import numpy as np
+
+
+@dataclass(frozen=True)
+class DetectedBox2D:
+    label: str
+    score: float
+    box_norm_xyxy: tuple[float, float, float, float]
+
+
+class BoxDetector(Protocol):
+    """Detects pixel-tight normalized [0, 1] bounding boxes from text object queries."""
+
+    def detect_boxes(
+        self,
+        rgb: np.ndarray,
+        queries: Sequence[str],
+    ) -> list[DetectedBox2D]: ...
+
+
+class PixelSegmenter(Protocol):
+    """Segments 2D bounding boxes on an RGB frame into per-object boolean foreground masks."""
+
+    def segment_boxes(
+        self,
+        rgb: np.ndarray,
+        boxes_xyxy: Sequence[tuple[float, float, float, float]],
+    ) -> list[np.ndarray]: ...
 
 
 class SceneExtractor(Protocol):

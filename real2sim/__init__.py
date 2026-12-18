@@ -19,7 +19,12 @@ from real2sim.native_bridge import NativeLibrary, NativeSceneCompiler, NativeVec
 from real2sim.pipeline import MissingAssetPriorError, Real2SimPipeline
 from real2sim.retrieval import ChainedAssetRetriever, LocalCatalogRetriever, OpenFoodFactsRetriever
 from real2sim.rl import ReachGoalTask, Real2SimGymEnv, Real2SimVecEnv
-from real2sim.vision import VlmSceneExtractor
+from real2sim.vision import (
+    GrabCutSegmenter,
+    GroundingDinoBoxDetector,
+    MobileSamOnnxSegmenter,
+    VlmSceneExtractor,
+)
 
 __all__ = [
     "ArticulationSpec",
@@ -28,10 +33,13 @@ __all__ = [
     "DraftObject",
     "DraftScene",
     "GeomShape",
+    "GrabCutSegmenter",
     "GripperProbeSpec",
+    "GroundingDinoBoxDetector",
     "Interval",
     "LocalCatalogRetriever",
     "MissingAssetPriorError",
+    "MobileSamOnnxSegmenter",
     "NativeLibrary",
     "NativeSceneCompiler",
     "NativeVecPool",

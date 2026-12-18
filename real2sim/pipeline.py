@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import replace
+import io
 import math
 from typing import Sequence
 
-from real2sim.interfaces import AssetRetriever, SceneCompiler, SceneExtractor
+import numpy as np
+from PIL import Image
+
+from real2sim.interfaces import AssetRetriever, BoxDetector, PixelSegmenter, SceneCompiler, SceneExtractor
 from real2sim.models import (
     DraftObject,
     DraftScene,
@@ -19,6 +24,13 @@ from real2sim.models import (
 )
 from real2sim.native_bridge import NativeSceneCompiler
 from real2sim.rl.gym_env import ReachGoalTask, Real2SimVecEnv
+from real2sim.vision.detector import concise_detection_queries, match_detected_box
+from real2sim.vision.geometry_grounder import (
+    fit_table_camera_and_homography,
+    ground_objects_with_masks,
+    render_segmentation_overlay,
+    sample_table_rgba,
+)
 
 
 class MissingAssetPriorError(ValueError):
@@ -33,23 +45,109 @@ class Real2SimPipeline:
         extractor: SceneExtractor,
         retriever: AssetRetriever,
         compiler: SceneCompiler | None = None,
+        segmenter: PixelSegmenter | None = None,
+        detector: BoxDetector | None = None,
     ) -> None:
         self._extractor = extractor
         self._retriever = retriever
         self._compiler = compiler or NativeSceneCompiler()
+        self._segmenter = segmenter
+        self._detector = detector
+        self.last_segmentation_overlay: np.ndarray | None = None
+        self.last_masks: list[np.ndarray | None] = []
+        self.last_detection_report: dict[str, object] = {}
 
     def build_scene_spec(self, images_b64: Sequence[tuple[str, str]], hint: str = "") -> SceneSpec:
         draft_scene = self._extractor.extract(images_b64=images_b64, hint=hint)
-        return self.ground_draft_scene(draft_scene)
+        primary_rgb = _decode_primary_rgb(images_b64[0][1]) if (images_b64 and self._segmenter is not None) else None
+        return self.ground_draft_scene(draft_scene, primary_rgb=primary_rgb)
 
-    def ground_draft_scene(self, draft: DraftScene) -> SceneSpec:
+    def ground_draft_scene(self, draft: DraftScene, *, primary_rgb: np.ndarray | None = None) -> SceneSpec:
+        self.last_segmentation_overlay = None
+        self.last_masks = []
+        self.last_detection_report = {}
         resolved = [self._resolve_object(item) for item in draft.objects]
-        grounded = _ground_and_depenetrate_objects(resolved, draft.support)
+        support = draft.support
+        cameras = list(draft.cameras)
+
+        if self._segmenter is not None and primary_rgb is not None:
+            h, w = primary_rgb.shape[:2]
+            refined_boxes_norm = [item.bbox_norm_xyxy for item in draft.objects]
+            if self._detector is not None and draft.objects:
+                queries = concise_detection_queries([(d.query, d.category) for d in draft.objects])
+                detections = self._detector.detect_boxes(primary_rgb, queries)
+                used: set[int] = set()
+                matched_map: dict[str, str] = {}
+                draft_by_id = {d.id: i for i, d in enumerate(draft.objects)}
+                # Match container parents first so `inside_of` children can use refined parent boxes.
+                order = sorted(range(len(draft.objects)), key=lambda i: 1 if draft.objects[i].inside_of else 0)
+                for idx in order:
+                    item = draft.objects[idx]
+                    p_box = None
+                    if item.inside_of and item.inside_of in draft_by_id:
+                        p_box = refined_boxes_norm[draft_by_id[item.inside_of]]
+                    matched = match_detected_box(
+                        query=item.query,
+                        category=item.category,
+                        vlm_box_norm=item.bbox_norm_xyxy,
+                        detections=detections,
+                        used_indices=used,
+                        parent_box_norm=p_box,
+                    )
+                    if matched is not None:
+                        det_idx, box_norm = matched
+                        used.add(det_idx)
+                        refined_boxes_norm[idx] = box_norm
+                        matched_map[item.id] = detections[det_idx].label
+                self.last_detection_report = {
+                    "queries": queries,
+                    "raw_detections": [
+                        {"label": d.label, "score": round(d.score, 3), "box": [round(v, 3) for v in d.box_norm_xyxy]}
+                        for d in detections
+                    ],
+                    "matched_objects": matched_map,
+                }
+
+            boxed = [
+                (
+                    i,
+                    (
+                        box_n[0] * w,
+                        box_n[1] * h,
+                        box_n[2] * w,
+                        box_n[3] * h,
+                    ),
+                )
+                for i, box_n in enumerate(refined_boxes_norm)
+                if box_n is not None
+            ]
+            aligned_masks: list[np.ndarray | None] = [None] * len(resolved)
+            if boxed:
+                segs = self._segmenter.segment_boxes(primary_rgb, [b for _, b in boxed])
+                for (idx, _), m in zip(boxed, segs):
+                    aligned_masks[idx] = m
+            valid_masks = [m for m in aligned_masks if m is not None]
+            view = fit_table_camera_and_homography((h, w), support, draft.table_quad_norm)
+            support = replace(
+                support,
+                rgba=sample_table_rgba(primary_rgb, draft.table_quad_norm, valid_masks, support.rgba),
+            )
+            resolved = ground_objects_with_masks(
+                primary_rgb, resolved, aligned_masks, support, view, boxes_norm=refined_boxes_norm
+            )
+            self.last_masks = aligned_masks
+            self.last_segmentation_overlay = render_segmentation_overlay(
+                primary_rgb, resolved, aligned_masks, draft.table_quad_norm
+            )
+            if view.camera is not None:
+                cameras = [view.camera, *(c for c in cameras if c.name != view.camera.name)]
+
+        grounded = _ground_and_depenetrate_objects(resolved, support)
         spec = SceneSpec(
             scene_name=draft.scene_name,
-            support=draft.support,
+            support=support,
             objects=grounded,
-            cameras=list(draft.cameras),
+            cameras=cameras,
             gripper_probe=draft.gripper_probe,
         )
         # Validate immediately through the Rust/MuJoCo compiler (zero silent failures).
@@ -106,6 +204,12 @@ class Real2SimPipeline:
             articulation=draft.suggested_articulation,
             source_note="vision_extracted",
         )
+
+
+def _decode_primary_rgb(img_b64: str) -> np.ndarray:
+    raw = base64.b64decode(img_b64)
+    with Image.open(io.BytesIO(raw)) as im:
+        return np.asarray(im.convert("RGB"), dtype=np.uint8)
 
 
 def _merge_measured_dimensions(suggested: GeomShape | None, catalog_shape: GeomShape) -> GeomShape:

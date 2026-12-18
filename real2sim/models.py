@@ -354,6 +354,7 @@ class DraftObject:
     suggested_physics: PhysicsBand | None = None
     suggested_material: OpticalMaterial | None = None
     inside_of: str | None = None
+    bbox_norm_xyxy: tuple[float, float, float, float] | None = None
     suggested_articulation: ArticulationSpec | None = None
 
 
@@ -388,6 +389,7 @@ class DraftScene:
     scene_name: str
     support: SupportSpec
     objects: list[DraftObject]
+    table_quad_norm: tuple[tuple[float, float], ...] | None = None
     cameras: list[CameraSpec] = field(default_factory=list)
     gripper_probe: GripperProbeSpec | None = None
 

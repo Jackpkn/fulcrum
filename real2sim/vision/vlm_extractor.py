@@ -22,6 +22,7 @@ _SYSTEM_PROMPT = """You are a Real-to-Simulation physics scene parser.
 Inspect the provided image(s) and return ONE valid JSON object only (no extra prose) matching:
 {
   "scene_name": "<ascii_identifier>",
+  "table_quad_xy": [[x_fl, y_fl], [x_fr, y_fr], [x_br, y_br], [x_bl, y_bl]],
   "support": {
     "name": "table",
     "center_xyz": [0.5, 0.0, 0.35],
@@ -34,6 +35,7 @@ Inspect the provided image(s) and return ONE valid JSON object only (no extra pr
       "id": "<unique_ascii_id>",
       "query": "<specific product/object name for catalog or web lookup>",
       "category": "<object category>",
+      "bbox_xyxy": [xmin, ymin, xmax, ymax],
       "pos_xyz": [x, y, z],
       "rgba": [r, g, b, a],
       "movable": true,
@@ -45,6 +47,9 @@ Inspect the provided image(s) and return ONE valid JSON object only (no extra pr
     }
   ]
 }
+2D Image Annotation Rules (0..1000 normalized pixels, [0,0]=top-left, [1000,1000]=bottom-right):
+- "table_quad_xy": 4 visible tabletop corners in order [front-left, front-right, back-right, back-left] (where the support surface meets its front edge and back edge).
+- "bbox_xyxy": tight 2D bounding box [xmin, ymin, xmax, ymax] around each foreground object for SAM pixel segmentation.
 Camera & World Coordinate Convention (right-handed, meters):
 - The camera views the workbench from -X looking toward +X.
 - Therefore LEFT in the image = POSITIVE Y (+y), RIGHT in the image = NEGATIVE Y (-y).
@@ -102,6 +107,7 @@ def parse_draft_scene(raw: dict[str, Any]) -> DraftScene:
         physics = PhysicsBand.from_dict(item["physics"]) if item.get("physics") else None
         mat = OpticalMaterial.from_dict(item["material"]) if item.get("material") else None
         art = _parse_articulation(item["articulation"]) if item.get("articulation") else None
+        bbox = _norm_bbox_xyxy(item.get("bbox_xyxy"))
         objects.append(
             DraftObject(
                 id=str(item["id"]),
@@ -114,9 +120,12 @@ def parse_draft_scene(raw: dict[str, Any]) -> DraftScene:
                 suggested_physics=physics,
                 suggested_material=mat,
                 inside_of=str(item["inside_of"]) if item.get("inside_of") else None,
+                bbox_norm_xyxy=bbox,
                 suggested_articulation=art,
             )
         )
+
+    table_quad = _norm_quad(raw.get("table_quad_xy"))
 
     probe = None
     if raw.get("gripper_probe"):
@@ -132,6 +141,7 @@ def parse_draft_scene(raw: dict[str, Any]) -> DraftScene:
         scene_name=str(raw["scene_name"]),
         support=support,
         objects=objects,
+        table_quad_norm=table_quad,
         gripper_probe=probe,
     )
 
@@ -165,3 +175,33 @@ def _vec4(vals: Any, name: str) -> tuple[float, float, float, float]:
     if len(seq) != 4:
         raise ValueError(f"{name} must have length 4")
     return (float(seq[0]), float(seq[1]), float(seq[2]), float(seq[3]))
+
+
+def _norm_coord_pair(x: float, y: float) -> tuple[float, float]:
+    scale = 1000.0 if (x > 1.0 or y > 1.0) else 1.0
+    return (
+        max(0.0, min(1.0, float(x) / scale)),
+        max(0.0, min(1.0, float(y) / scale)),
+    )
+
+
+def _norm_bbox_xyxy(vals: Any) -> tuple[float, float, float, float] | None:
+    if not vals:
+        return None
+    seq = [float(v) for v in vals]
+    if len(seq) != 4:
+        return None
+    scale = 1000.0 if max(seq) > 1.0 else 1.0
+    x1, y1, x2, y2 = (max(0.0, min(1.0, v / scale)) for v in seq)
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return (x1, y1, x2, y2)
+
+
+def _norm_quad(vals: Any) -> tuple[tuple[float, float], ...] | None:
+    if not vals:
+        return None
+    pts = list(vals)
+    if len(pts) != 4:
+        return None
+    return tuple(_norm_coord_pair(float(p[0]), float(p[1])) for p in pts)

@@ -35,11 +35,19 @@ _BUILTIN_CATALOG: tuple[_CatalogEntry, ...] = (
     # Open hollow containers first so baskets/trays/jars never collapse into solid blocks.
     _CatalogEntry(
         canonical_name="wire_basket",
-        keywords=("wire basket", "mesh basket", "basket", "storage tray", "tray", "bin", "crate"),
+        keywords=("wire basket", "mesh basket", "basket"),
         shape=GeomShape(kind="hollow_box", half_extents=(0.11, 0.13, 0.045), wall_thickness=0.008),
         physics=PhysicsBand(mass_kg=Interval(0.25, 0.85), friction=Interval(0.35, 0.78), pose_jitter_xy_m=0.01, yaw_jitter_rad=0.2),
         movable=True,
         material=OpticalMaterial(kind="metal", specular=0.80, shininess=0.75),
+    ),
+    _CatalogEntry(
+        canonical_name="storage_crate",
+        keywords=("storage tray", "tray", "bin", "crate"),
+        shape=GeomShape(kind="hollow_box", half_extents=(0.11, 0.13, 0.045), wall_thickness=0.008),
+        physics=PhysicsBand(mass_kg=Interval(0.25, 0.85), friction=Interval(0.38, 0.78), pose_jitter_xy_m=0.01, yaw_jitter_rad=0.2),
+        movable=True,
+        material=OpticalMaterial(kind="opaque", specular=0.45, shininess=0.45),
     ),
     _CatalogEntry(
         canonical_name="glass_jar",
