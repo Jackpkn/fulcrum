@@ -7,6 +7,27 @@
 
 ## Resume here
 
+### Optional native OMPL fallback · 137ff70
+
+The native GlobalPlanner can exhaust its search on a blocked direct segment.
+Build with feature `ompl` and explicitly call `GlobalPlanner::set_ompl_budget`
+with a nonzero Duration to add a single-threaded OMPL RRTConnect search
+after native exhaustion. Default is off. The budget covers additional search,
+not a hard end-to-end deadline. No ROS, MoveIt or VAMP. Tested on Apple Silicon
+with Homebrew OMPL 2.0.3 (`brew install ompl`, or set OMPL_PREFIX to a compatible
+installation). The Rust scene, held volume and verifier are reused for candidate
+checks and returned edges. This does not change the LIBERO waypoint adapter.
+
+`cargo test -p fulcrum-mujoco --features ompl --test ompl_fallback --test safety_certification`
+passed three checks. A simulated palm obstruction forced a detour with native
+search iterations set to zero. A point at the tool reference alone did not block
+the goal, so the fixture now verifies the obstacle actually intersects the palm.
+No physical execution. `cargo test -p fulcrum-control --lib` passed 77 checks.
+
+Next compare native-only and OMPL-only detours on matched blocked reaches,
+with equal time budgets and repeated seeds. Measure verified paths, planning
+time and contact-free execution before enabling any fallback by default.
+
 ### Transfer review · selected known layouts
 
 [Results by revision](../validation/libero100/transfer-review.csv). Local gallery
