@@ -40,7 +40,8 @@ def scan(m, d, out):
 
 
 class Trial:
-    def __init__(self, m, d, out):
+    def __init__(self, m, d, out, active=0):
+        self.active = active
         self.m, self.d, self.out = m, d, out
         self.calibration = chains(m)
         # Use the calibrated empty workcell for inter-arm and bench checks only.
@@ -70,8 +71,8 @@ class Trial:
             [
                 phase,
                 float(d.time),
-                *sample(d)["contact"][0],
-                *d.sensordata[7:9].tolist(),
+                *sample(d)["contact"][self.active],
+                *d.sensordata[:-22].reshape(2, -1)[self.active, 7:9].tolist(),
             ]
         )
 
@@ -102,25 +103,29 @@ class Trial:
 
     def move(self, name, target, gap, speed=0.19, settle=18, guard=False):
         path = self.plan(sample(self.d)["q"], target, speed, gap, name)
-        force = sample(self.d)["axial"][0]
+        force = sample(self.d)["axial"][self.active]
         for k, q in enumerate(path + [path[-1]] * settle):
             self.step(name, q, gap)
             obs = sample(self.d)
-            if name in ("Lift", "Transfer", "Lower") and min(obs["contact"][0]) < 0.05:
+            if (
+                name in ("Lift", "Transfer", "Lower")
+                and min(obs["contact"][self.active]) < 0.05
+            ):
                 raise RuntimeError("pad contact lost during " + name)
-            if guard and k > 8 and abs(obs["axial"][0] - force) > 3:
+            if guard and k > 8 and abs(obs["axial"][self.active] - force) > 3:
                 print("load stop", name, k, flush=True)
                 break
             if (
                 name in ("Lift", "Transfer", "Lower")
-                and sum(self.d.sensordata[7:9]) < 0.009
+                and sum(self.d.sensordata[:-22].reshape(2, -1)[self.active, 7:9])
+                < 0.009
             ):
                 raise RuntimeError("lost pinch during " + name)
         print(
             name,
-            np.round(self.d.site("left_ee_tip").xpos, 4),
-            np.round(self.d.sensordata[7:11], 3),
-            round(obs["axial"][0], 2),
+            np.round(self.d.site(SIDES[self.active] + "_ee_tip").xpos, 4),
+            np.round(self.d.sensordata[:-22].reshape(2, -1)[self.active, 7:11], 3),
+            round(obs["axial"][self.active], 2),
             flush=True,
         )
         self.targets = np.array([self.d.site(s + "_ee_tip").xpos for s in SIDES])

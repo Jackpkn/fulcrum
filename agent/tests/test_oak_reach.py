@@ -28,3 +28,18 @@ def test_pair_reach_and_wrist_conflict():
     assert all(np.ptp(np.array(path)[:, i], axis=0).max() > 0.02 for i in range(2))
     path, fault = plan(preview, q, [[0.0, 0.0, 0.23]] * 2, 0)
     assert not path and "left_" in fault and "right_" in fault
+
+
+def test_open_finger_clearance_moves_destination_past_obstacle():
+    from scripts.panda.oak_cup import select_destination, HEIGHT, F
+
+    depth = np.full((480, 640), HEIGHT)
+    anchor = np.array([-0.10, 0, 0.08])
+    grip = np.array([0, -0.05, 0])
+    first = select_destination(depth, anchor, grip)
+    depth[round(239.5 + 0.09 * F / 1.15), round(319.5 + first[0] * F / 1.15)] = 1.15
+    second = select_destination(depth, anchor, grip)
+    assert second[0] > first[0] + 0.025
+    assert second[1] == anchor[1]
+    with pytest.raises(RuntimeError, match="No visible"):
+        select_destination(np.full_like(depth, 1.0), anchor, grip)
