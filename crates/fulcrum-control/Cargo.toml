@@ -12,3 +12,9 @@ nalgebra = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[features]
+ompl = ["dep:cc"]
+
+[build-dependencies]
+cc = { workspace = true, optional = true }

@@ -9,7 +9,12 @@ use fulcrum_types::{MotionConfig, SafetyFault, SpatialConfig};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
+#[cfg(feature = "ompl")]
+mod ompl;
+
 pub struct GlobalPlanner {
+    #[cfg(feature = "ompl")]
+    ompl_budget: std::time::Duration,
     rng: SmallRng,
     obstacles: ObstacleSet,
 }
@@ -27,8 +32,16 @@ impl GlobalPlanner {
     pub fn new(seed: u64) -> Self {
         Self {
             rng: SmallRng::seed_from_u64(seed),
+            #[cfg(feature = "ompl")]
+            ompl_budget: std::time::Duration::ZERO,
             obstacles: ObstacleSet::with_capacity(4096),
         }
+    }
+
+    /// Extra search time after native search exhaustion. Zero disables the fallback.
+    #[cfg(feature = "ompl")]
+    pub fn set_ompl_budget(&mut self, budget: std::time::Duration) {
+        self.ompl_budget = budget;
     }
 
     /// Damped-least-squares IK from a single seed with null-space joint-centering.
@@ -274,6 +287,28 @@ impl GlobalPlanner {
                         motion.rrt_shortcut_iters,
                     ));
                 }
+            }
+        }
+        #[cfg(feature = "ompl")]
+        if !self.ompl_budget.is_zero() {
+            let path = ompl::solve(
+                &spec.q_min,
+                &spec.q_max,
+                q_start,
+                q_goal,
+                step,
+                self.ompl_budget,
+                |a, b| match b {
+                    Some(end) => verifier
+                        .verify_segment(backend, a, end, obs, held, spatial)
+                        .is_ok(),
+                    None => verifier
+                        .check_config(backend, a, obs, held, spatial)
+                        .is_ok(),
+                },
+            );
+            if let Some(path) = path {
+                return Ok(path);
             }
         }
         // Report the concrete blocking contact of the direct motion so BlockerAnalyzer can attribute it.
