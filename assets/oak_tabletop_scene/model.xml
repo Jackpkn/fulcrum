@@ -1,0 +1,276 @@
+<mujoco model="oak_tabletop_scene">
+  <compiler angle="radian" meshdir="meshes" texturedir="textures" autolimits="true"/>
+
+  <option integrator="implicitfast" timestep="0.002"/>
+
+  <visual>
+    <global offwidth="1920" offheight="1080" fovy="13.5"/>
+    <quality shadowsize="4096" numslices="64" numstacks="32"/>
+    <headlight diffuse="0.32 0.32 0.32" ambient="0.18 0.18 0.18" specular="0.25 0.25 0.25"/>
+    <map znear="0.02" zfar="25"/>
+  </visual>
+
+  <default>
+    <default class="visual">
+      <geom group="2" type="mesh" contype="0" conaffinity="0" density="0" mass="0"/>
+    </default>
+    <default class="collision">
+      <geom group="3" type="mesh" contype="1" conaffinity="1" condim="4"
+            friction="0.7 0.02 0.005" solref="0.004 1" solimp="0.95 0.99 0.001"
+            margin="0" rgba="0.25 0.75 0.45 0.45"/>
+    </default>
+  </default>
+
+  <asset>
+    <texture name="studio_skybox" type="skybox" builtin="gradient"
+             rgb1="0.99 0.99 0.99" rgb2="0.97 0.97 0.97" width="128" height="256"/>
+
+    <texture name="studio_ibl_tex" type="cube" file="studio_ibl.png" gridsize="6 1" gridlayout="RLUDFB" colorspace="linear"/>
+
+    <texture name="oak_basecolor" type="2d" file="oak_tabletop_basecolor.png" colorspace="sRGB"/>
+    <texture name="oak_normal" type="2d" file="oak_tabletop_normal.png" colorspace="linear"/>
+    <texture name="oak_roughness" type="2d" file="oak_tabletop_roughness.png" colorspace="linear"/>
+    <material name="oak_wood_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.35">
+      <layer texture="oak_basecolor" role="rgb"/>
+      <layer texture="oak_normal" role="normal"/>
+      <layer texture="oak_roughness" role="roughness"/>
+    </material>
+
+    <texture name="pepsi_label_basecolor" type="2d" file="pepsi_label_basecolor.png" colorspace="sRGB"/>
+    <texture name="pepsi_label_roughness" type="2d" file="pepsi_label_roughness.png" colorspace="linear"/>
+    <material name="pepsi_label_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.60">
+      <layer texture="pepsi_label_basecolor" role="rgb"/>
+      <layer texture="pepsi_label_roughness" role="roughness"/>
+    </material>
+
+    <material name="pepsi_pet_mat" rgba="0.04 0.05 0.06 0.13" metallic="0.04" roughness="0.015" specular="1.0"/>
+    <material name="pepsi_cola_mat" rgba="0.060 0.016 0.003 1.0" metallic="0.0" roughness="0.025" specular="0.98"/>
+    <material name="pepsi_cap_mat" rgba="0.035 0.27 0.66 1.0" metallic="0.0" roughness="0.22" specular="0.65"/>
+
+    <texture name="glass_jar_basecolor" type="2d" file="glass_jar_basecolor.png" colorspace="sRGB"/>
+    <texture name="glass_jar_roughness" type="2d" file="glass_jar_roughness.png" colorspace="linear"/>
+    <material name="clear_glass_mat" rgba="1 1 1 0.26" metallic="0.10" roughness="1.0" specular="1.0">
+      <layer texture="glass_jar_basecolor" role="rgb"/>
+      <layer texture="glass_jar_roughness" role="roughness"/>
+    </material>
+
+    <texture name="terracotta_basecolor" type="2d" file="terracotta_basecolor.png" colorspace="sRGB"/>
+    <texture name="terracotta_normal" type="2d" file="terracotta_normal.png" colorspace="linear"/>
+    <texture name="terracotta_roughness" type="2d" file="terracotta_roughness.png" colorspace="linear"/>
+    <material name="terracotta_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.28">
+      <layer texture="terracotta_basecolor" role="rgb"/>
+      <layer texture="terracotta_normal" role="normal"/>
+      <layer texture="terracotta_roughness" role="roughness"/>
+    </material>
+
+    <texture name="cardboard_basecolor" type="2d" file="cardboard_basecolor.png" colorspace="sRGB"/>
+    <texture name="cardboard_normal" type="2d" file="cardboard_normal.png" colorspace="linear"/>
+    <texture name="cardboard_roughness" type="2d" file="cardboard_roughness.png" colorspace="linear"/>
+    <material name="cardboard_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.25">
+      <layer texture="cardboard_basecolor" role="rgb"/>
+      <layer texture="cardboard_normal" role="normal"/>
+      <layer texture="cardboard_roughness" role="roughness"/>
+    </material>
+
+    <material name="chrome_wire_mat" rgba="0.86 0.88 0.90 1.0" metallic="0.96" roughness="0.11" specular="1.0"/>
+
+    <texture name="red_can_basecolor" type="2d" file="red_can_basecolor.png" colorspace="sRGB"/>
+    <texture name="red_can_roughness" type="2d" file="red_can_roughness.png" colorspace="linear"/>
+    <material name="red_can_mat" rgba="1 1 1 1" metallic="0.22" roughness="1.0" specular="0.98">
+      <layer texture="red_can_basecolor" role="rgb"/>
+      <layer texture="red_can_roughness" role="roughness"/>
+    </material>
+    <material name="aluminum_mat" rgba="0.82 0.82 0.81 1.0" metallic="0.88" roughness="0.22" specular="0.90"/>
+
+    <mesh name="oak_tabletop_vis" file="oak_tabletop_vis.obj"/>
+    <mesh name="pepsi_bottle_pet_vis" file="pepsi_bottle_pet_vis.obj" inertia="shell"/>
+    <mesh name="pepsi_cola_vis" file="pepsi_cola_vis.obj"/>
+    <mesh name="pepsi_label_vis" file="pepsi_label_vis.obj" inertia="shell"/>
+    <mesh name="pepsi_cap_vis" file="pepsi_cap_vis.obj"/>
+    <mesh name="clear_glass_jar_vis" file="clear_glass_jar_vis.obj" inertia="shell" scale="0.93 0.93 0.84"/>
+    <mesh name="terracotta_mug_vis" file="terracotta_mug_vis.obj" inertia="shell" scale="0.92 0.92 0.90"/>
+    <mesh name="terracotta_mug_handle_vis" file="terracotta_mug_handle_vis.obj" scale="0.92 0.92 0.90"/>
+    <mesh name="cardboard_cube_box_vis" file="cardboard_cube_box_vis.obj" scale="0.82 0.82 0.82"/>
+    <mesh name="silver_wire_basket_vis" file="silver_wire_basket_vis.obj" inertia="shell" scale="0.80 0.80 0.80"/>
+    <mesh name="red_soda_can_body_vis" file="red_soda_can_body_vis.obj"/>
+    <mesh name="red_soda_can_metal_vis" file="red_soda_can_metal_vis.obj" inertia="shell"/>
+    <mesh name="pepsi_base_col" file="pepsi_base_col.obj" maxhullvert="64"/>
+    <mesh name="pepsi_body_col" file="pepsi_body_col.obj" maxhullvert="64"/>
+    <mesh name="pepsi_shoulder_col" file="pepsi_shoulder_col.obj" maxhullvert="64"/>
+    <mesh name="pepsi_cap_col" file="pepsi_cap_col.obj" maxhullvert="64"/>
+    <mesh name="jar_base_col" file="jar_base_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_00_col" file="jar_wall_00_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_01_col" file="jar_wall_01_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_02_col" file="jar_wall_02_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_03_col" file="jar_wall_03_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_04_col" file="jar_wall_04_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_05_col" file="jar_wall_05_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_06_col" file="jar_wall_06_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_07_col" file="jar_wall_07_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_08_col" file="jar_wall_08_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_09_col" file="jar_wall_09_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_10_col" file="jar_wall_10_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_11_col" file="jar_wall_11_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_12_col" file="jar_wall_12_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_13_col" file="jar_wall_13_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_14_col" file="jar_wall_14_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="jar_wall_15_col" file="jar_wall_15_col.obj" maxhullvert="64" scale="0.93 0.93 0.84"/>
+    <mesh name="mug_base_col" file="mug_base_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_00_col" file="mug_wall_00_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_01_col" file="mug_wall_01_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_02_col" file="mug_wall_02_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_03_col" file="mug_wall_03_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_04_col" file="mug_wall_04_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_05_col" file="mug_wall_05_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_06_col" file="mug_wall_06_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_07_col" file="mug_wall_07_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_08_col" file="mug_wall_08_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_09_col" file="mug_wall_09_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_10_col" file="mug_wall_10_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_11_col" file="mug_wall_11_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_12_col" file="mug_wall_12_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_13_col" file="mug_wall_13_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_14_col" file="mug_wall_14_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_wall_15_col" file="mug_wall_15_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_handle_00_col" file="mug_handle_00_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_handle_01_col" file="mug_handle_01_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_handle_02_col" file="mug_handle_02_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_handle_03_col" file="mug_handle_03_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_handle_04_col" file="mug_handle_04_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="mug_handle_05_col" file="mug_handle_05_col.obj" maxhullvert="64" scale="0.92 0.92 0.90"/>
+    <mesh name="cardboard_cube_box_col" file="cardboard_cube_box_col.obj" maxhullvert="64" scale="0.82 0.82 0.82"/>
+    <mesh name="basket_floor_col" file="basket_floor_col.obj" maxhullvert="64" scale="0.80 0.80 0.80"/>
+    <mesh name="basket_front_col" file="basket_front_col.obj" maxhullvert="64" scale="0.80 0.80 0.80"/>
+    <mesh name="basket_back_col" file="basket_back_col.obj" maxhullvert="64" scale="0.80 0.80 0.80"/>
+    <mesh name="basket_left_col" file="basket_left_col.obj" maxhullvert="64" scale="0.80 0.80 0.80"/>
+    <mesh name="basket_right_col" file="basket_right_col.obj" maxhullvert="64" scale="0.80 0.80 0.80"/>
+    <mesh name="red_can_col" file="red_can_col.obj" maxhullvert="64"/>
+  </asset>
+
+  <custom>
+    <text name="filament.shadows.type" data="pcf"/>
+    <numeric name="filament.shadows.map_size" data="2048"/>
+    <numeric name="filament.ao.enabled" data="1"/>
+    <text name="filament.ao.quality" data="high"/>
+    <text name="filament.cg.tone_mapping" data="aces"/>
+    <numeric name="filament.cg.exposure" data="0.70"/>
+    <numeric name="filament.cg.contrast" data="1.04"/>
+  </custom>
+
+  <worldbody>
+    <camera name="photo_match" pos="-2.0262 0.0 0.9188" xyaxes="0.000000 -1.000000 0.000000 0.403083 0.000000 0.915164" fovy="13.5"/>
+
+    <!-- Filament IBL + soft overhead studio softbox rig matching reference photo -->
+    <light name="studio_ibl" type="image" texture="studio_ibl_tex" intensity="28000"/>
+    <light name="studio_key" type="spot" pos="-0.65 0.58 2.35" dir="0.26 -0.23 -0.94"
+           diffuse="1.00 0.99 0.96" specular="1.00 1.00 1.00" castshadow="true"
+           cutoff="65" bulbradius="0.42" intensity="460000" range="12" attenuation="1 0 0.04"/>
+    <light name="studio_fill" type="directional" dir="0.20 0.55 -0.81"
+           diffuse="0.88 0.90 0.93" castshadow="false" intensity="18000"/>
+    <light name="studio_rim" type="directional" dir="-0.45 -0.35 -0.82"
+           diffuse="0.82 0.83 0.86" castshadow="false" intensity="18000"/>
+
+    <!-- Studio sweep floor underneath oak slab -->
+    <geom name="studio_sweep_floor" type="plane" pos="0 0 -0.0193" size="4 4 0.1"
+          rgba="1.00 1.00 1.00 1.0" contype="0" conaffinity="0" group="1" density="0" mass="0"/>
+
+    <!-- 1. Oak tabletop (static body, top surface at z = 0.000) -->
+    <body name="oak_tabletop" pos="0 0 0">
+      <geom name="oak_tabletop_vis" class="visual" mesh="oak_tabletop_vis" material="oak_wood_mat"/>
+      <geom name="oak_tabletop_col" class="collision" type="box" pos="0 0 -0.0095" size="0.279 0.385 0.0095"
+            friction="0.75 0.02 0.005"/>
+    </body>
+
+    <!-- 2. Pepsi bottle (left, z=0.000) -->
+    <body name="pepsi_bottle" pos="-0.063 0.250 0.000">
+      <freejoint name="pepsi_bottle_free"/>
+      <geom name="pepsi_cola_vis" class="visual" mesh="pepsi_cola_vis" material="pepsi_cola_mat"/>
+      <geom name="pepsi_bottle_pet_vis" class="visual" mesh="pepsi_bottle_pet_vis" material="pepsi_pet_mat"/>
+      <geom name="pepsi_label_vis" class="visual" mesh="pepsi_label_vis" material="pepsi_label_mat"/>
+      <geom name="pepsi_cap_vis" class="visual" mesh="pepsi_cap_vis" material="pepsi_cap_mat"/>
+      <geom name="pepsi_base_col" class="collision" mesh="pepsi_base_col" mass="0.107034"/>
+      <geom name="pepsi_body_col" class="collision" mesh="pepsi_body_col" mass="0.324570"/>
+      <geom name="pepsi_shoulder_col" class="collision" mesh="pepsi_shoulder_col" mass="0.077016"/>
+      <geom name="pepsi_cap_col" class="collision" mesh="pepsi_cap_col" mass="0.011380"/>
+    </body>
+
+    <!-- 3. Clear glass jar (center-left, hollow cavity, z=0.000) -->
+    <body name="clear_glass_jar" pos="-0.130 0.106 0.000">
+      <freejoint name="clear_glass_jar_free"/>
+      <geom name="clear_glass_jar_vis" class="visual" mesh="clear_glass_jar_vis" material="clear_glass_mat"/>
+      <geom name="jar_base_col" class="collision" mesh="jar_base_col" mass="0.039592"/>
+      <geom name="jar_wall_00_col" class="collision" mesh="jar_wall_00_col" mass="0.021275"/>
+      <geom name="jar_wall_01_col" class="collision" mesh="jar_wall_01_col" mass="0.021276"/>
+      <geom name="jar_wall_02_col" class="collision" mesh="jar_wall_02_col" mass="0.021276"/>
+      <geom name="jar_wall_03_col" class="collision" mesh="jar_wall_03_col" mass="0.021275"/>
+      <geom name="jar_wall_04_col" class="collision" mesh="jar_wall_04_col" mass="0.021275"/>
+      <geom name="jar_wall_05_col" class="collision" mesh="jar_wall_05_col" mass="0.021276"/>
+      <geom name="jar_wall_06_col" class="collision" mesh="jar_wall_06_col" mass="0.021276"/>
+      <geom name="jar_wall_07_col" class="collision" mesh="jar_wall_07_col" mass="0.021275"/>
+      <geom name="jar_wall_08_col" class="collision" mesh="jar_wall_08_col" mass="0.021275"/>
+      <geom name="jar_wall_09_col" class="collision" mesh="jar_wall_09_col" mass="0.021276"/>
+      <geom name="jar_wall_10_col" class="collision" mesh="jar_wall_10_col" mass="0.021276"/>
+      <geom name="jar_wall_11_col" class="collision" mesh="jar_wall_11_col" mass="0.021275"/>
+      <geom name="jar_wall_12_col" class="collision" mesh="jar_wall_12_col" mass="0.021275"/>
+      <geom name="jar_wall_13_col" class="collision" mesh="jar_wall_13_col" mass="0.021276"/>
+      <geom name="jar_wall_14_col" class="collision" mesh="jar_wall_14_col" mass="0.021276"/>
+      <geom name="jar_wall_15_col" class="collision" mesh="jar_wall_15_col" mass="0.021275"/>
+    </body>
+
+    <!-- 4. Terracotta mug (center-back, hollow + D-handle, z=0.000) -->
+    <body name="terracotta_mug" pos="0.018 -0.024 0.000">
+      <freejoint name="terracotta_mug_free"/>
+      <geom name="terracotta_mug_vis" class="visual" mesh="terracotta_mug_vis" material="terracotta_mat"/>
+      <geom name="terracotta_mug_handle_vis" class="visual" mesh="terracotta_mug_handle_vis" material="terracotta_mat"/>
+      <geom name="mug_base_col" class="collision" mesh="mug_base_col" mass="0.055308"/>
+      <geom name="mug_wall_00_col" class="collision" mesh="mug_wall_00_col" mass="0.015154"/>
+      <geom name="mug_wall_01_col" class="collision" mesh="mug_wall_01_col" mass="0.015154"/>
+      <geom name="mug_wall_02_col" class="collision" mesh="mug_wall_02_col" mass="0.015154"/>
+      <geom name="mug_wall_03_col" class="collision" mesh="mug_wall_03_col" mass="0.015154"/>
+      <geom name="mug_wall_04_col" class="collision" mesh="mug_wall_04_col" mass="0.015154"/>
+      <geom name="mug_wall_05_col" class="collision" mesh="mug_wall_05_col" mass="0.015154"/>
+      <geom name="mug_wall_06_col" class="collision" mesh="mug_wall_06_col" mass="0.015154"/>
+      <geom name="mug_wall_07_col" class="collision" mesh="mug_wall_07_col" mass="0.015154"/>
+      <geom name="mug_wall_08_col" class="collision" mesh="mug_wall_08_col" mass="0.015154"/>
+      <geom name="mug_wall_09_col" class="collision" mesh="mug_wall_09_col" mass="0.015154"/>
+      <geom name="mug_wall_10_col" class="collision" mesh="mug_wall_10_col" mass="0.015154"/>
+      <geom name="mug_wall_11_col" class="collision" mesh="mug_wall_11_col" mass="0.015154"/>
+      <geom name="mug_wall_12_col" class="collision" mesh="mug_wall_12_col" mass="0.015154"/>
+      <geom name="mug_wall_13_col" class="collision" mesh="mug_wall_13_col" mass="0.015154"/>
+      <geom name="mug_wall_14_col" class="collision" mesh="mug_wall_14_col" mass="0.015154"/>
+      <geom name="mug_wall_15_col" class="collision" mesh="mug_wall_15_col" mass="0.015154"/>
+      <geom name="mug_handle_00_col" class="collision" mesh="mug_handle_00_col" mass="0.006104"/>
+      <geom name="mug_handle_01_col" class="collision" mesh="mug_handle_01_col" mass="0.007006"/>
+      <geom name="mug_handle_02_col" class="collision" mesh="mug_handle_02_col" mass="0.006899"/>
+      <geom name="mug_handle_03_col" class="collision" mesh="mug_handle_03_col" mass="0.007754"/>
+      <geom name="mug_handle_04_col" class="collision" mesh="mug_handle_04_col" mass="0.007892"/>
+      <geom name="mug_handle_05_col" class="collision" mesh="mug_handle_05_col" mass="0.006571"/>
+    </body>
+
+    <!-- 5. Cardboard cube box (center-front, yaw=-41 deg, z=0.000) -->
+    <body name="cardboard_cube_box" pos="-0.116 -0.074 0.000" quat="0.913545 0 0 0.406737">
+      <freejoint name="cardboard_cube_box_free"/>
+      <geom name="cardboard_cube_box_vis" class="visual" mesh="cardboard_cube_box_vis" material="cardboard_mat"/>
+      <geom name="cardboard_cube_box_col" class="collision" mesh="cardboard_cube_box_col" mass="0.180000"/>
+    </body>
+
+    <!-- 6. Silver wire basket (right-back, yaw=-28 deg, z=0.000) -->
+    <body name="silver_wire_basket" pos="-0.036 -0.232 0.000" quat="0.974370 0 0 -0.224951">
+      <freejoint name="silver_wire_basket_free"/>
+      <geom name="silver_wire_basket_vis" class="visual" mesh="silver_wire_basket_vis" material="chrome_wire_mat"/>
+      <geom name="basket_floor_col" class="collision" mesh="basket_floor_col" mass="0.086848"/>
+      <geom name="basket_front_col" class="collision" mesh="basket_front_col" mass="0.093181"/>
+      <geom name="basket_back_col" class="collision" mesh="basket_back_col" mass="0.093181"/>
+      <geom name="basket_left_col" class="collision" mesh="basket_left_col" mass="0.073395"/>
+      <geom name="basket_right_col" class="collision" mesh="basket_right_col" mass="0.073395"/>
+    </body>
+
+    <!-- 7. Red soda can (seated inside silver_wire_basket, z=0.005) -->
+    <body name="red_soda_can" pos="-0.030 -0.238 0.005">
+      <freejoint name="red_soda_can_free"/>
+      <geom name="red_soda_can_body_vis" class="visual" mesh="red_soda_can_body_vis" material="red_can_mat"/>
+      <geom name="red_soda_can_metal_vis" class="visual" mesh="red_soda_can_metal_vis" material="aluminum_mat"/>
+      <geom name="red_can_col" class="collision" mesh="red_can_col" mass="0.370000"/>
+    </body>
+  </worldbody>
+</mujoco>
