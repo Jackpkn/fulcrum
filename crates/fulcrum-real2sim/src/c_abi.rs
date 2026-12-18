@@ -4,8 +4,9 @@ use crate::schema::SceneSpec;
 use crate::vec_env::VecMeta;
 use crate::vec_env::ffi::{
     R2SVecPoolOpaque, r2s_vec_body_id, r2s_vec_create, r2s_vec_destroy, r2s_vec_geom_id,
-    r2s_vec_joint_qpos_adr, r2s_vec_meta, r2s_vec_read_state, r2s_vec_reset, r2s_vec_set_body_mass,
-    r2s_vec_set_body_pose, r2s_vec_set_geom_friction, r2s_vec_set_joint_damping, r2s_vec_step,
+    r2s_vec_joint_qpos_adr, r2s_vec_meta, r2s_vec_read_state, r2s_vec_reset,
+    r2s_vec_set_body_friction, r2s_vec_set_body_mass, r2s_vec_set_body_pose,
+    r2s_vec_set_geom_friction, r2s_vec_set_joint_damping, r2s_vec_step,
 };
 use std::ffi::{CStr, CString, c_char};
 
@@ -194,6 +195,23 @@ pub unsafe extern "C" fn r2s_pool_set_geom_friction(
             pool as *mut R2SVecPoolOpaque,
             env_idx,
             geom_id,
+            slide_friction,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn r2s_pool_set_body_friction(
+    pool: *mut std::ffi::c_void,
+    env_idx: i32,
+    body_id: i32,
+    slide_friction: f64,
+) -> i32 {
+    unsafe {
+        r2s_vec_set_body_friction(
+            pool as *mut R2SVecPoolOpaque,
+            env_idx,
+            body_id,
             slide_friction,
         )
     }

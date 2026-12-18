@@ -13,6 +13,7 @@ from real2sim.models import (
     GeomShape,
     GripperProbeSpec,
     Interval,
+    OpticalMaterial,
     PhysicsBand,
     SupportSpec,
 )
@@ -36,6 +37,7 @@ Inspect the provided image(s) and return ONE valid JSON object only (no extra pr
       "pos_xyz": [x, y, z],
       "rgba": [r, g, b, a],
       "movable": true,
+      "material": {"kind": "opaque", "specular": 0.5, "shininess": 0.5, "max_safe_force_n": null},
       "shape": {"kind": "box", "half_extents": [hx, hy, hz]},
       "physics": {"mass_kg": {"min": m_lo, "max": m_hi}, "friction": {"min": f_lo, "max": f_hi}},
       "articulation": null
@@ -43,11 +45,16 @@ Inspect the provided image(s) and return ONE valid JSON object only (no extra pr
   ]
 }
 Allowed shape schemas:
-- {"kind": "box", "half_extents": [hx, hy, hz]}
-- {"kind": "cylinder", "radius": r, "half_height": hh}
+- {"kind": "box", "half_extents": [hx, hy, hz]} (solid rectangular objects only)
+- {"kind": "hollow_box", "half_extents": [hx, hy, hz], "wall_thickness": t} (use for open baskets, trays, bins, crates)
+- {"kind": "cylinder", "radius": r, "half_height": hh} (cans, solid cylinders)
+- {"kind": "hollow_cylinder", "radius": r, "half_height": hh, "wall_thickness": t, "segments": 12} (use for glass jars, bowls, cups, tumblers)
+- {"kind": "bottle", "body_radius": rb, "body_half_height": hhb, "neck_radius": rn, "neck_half_height": hhn} (use for water/soda/Pepsi/glass bottles; center z = table_top + hhb + hhn)
 - {"kind": "sphere", "radius": r}
 - {"kind": "capsule", "radius": r, "half_height": hh}
-Place tabletop objects slightly above support top z = center_xyz[2] + half_extents[2] + object_half_height.
+Allowed material.kind: "opaque" | "glass" | "clear_plastic" | "ceramic" | "metal" | "wood".
+For glass or transparent plastic objects, set material.kind to "glass" or "clear_plastic", rgba alpha in [0.35, 0.55], low friction (0.15..0.38), and max_safe_force_n (e.g. 15.0 for glass).
+Place tabletop objects cleanly at z = support_top + object_half_height (or inside container floor if seated in a hollow_box/hollow_cylinder).
 Return only the JSON object. All units in meters and kilograms."""
 
 
@@ -87,6 +94,7 @@ def parse_draft_scene(raw: dict[str, Any]) -> DraftScene:
     for item in raw["objects"]:
         shape = GeomShape.from_dict(item["shape"]) if item.get("shape") else None
         physics = PhysicsBand.from_dict(item["physics"]) if item.get("physics") else None
+        mat = OpticalMaterial.from_dict(item["material"]) if item.get("material") else None
         art = _parse_articulation(item["articulation"]) if item.get("articulation") else None
         objects.append(
             DraftObject(
@@ -98,6 +106,7 @@ def parse_draft_scene(raw: dict[str, Any]) -> DraftScene:
                 movable=bool(item.get("movable", True)),
                 suggested_shape=shape,
                 suggested_physics=physics,
+                suggested_material=mat,
                 suggested_articulation=art,
             )
         )

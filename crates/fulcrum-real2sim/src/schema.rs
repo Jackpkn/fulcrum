@@ -36,15 +36,49 @@ impl Interval {
     }
 }
 
-/// Supported rigid collision/visual shapes derived from segmentation, retrieval, or mesh fit.
+/// Supported rigid or composite collision/visual shapes derived from segmentation, retrieval, or mesh fit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GeomShape {
-    Box { half_extents: [f64; 3] },
-    Cylinder { radius: f64, half_height: f64 },
-    Sphere { radius: f64 },
-    Capsule { radius: f64, half_height: f64 },
-    Mesh { asset_path: String, scale: [f64; 3] },
+    Box {
+        half_extents: [f64; 3],
+    },
+    HollowBox {
+        half_extents: [f64; 3],
+        wall_thickness: f64,
+    },
+    Cylinder {
+        radius: f64,
+        half_height: f64,
+    },
+    HollowCylinder {
+        radius: f64,
+        half_height: f64,
+        wall_thickness: f64,
+        #[serde(default = "default_hollow_segments")]
+        segments: u32,
+    },
+    Bottle {
+        body_radius: f64,
+        body_half_height: f64,
+        neck_radius: f64,
+        neck_half_height: f64,
+    },
+    Sphere {
+        radius: f64,
+    },
+    Capsule {
+        radius: f64,
+        half_height: f64,
+    },
+    Mesh {
+        asset_path: String,
+        scale: [f64; 3],
+    },
+}
+
+fn default_hollow_segments() -> u32 {
+    12
 }
 
 impl GeomShape {
@@ -52,6 +86,20 @@ impl GeomShape {
         match self {
             Self::Box { half_extents } => {
                 validate_positive_vec(half_extents, &format!("{owner}.half_extents"))
+            }
+            Self::HollowBox {
+                half_extents,
+                wall_thickness,
+            } => {
+                validate_positive_vec(half_extents, &format!("{owner}.half_extents"))?;
+                validate_positive(*wall_thickness, &format!("{owner}.wall_thickness"))?;
+                let min_half = half_extents[0].min(half_extents[1]).min(half_extents[2]);
+                if *wall_thickness >= min_half {
+                    return Err(Real2SimError::Validation(format!(
+                        "{owner}.wall_thickness ({wall_thickness}) must be < min half_extents ({min_half})"
+                    )));
+                }
+                Ok(())
             }
             Self::Cylinder {
                 radius,
@@ -64,6 +112,45 @@ impl GeomShape {
                 validate_positive(*radius, &format!("{owner}.radius"))?;
                 validate_positive(*half_height, &format!("{owner}.half_height"))
             }
+            Self::HollowCylinder {
+                radius,
+                half_height,
+                wall_thickness,
+                segments,
+            } => {
+                validate_positive(*radius, &format!("{owner}.radius"))?;
+                validate_positive(*half_height, &format!("{owner}.half_height"))?;
+                validate_positive(*wall_thickness, &format!("{owner}.wall_thickness"))?;
+                let limit = radius.min(*half_height);
+                if *wall_thickness >= limit {
+                    return Err(Real2SimError::Validation(format!(
+                        "{owner}.wall_thickness ({wall_thickness}) must be < min(radius, half_height) ({limit})"
+                    )));
+                }
+                if !(6..=36).contains(segments) {
+                    return Err(Real2SimError::Validation(format!(
+                        "{owner}.segments ({segments}) must be in [6, 36]"
+                    )));
+                }
+                Ok(())
+            }
+            Self::Bottle {
+                body_radius,
+                body_half_height,
+                neck_radius,
+                neck_half_height,
+            } => {
+                validate_positive(*body_radius, &format!("{owner}.body_radius"))?;
+                validate_positive(*body_half_height, &format!("{owner}.body_half_height"))?;
+                validate_positive(*neck_radius, &format!("{owner}.neck_radius"))?;
+                validate_positive(*neck_half_height, &format!("{owner}.neck_half_height"))?;
+                if *neck_radius > *body_radius {
+                    return Err(Real2SimError::Validation(format!(
+                        "{owner}.neck_radius ({neck_radius}) must be <= body_radius ({body_radius})"
+                    )));
+                }
+                Ok(())
+            }
             Self::Sphere { radius } => validate_positive(*radius, &format!("{owner}.radius")),
             Self::Mesh { asset_path, scale } => {
                 if asset_path.trim().is_empty() {
@@ -74,6 +161,49 @@ impl GeomShape {
                 validate_positive_vec(scale, &format!("{owner}.scale"))
             }
         }
+    }
+}
+
+/// Surface optical & fragility classification for glass, transparent plastic, ceramic, metal, etc.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialKind {
+    Opaque,
+    Glass,
+    ClearPlastic,
+    Ceramic,
+    Metal,
+    Wood,
+}
+
+/// Explicit material rendering and fragility properties for RL and visual fidelity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OpticalMaterial {
+    pub kind: MaterialKind,
+    #[serde(default = "default_specular")]
+    pub specular: f64,
+    #[serde(default = "default_shininess")]
+    pub shininess: f64,
+    #[serde(default)]
+    pub max_safe_force_n: Option<f64>,
+}
+
+fn default_specular() -> f64 {
+    0.5
+}
+
+fn default_shininess() -> f64 {
+    0.5
+}
+
+impl OpticalMaterial {
+    pub fn validate(&self, owner: &str) -> Result<()> {
+        validate_unit(self.specular, &format!("{owner}.specular"))?;
+        validate_unit(self.shininess, &format!("{owner}.shininess"))?;
+        if let Some(f) = self.max_safe_force_n {
+            validate_positive(f, &format!("{owner}.max_safe_force_n"))?;
+        }
+        Ok(())
     }
 }
 
@@ -188,6 +318,8 @@ pub struct ObjectSpec {
     #[serde(default = "default_obj_rgba")]
     pub rgba: [f64; 4],
     #[serde(default)]
+    pub material: Option<OpticalMaterial>,
+    #[serde(default)]
     pub articulation: Option<ArticulationSpec>,
     #[serde(default)]
     pub source_note: Option<String>,
@@ -215,6 +347,9 @@ impl ObjectSpec {
         self.shape.validate(&self.id)?;
         self.physics.validate(&self.id)?;
         validate_rgba(&self.rgba, &format!("{}.rgba", self.id))?;
+        if let Some(mat) = &self.material {
+            mat.validate(&format!("{}.material", self.id))?;
+        }
         if let Some(art) = &self.articulation {
             art.validate(&format!("{}.articulation", self.id))?;
         }
@@ -418,11 +553,16 @@ fn validate_quat(q: &[f64; 4], field: &str) -> Result<()> {
 
 fn validate_rgba(c: &[f64; 4], field: &str) -> Result<()> {
     for (i, &v) in c.iter().enumerate() {
-        if !v.is_finite() || !(0.0..=1.0).contains(&v) {
-            return Err(Real2SimError::Validation(format!(
-                "{field}[{i}] ({v}) must be within [0, 1]"
-            )));
-        }
+        validate_unit(v, &format!("{field}[{i}]"))?;
+    }
+    Ok(())
+}
+
+fn validate_unit(v: f64, field: &str) -> Result<()> {
+    if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+        return Err(Real2SimError::Validation(format!(
+            "{field} ({v}) must be within [0, 1]"
+        )));
     }
     Ok(())
 }

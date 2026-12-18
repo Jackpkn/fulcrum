@@ -62,6 +62,12 @@ pub(crate) mod ffi {
             geom_id: i32,
             slide_friction: f64,
         ) -> i32;
+        pub(crate) fn r2s_vec_set_body_friction(
+            pool: *mut R2SVecPoolOpaque,
+            env_idx: i32,
+            body_id: i32,
+            slide_friction: f64,
+        ) -> i32;
         pub(crate) fn r2s_vec_set_joint_damping(
             pool: *mut R2SVecPoolOpaque,
             env_idx: i32,
@@ -262,21 +268,18 @@ impl VecSimEnv {
                     ov.object_id
                 )));
             }
-            let obj_geom = format!("{}_geom", ov.object_id);
-            let ogid = self.geom_id(&obj_geom).ok_or_else(|| {
-                Real2SimError::Runtime(format!("missing object geom `{obj_geom}`"))
-            })?;
             if unsafe {
-                r2s_vec_set_geom_friction(
+                r2s_vec_set_body_friction(
                     self.pool.as_ptr(),
                     env_idx as i32,
-                    ogid as i32,
+                    bid as i32,
                     ov.friction,
                 )
             } != 0
             {
                 return Err(Real2SimError::Runtime(format!(
-                    "failed setting friction on `{obj_geom}`"
+                    "failed setting friction on `{}`",
+                    ov.object_id
                 )));
             }
             let free_j = format!("{}_free", ov.object_id);

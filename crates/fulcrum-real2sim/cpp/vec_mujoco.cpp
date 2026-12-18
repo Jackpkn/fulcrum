@@ -278,6 +278,23 @@ int32_t r2s_vec_set_geom_friction(R2SVecPool* pool, int32_t env_idx, int32_t geo
     return 0;
 }
 
+int32_t r2s_vec_set_body_friction(R2SVecPool* pool, int32_t env_idx, int32_t body_id, double slide_friction) {
+    if (!pool || env_idx < 0 || env_idx >= static_cast<int32_t>(pool->envs.size())) return -1;
+    if (slide_friction <= 0.0 || !std::isfinite(slide_friction)) return -1;
+    auto& e = pool->envs[static_cast<size_t>(env_idx)];
+    if (body_id < 0 || body_id >= e.model->nbody) return -1;
+    int updated = 0;
+    for (int g = 0; g < e.model->ngeom; ++g) {
+        if (e.model->geom_bodyid[g] == body_id) {
+            e.model->geom_friction[g * 3] = slide_friction;
+            updated += 1;
+        }
+    }
+    if (updated == 0) return -1;
+    mj_forward(e.model, e.data);
+    return 0;
+}
+
 int32_t r2s_vec_set_joint_damping(R2SVecPool* pool, int32_t env_idx, const char* joint_name, double damping) {
     if (!pool || !joint_name || env_idx < 0 || env_idx >= static_cast<int32_t>(pool->envs.size())) return -1;
     if (damping < 0.0 || !std::isfinite(damping)) return -1;

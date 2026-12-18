@@ -47,6 +47,7 @@ int32_t r2s_vec_reset(R2SVecPool* pool, int32_t env_idx);
 /// Only valid on body_id in [1, nbody) and geom_id in [0, ngeom). Returns 0 on success.
 int32_t r2s_vec_set_body_mass(R2SVecPool* pool, int32_t env_idx, int32_t body_id, double mass);
 int32_t r2s_vec_set_geom_friction(R2SVecPool* pool, int32_t env_idx, int32_t geom_id, double slide_friction);
+int32_t r2s_vec_set_body_friction(R2SVecPool* pool, int32_t env_idx, int32_t body_id, double slide_friction);
 int32_t r2s_vec_set_joint_damping(R2SVecPool* pool, int32_t env_idx, const char* joint_name, double damping);
 int32_t r2s_vec_set_body_pose(
     R2SVecPool* pool,

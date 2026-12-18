@@ -9,7 +9,14 @@ import urllib.parse
 import urllib.request
 
 from real2sim.interfaces import AssetRetriever, HttpJsonFetcher
-from real2sim.models import DraftObject, GeomShape, Interval, PhysicsBand, RetrievedAsset
+from real2sim.models import (
+    DraftObject,
+    GeomShape,
+    Interval,
+    OpticalMaterial,
+    PhysicsBand,
+    RetrievedAsset,
+)
 
 
 class UrllibJsonFetcher:
@@ -51,17 +58,60 @@ class OpenFoodFactsRetriever(AssetRetriever):
                 for k in ("image_front_url", "image_url")
                 if isinstance(product.get(k), str) and product[k].startswith("http")
             )
-            shape = draft.suggested_shape or GeomShape(kind="cylinder", radius=0.036, half_height=0.055)
+            q_low = query.lower()
+            shape = draft.suggested_shape
+            mat = draft.suggested_material
+            rgba = None
+            if shape is None:
+                if "bottle" in q_low:
+                    shape = GeomShape(
+                        kind="bottle",
+                        body_radius=0.034,
+                        body_half_height=0.068,
+                        neck_radius=0.014,
+                        neck_half_height=0.028,
+                    )
+                    if mat is None:
+                        is_glass = "glass" in q_low
+                        mat = OpticalMaterial(
+                            kind="glass" if is_glass else "clear_plastic",
+                            specular=0.92,
+                            shininess=0.88,
+                            max_safe_force_n=18.0 if is_glass else 25.0,
+                        )
+                        rgba = (0.74, 0.88, 0.96, 0.48)
+                elif "jar" in q_low:
+                    shape = GeomShape(
+                        kind="hollow_cylinder",
+                        radius=0.044,
+                        half_height=0.055,
+                        wall_thickness=0.006,
+                        segments=12,
+                    )
+                    if mat is None:
+                        mat = OpticalMaterial(
+                            kind="glass",
+                            specular=0.95,
+                            shininess=0.92,
+                            max_safe_force_n=15.0,
+                        )
+                        rgba = (0.82, 0.94, 0.98, 0.42)
+                else:
+                    shape = GeomShape(kind="cylinder", radius=0.036, half_height=0.055)
             return RetrievedAsset(
                 canonical_name=str(product.get("product_name") or query),
                 shape=shape,
                 physics=PhysicsBand(
                     mass_kg=Interval(max(0.015, 0.7 * mass_kg), 1.25 * mass_kg),
-                    friction=Interval(0.28, 0.78),
+                    friction=Interval(0.18, 0.42)
+                    if (mat and mat.kind in ("glass", "clear_plastic"))
+                    else Interval(0.28, 0.78),
                     pose_jitter_xy_m=0.02,
                     yaw_jitter_rad=0.4,
                 ),
                 movable=True,
+                material=mat,
+                rgba=rgba,
                 reference_urls=refs,
                 source="openfoodfacts_web",
             )

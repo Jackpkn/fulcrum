@@ -59,6 +59,10 @@ class Real2SimPipeline:
     def _resolve_object(self, draft: DraftObject) -> ObjectSpec:
         retrieved = self._retriever.retrieve(draft)
         if retrieved is not None:
+            rgba = draft.rgba
+            if retrieved.rgba is not None and rgba[3] >= 0.95:
+                # Preserve visual tint from camera while honoring translucent glass/clear-plastic alpha.
+                rgba = (rgba[0], rgba[1], rgba[2], retrieved.rgba[3])
             return ObjectSpec(
                 id=draft.id,
                 category=retrieved.canonical_name,
@@ -66,7 +70,8 @@ class Real2SimPipeline:
                 shape=retrieved.shape,
                 physics=retrieved.physics,
                 movable=retrieved.movable,
-                rgba=draft.rgba,
+                rgba=rgba,
+                material=retrieved.material or draft.suggested_material,
                 articulation=retrieved.articulation or draft.suggested_articulation,
                 source_note=f"{retrieved.source}:{','.join(retrieved.reference_urls)}"
                 if retrieved.reference_urls
@@ -85,6 +90,7 @@ class Real2SimPipeline:
             physics=draft.suggested_physics,
             movable=draft.movable,
             rgba=draft.rgba,
+            material=draft.suggested_material,
             articulation=draft.suggested_articulation,
             source_note="vision_extracted",
         )

@@ -244,3 +244,116 @@ def test_snapshot_renderer_settles_gravity_and_saves_comparison_strip(tmp_path: 
     assert report.comparison_png.is_file() and report.comparison_png.stat().st_size > 2000
     assert "drink_can" in report.settled_positions
     assert report.total_contacts_after_settle >= 1
+
+
+def test_hollow_containers_bottle_and_glass_pipeline_and_physics(tmp_path: Path) -> None:
+    from real2sim.render import MujocoSnapshotRenderer
+
+    reply = {
+        "scene_name": "bottles_and_glass_bench",
+        "support": {
+            "name": "bench",
+            "center_xyz": [0.0, 0.0, 0.35],
+            "half_extents": [0.55, 0.55, 0.05],
+            "friction": {"min": 0.4, "max": 0.8},
+        },
+        "objects": [
+            {
+                "id": "pepsi_bottle",
+                "query": "pepsi plastic bottle",
+                "category": "bottle",
+                "pos_xyz": [-0.22, 0.0, 0.496],
+                "rgba": [0.15, 0.45, 0.85, 1.0],
+                "movable": True,
+            },
+            {
+                "id": "wire_basket",
+                "query": "wire basket",
+                "category": "basket",
+                "pos_xyz": [0.05, 0.0, 0.445],
+                "rgba": [0.55, 0.58, 0.62, 1.0],
+                "movable": True,
+            },
+            {
+                "id": "red_can_inside_basket",
+                "query": "red soda can",
+                "category": "can",
+                "pos_xyz": [0.05, 0.0, 0.475],
+                "rgba": [0.85, 0.12, 0.14, 1.0],
+                "movable": True,
+            },
+            {
+                "id": "glass_jar",
+                "query": "glass jar",
+                "category": "jar",
+                "pos_xyz": [0.28, 0.0, 0.455],
+                "rgba": [0.82, 0.94, 0.98, 1.0],
+                "movable": True,
+            },
+        ],
+        "gripper_probe": {
+            "start_xyz": [0.0, -0.25, 0.55],
+            "workspace_min": [-0.5, -0.5, 0.38],
+            "workspace_max": [0.5, 0.5, 0.85],
+            "max_force_n": 25.0,
+        },
+    }
+
+    extractor = VlmSceneExtractor(_StubVlmProvider(reply))
+    pipeline = Real2SimPipeline(extractor=extractor, retriever=LocalCatalogRetriever())
+    spec = pipeline.build_scene_spec([("front", "ZmFrZQ==")])
+
+    by_id = {obj.id: obj for obj in spec.objects}
+    assert by_id["pepsi_bottle"].shape.kind == "bottle"
+    assert by_id["pepsi_bottle"].material is not None
+    assert by_id["pepsi_bottle"].material.kind == "clear_plastic"
+    assert by_id["pepsi_bottle"].rgba[3] < 0.7
+
+    assert by_id["wire_basket"].shape.kind == "hollow_box"
+    assert by_id["glass_jar"].shape.kind == "hollow_cylinder"
+    assert by_id["glass_jar"].material is not None
+    assert by_id["glass_jar"].material.kind == "glass"
+    assert by_id["glass_jar"].material.max_safe_force_n == 15.0
+    assert by_id["glass_jar"].rgba[3] < 0.6
+
+    # Multi-geom apply_variant + RL step verification
+    task = ReachGoalTask(
+        tracked_body="r2s_probe",
+        goal_xyz=(0.05, 0.0, 0.52),
+        success_radius_m=0.10,
+        max_steps=30,
+    )
+    vec_env = pipeline.build_vec_env(spec, task, num_envs=4, substeps=4)
+    try:
+        obs, _ = vec_env.reset(base_seed=11)
+        assert np.all(np.isfinite(obs))
+        act = np.zeros((4, 3), dtype=np.float32)
+        for _ in range(15):
+            obs, rew, term, trunc, info = vec_env.step(act)
+        assert np.all(np.isfinite(obs))
+    finally:
+        vec_env.close()
+
+    report = MujocoSnapshotRenderer().render_and_settle(
+        spec, tmp_path / "hollow_glass_out", seed=7, settle_steps=200, width=320, height=240
+    )
+    assert report.settled_png.is_file()
+    basket_pos = np.array(report.settled_positions["wire_basket"])
+    can_pos = np.array(report.settled_positions["red_can_inside_basket"])
+    assert np.linalg.norm(can_pos[:2] - basket_pos[:2]) < 0.04, f"can popped out: {can_pos} vs {basket_pos}"
+    assert can_pos[2] > 0.44, f"can fell through floor: {can_pos}"
+
+    # Positional IDs like `red_soda_can_in_basket` must resolve by object query (`red soda can`), not `basket`.
+    inside_can = LocalCatalogRetriever().retrieve(
+        DraftObject(
+            id="red_soda_can_in_basket",
+            query="red soda can",
+            category="beverage",
+            pos_xyz=(0.0, 0.0, 0.5),
+            rgba=(0.9, 0.1, 0.1, 1.0),
+            movable=True,
+        )
+    )
+    assert inside_can is not None
+    assert inside_can.canonical_name == "aluminum_beverage_can"
+    assert inside_can.shape.kind == "cylinder"

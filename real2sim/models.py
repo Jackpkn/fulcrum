@@ -30,10 +30,16 @@ class Interval:
 
 @dataclass(frozen=True)
 class GeomShape:
-    kind: str  # "box" | "cylinder" | "sphere" | "capsule" | "mesh"
+    kind: str  # "box" | "hollow_box" | "cylinder" | "hollow_cylinder" | "bottle" | "sphere" | "capsule" | "mesh"
     half_extents: tuple[float, float, float] | None = None
+    wall_thickness: float | None = None
     radius: float | None = None
     half_height: float | None = None
+    segments: int = 12
+    body_radius: float | None = None
+    body_half_height: float | None = None
+    neck_radius: float | None = None
+    neck_half_height: float | None = None
     asset_path: str | None = None
     scale: tuple[float, float, float] | None = None
 
@@ -42,14 +48,47 @@ class GeomShape:
             if self.half_extents is None:
                 raise ValueError("box GeomShape requires half_extents")
             return {"kind": "box", "half_extents": list(self.half_extents)}
+        if self.kind == "hollow_box":
+            if self.half_extents is None or self.wall_thickness is None:
+                raise ValueError("hollow_box GeomShape requires half_extents and wall_thickness")
+            return {
+                "kind": "hollow_box",
+                "half_extents": list(self.half_extents),
+                "wall_thickness": float(self.wall_thickness),
+            }
         if self.kind in ("cylinder", "capsule"):
             if self.radius is None or self.half_height is None:
                 raise ValueError(f"{self.kind} GeomShape requires radius and half_height")
-            return {"kind": self.kind, "radius": self.radius, "half_height": self.half_height}
+            return {"kind": self.kind, "radius": float(self.radius), "half_height": float(self.half_height)}
+        if self.kind == "hollow_cylinder":
+            if self.radius is None or self.half_height is None or self.wall_thickness is None:
+                raise ValueError("hollow_cylinder GeomShape requires radius, half_height, wall_thickness")
+            return {
+                "kind": "hollow_cylinder",
+                "radius": float(self.radius),
+                "half_height": float(self.half_height),
+                "wall_thickness": float(self.wall_thickness),
+                "segments": int(self.segments),
+            }
+        if self.kind == "bottle":
+            if (
+                self.body_radius is None
+                or self.body_half_height is None
+                or self.neck_radius is None
+                or self.neck_half_height is None
+            ):
+                raise ValueError("bottle GeomShape requires body_radius, body_half_height, neck_radius, neck_half_height")
+            return {
+                "kind": "bottle",
+                "body_radius": float(self.body_radius),
+                "body_half_height": float(self.body_half_height),
+                "neck_radius": float(self.neck_radius),
+                "neck_half_height": float(self.neck_half_height),
+            }
         if self.kind == "sphere":
             if self.radius is None:
                 raise ValueError("sphere GeomShape requires radius")
-            return {"kind": "sphere", "radius": self.radius}
+            return {"kind": "sphere", "radius": float(self.radius)}
         if self.kind == "mesh":
             if not self.asset_path or self.scale is None:
                 raise ValueError("mesh GeomShape requires asset_path and scale")
@@ -64,8 +103,29 @@ class GeomShape:
             if len(hx) != 3:
                 raise ValueError("box half_extents must have 3 elements")
             return cls(kind="box", half_extents=hx)  # type: ignore[arg-type]
+        if kind == "hollow_box":
+            hx = tuple(float(v) for v in data["half_extents"])
+            if len(hx) != 3:
+                raise ValueError("hollow_box half_extents must have 3 elements")
+            return cls(kind="hollow_box", half_extents=hx, wall_thickness=float(data["wall_thickness"]))  # type: ignore[arg-type]
         if kind in ("cylinder", "capsule"):
             return cls(kind=kind, radius=float(data["radius"]), half_height=float(data["half_height"]))
+        if kind == "hollow_cylinder":
+            return cls(
+                kind="hollow_cylinder",
+                radius=float(data["radius"]),
+                half_height=float(data["half_height"]),
+                wall_thickness=float(data["wall_thickness"]),
+                segments=int(data.get("segments", 12)),
+            )
+        if kind == "bottle":
+            return cls(
+                kind="bottle",
+                body_radius=float(data["body_radius"]),
+                body_half_height=float(data["body_half_height"]),
+                neck_radius=float(data["neck_radius"]),
+                neck_half_height=float(data["neck_half_height"]),
+            )
         if kind == "sphere":
             return cls(kind="sphere", radius=float(data["radius"]))
         if kind == "mesh":
@@ -74,6 +134,34 @@ class GeomShape:
                 raise ValueError("mesh scale must have 3 elements")
             return cls(kind="mesh", asset_path=str(data["asset_path"]), scale=sc)  # type: ignore[arg-type]
         raise ValueError(f"Unsupported GeomShape kind: {kind!r}")
+
+
+@dataclass(frozen=True)
+class OpticalMaterial:
+    kind: str  # "opaque" | "glass" | "clear_plastic" | "ceramic" | "metal" | "wood"
+    specular: float = 0.5
+    shininess: float = 0.5
+    max_safe_force_n: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "kind": str(self.kind),
+            "specular": float(self.specular),
+            "shininess": float(self.shininess),
+        }
+        if self.max_safe_force_n is not None:
+            out["max_safe_force_n"] = float(self.max_safe_force_n)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> OpticalMaterial:
+        msf = data.get("max_safe_force_n")
+        return cls(
+            kind=str(data["kind"]),
+            specular=float(data.get("specular", 0.5)),
+            shininess=float(data.get("shininess", 0.5)),
+            max_safe_force_n=float(msf) if msf is not None else None,
+        )
 
 
 @dataclass(frozen=True)
@@ -151,6 +239,7 @@ class ObjectSpec:
     quat_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     movable: bool = True
     rgba: tuple[float, float, float, float] = (0.75, 0.30, 0.25, 1.0)
+    material: OpticalMaterial | None = None
     articulation: ArticulationSpec | None = None
     source_note: str | None = None
 
@@ -165,6 +254,8 @@ class ObjectSpec:
             "movable": bool(self.movable),
             "rgba": list(self.rgba),
         }
+        if self.material is not None:
+            out["material"] = self.material.to_dict()
         if self.articulation is not None:
             out["articulation"] = self.articulation.to_dict()
         if self.source_note is not None:
@@ -258,6 +349,7 @@ class DraftObject:
     movable: bool
     suggested_shape: GeomShape | None = None
     suggested_physics: PhysicsBand | None = None
+    suggested_material: OpticalMaterial | None = None
     suggested_articulation: ArticulationSpec | None = None
 
 
@@ -278,6 +370,8 @@ class RetrievedAsset:
     shape: GeomShape
     physics: PhysicsBand
     movable: bool
+    material: OpticalMaterial | None = None
+    rgba: tuple[float, float, float, float] | None = None
     articulation: ArticulationSpec | None = None
     reference_urls: tuple[str, ...] = ()
     source: str = "catalog"

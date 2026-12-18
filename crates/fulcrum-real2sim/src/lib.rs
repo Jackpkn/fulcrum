@@ -15,11 +15,11 @@ pub use error::{Real2SimError, Result};
 pub use mjcf_builder::{MujocoXmlCompiler, SceneCompiler};
 pub use physics_band::{ObjectVariant, PhysicsSweepSampler, SceneVariant};
 pub use reward::{
-    CompositeReward, ContactForcePenalty, EnvStateView, JointTargetReward, ObjectToGoalReward,
-    ReachBodyReward, RewardTerm, TermEval,
+    CompositeReward, ContactForcePenalty, EnvStateView, FragileForcePenalty, JointTargetReward,
+    ObjectToGoalReward, ReachBodyReward, RewardTerm, TermEval,
 };
 pub use schema::{
-    ArticulationSpec, CameraSpec, GeomShape, GripperProbeSpec, Interval, JointKind, ObjectSpec,
-    PhysicsBand, SceneSpec, SupportSpec,
+    ArticulationSpec, CameraSpec, GeomShape, GripperProbeSpec, Interval, JointKind, MaterialKind,
+    ObjectSpec, OpticalMaterial, PhysicsBand, SceneSpec, SupportSpec,
 };
 pub use vec_env::{StepBatch, VecMeta, VecSimEnv};

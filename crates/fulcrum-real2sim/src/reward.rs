@@ -114,6 +114,23 @@ impl RewardTerm for ContactForcePenalty {
     }
 }
 
+/// Strict fragility constraint for glass or delicate items (fails `satisfied` when exceeding `max_safe_force_n`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FragileForcePenalty {
+    pub max_safe_force_n: f64,
+    pub penalty_per_newton: f64,
+}
+
+impl RewardTerm for FragileForcePenalty {
+    fn evaluate(&self, state: &EnvStateView<'_>) -> TermEval {
+        let excess = (state.max_contact_force_n - self.max_safe_force_n).max(0.0);
+        TermEval {
+            reward: -self.penalty_per_newton * excess,
+            satisfied: state.max_contact_force_n <= self.max_safe_force_n,
+        }
+    }
+}
+
 /// Combines multiple `RewardTerm` implementations cleanly (Composite pattern).
 pub struct CompositeReward {
     terms: Vec<Box<dyn RewardTerm>>,

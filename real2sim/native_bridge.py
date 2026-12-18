@@ -112,6 +112,14 @@ class NativeLibrary:
         ]
         L.r2s_pool_set_geom_friction.restype = ctypes.c_int32
 
+        L.r2s_pool_set_body_friction.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_double,
+        ]
+        L.r2s_pool_set_body_friction.restype = ctypes.c_int32
+
         L.r2s_pool_set_joint_damping.argtypes = [
             ctypes.c_void_p,
             ctypes.c_int32,
@@ -252,10 +260,9 @@ class NativeVecPool:
         for ov in variant["objects"]:
             oid = ov["object_id"]
             bid = self.body_id(oid)
-            gid = self.geom_id(f"{oid}_geom")
             if self._lib.r2s_pool_set_body_mass(self._pool, env_idx, bid, float(ov["mass_kg"])) != 0:
                 raise NativeLibError(f"failed setting mass for {oid}")
-            if self._lib.r2s_pool_set_geom_friction(self._pool, env_idx, gid, float(ov["friction"])) != 0:
+            if self._lib.r2s_pool_set_body_friction(self._pool, env_idx, bid, float(ov["friction"])) != 0:
                 raise NativeLibError(f"failed setting friction for {oid}")
             free_adr = int(self._lib.r2s_pool_joint_qpos_adr(self._pool, f"{oid}_free".encode("utf-8")))
             if free_adr >= 0:

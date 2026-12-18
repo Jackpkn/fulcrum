@@ -1,7 +1,8 @@
 use fulcrum_real2sim::{
-    ArticulationSpec, CompositeReward, ContactForcePenalty, GeomShape, GripperProbeSpec, Interval,
-    JointKind, JointTargetReward, MujocoXmlCompiler, ObjectSpec, PhysicsBand, PhysicsSweepSampler,
-    ReachBodyReward, Real2SimError, SceneCompiler, SceneSpec, SupportSpec, VecSimEnv,
+    ArticulationSpec, CompositeReward, ContactForcePenalty, FragileForcePenalty, GeomShape,
+    GripperProbeSpec, Interval, JointKind, JointTargetReward, MaterialKind, MujocoXmlCompiler,
+    ObjectSpec, OpticalMaterial, PhysicsBand, PhysicsSweepSampler, ReachBodyReward, Real2SimError,
+    RewardTerm, SceneCompiler, SceneSpec, SupportSpec, VecSimEnv,
 };
 
 fn sample_table_scene() -> SceneSpec {
@@ -43,6 +44,7 @@ fn sample_table_scene() -> SceneSpec {
                 },
                 movable: true,
                 rgba: [0.85, 0.12, 0.15, 1.0],
+                material: None,
                 articulation: None,
                 source_note: Some("355ml standard beverage can".into()),
             },
@@ -62,6 +64,7 @@ fn sample_table_scene() -> SceneSpec {
                 },
                 movable: false,
                 rgba: [0.45, 0.38, 0.30, 1.0],
+                material: None,
                 articulation: Some(ArticulationSpec {
                     joint_name: "drawer_slide".into(),
                     kind: JointKind::Slide,
@@ -208,4 +211,231 @@ fn compiles_parallel_vec_env_steps_articulation_and_evaluates_rewards() {
         spread > 1e-4,
         "expected physical damping variation across envs, spread={spread}"
     );
+}
+
+#[test]
+fn hollow_containers_bottle_and_glass_material_physics() {
+    let spec = SceneSpec {
+        scene_name: "hollow_and_glass_test".into(),
+        timestep_s: 0.002,
+        gravity_z: -9.81,
+        support: SupportSpec {
+            name: "table".into(),
+            center_xyz: [0.0, 0.0, 0.40],
+            half_extents: [0.60, 0.60, 0.04],
+            friction: Interval::fixed(0.6),
+            rgba: [0.78, 0.72, 0.62, 1.0],
+        },
+        objects: vec![
+            ObjectSpec {
+                id: "wire_basket".into(),
+                category: "basket".into(),
+                // table top = 0.44; half_z = 0.045 -> center z = 0.485
+                pos_xyz: [-0.20, 0.0, 0.485],
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                shape: GeomShape::HollowBox {
+                    half_extents: [0.12, 0.10, 0.045],
+                    wall_thickness: 0.008,
+                },
+                physics: PhysicsBand {
+                    mass_kg: Interval { min: 0.3, max: 0.8 },
+                    friction: Interval { min: 0.4, max: 0.7 },
+                    pose_jitter_xy_m: 0.0,
+                    yaw_jitter_rad: 0.0,
+                },
+                movable: true,
+                rgba: [0.55, 0.58, 0.62, 1.0],
+                material: Some(OpticalMaterial {
+                    kind: MaterialKind::Metal,
+                    specular: 0.85,
+                    shininess: 0.80,
+                    max_safe_force_n: None,
+                }),
+                articulation: None,
+                source_note: None,
+            },
+            ObjectSpec {
+                id: "canned_drink".into(),
+                category: "soda_can".into(),
+                // Spawn inside basket floor (0.44 + wall 0.008 = 0.448) + half_height 0.055 + small drop
+                pos_xyz: [-0.20, 0.0, 0.515],
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                shape: GeomShape::Cylinder {
+                    radius: 0.032,
+                    half_height: 0.055,
+                },
+                physics: PhysicsBand {
+                    mass_kg: Interval {
+                        min: 0.25,
+                        max: 0.36,
+                    },
+                    friction: Interval { min: 0.3, max: 0.6 },
+                    pose_jitter_xy_m: 0.0,
+                    yaw_jitter_rad: 0.0,
+                },
+                movable: true,
+                rgba: [0.88, 0.12, 0.12, 1.0],
+                material: Some(OpticalMaterial {
+                    kind: MaterialKind::Metal,
+                    specular: 0.8,
+                    shininess: 0.75,
+                    max_safe_force_n: None,
+                }),
+                articulation: None,
+                source_note: None,
+            },
+            ObjectSpec {
+                id: "glass_jar".into(),
+                category: "jar".into(),
+                pos_xyz: [0.20, 0.0, 0.495],
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                shape: GeomShape::HollowCylinder {
+                    radius: 0.055,
+                    half_height: 0.055,
+                    wall_thickness: 0.006,
+                    segments: 12,
+                },
+                physics: PhysicsBand {
+                    mass_kg: Interval {
+                        min: 0.22,
+                        max: 0.40,
+                    },
+                    friction: Interval {
+                        min: 0.15,
+                        max: 0.35,
+                    },
+                    pose_jitter_xy_m: 0.0,
+                    yaw_jitter_rad: 0.0,
+                },
+                movable: true,
+                rgba: [0.80, 0.94, 0.98, 0.42],
+                material: Some(OpticalMaterial {
+                    kind: MaterialKind::Glass,
+                    specular: 0.95,
+                    shininess: 0.92,
+                    max_safe_force_n: Some(15.0),
+                }),
+                articulation: None,
+                source_note: None,
+            },
+            ObjectSpec {
+                id: "marble_inside_jar".into(),
+                category: "marble".into(),
+                pos_xyz: [0.20, 0.0, 0.48],
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                shape: GeomShape::Sphere { radius: 0.015 },
+                physics: PhysicsBand {
+                    mass_kg: Interval::fixed(0.03),
+                    friction: Interval::fixed(0.3),
+                    pose_jitter_xy_m: 0.0,
+                    yaw_jitter_rad: 0.0,
+                },
+                movable: true,
+                rgba: [0.95, 0.35, 0.15, 1.0],
+                material: None,
+                articulation: None,
+                source_note: None,
+            },
+            ObjectSpec {
+                id: "pepsi_bottle".into(),
+                category: "plastic_bottle".into(),
+                // bottom = -0.068 - 0.028 = -0.096; table top = 0.44 -> 0.536
+                pos_xyz: [0.0, 0.22, 0.536],
+                quat_wxyz: [1.0, 0.0, 0.0, 0.0],
+                shape: GeomShape::Bottle {
+                    body_radius: 0.034,
+                    body_half_height: 0.068,
+                    neck_radius: 0.014,
+                    neck_half_height: 0.028,
+                },
+                physics: PhysicsBand {
+                    mass_kg: Interval {
+                        min: 0.05,
+                        max: 0.52,
+                    },
+                    friction: Interval {
+                        min: 0.2,
+                        max: 0.45,
+                    },
+                    pose_jitter_xy_m: 0.0,
+                    yaw_jitter_rad: 0.0,
+                },
+                movable: true,
+                rgba: [0.70, 0.85, 0.98, 0.52],
+                material: Some(OpticalMaterial {
+                    kind: MaterialKind::ClearPlastic,
+                    specular: 0.90,
+                    shininess: 0.88,
+                    max_safe_force_n: Some(20.0),
+                }),
+                articulation: None,
+                source_note: None,
+            },
+        ],
+        cameras: vec![],
+        gripper_probe: None,
+    };
+
+    let xml = MujocoXmlCompiler
+        .compile(&spec, None)
+        .expect("compile XML with hollow containers & glass");
+    assert!(xml.contains("wire_basket_wall_px_geom"));
+    assert!(xml.contains("glass_jar_stave_11_geom"));
+    assert!(xml.contains("pepsi_bottle_neck_geom"));
+    assert!(xml.contains("rgba=\"0.800 0.940 0.980 0.420\""));
+
+    let mut vec_env = VecSimEnv::from_spec(&spec, 2, 2).expect("create vec_env");
+    vec_env.reset_all().expect("reset");
+    for e in 0..2 {
+        let variant = PhysicsSweepSampler::sample(&spec, 42 + e as u64).expect("sample");
+        // Verify apply_variant works for multi-geom HollowBox/HollowCylinder/Bottle bodies
+        vec_env
+            .apply_variant(e, &spec.support.name, &variant)
+            .expect("apply variant to multi-geom bodies");
+    }
+
+    let mut batch = vec_env.reset_all().expect("reset");
+    for _ in 0..100 {
+        batch = vec_env.step(&[], 4).expect("step");
+    }
+
+    let basket_bid = vec_env.body_id("wire_basket").unwrap();
+    let can_bid = vec_env.body_id("canned_drink").unwrap();
+    let jar_bid = vec_env.body_id("glass_jar").unwrap();
+    let marble_bid = vec_env.body_id("marble_inside_jar").unwrap();
+    let bottle_bid = vec_env.body_id("pepsi_bottle").unwrap();
+
+    let v0 = batch.view(0).unwrap();
+    let basket_p = v0.body_pos(basket_bid).unwrap();
+    let can_p = v0.body_pos(can_bid).unwrap();
+    let jar_p = v0.body_pos(jar_bid).unwrap();
+    let marble_p = v0.body_pos(marble_bid).unwrap();
+    let bottle_p = v0.body_pos(bottle_bid).unwrap();
+
+    // Can MUST remain inside wire basket horizontally (< 0.04m offset from basket center), NOT ejected!
+    let basket_dx = (can_p[0] - basket_p[0]).hypot(can_p[1] - basket_p[1]);
+    assert!(
+        basket_dx < 0.04 && can_p[2] > 0.48 && can_p[2] < 0.55,
+        "can ejected or fell through hollow basket! can={can_p:?} basket={basket_p:?}"
+    );
+
+    // Marble MUST remain inside translucent glass jar!
+    let jar_dx = (marble_p[0] - jar_p[0]).hypot(marble_p[1] - jar_p[1]);
+    assert!(
+        jar_dx < 0.03 && marble_p[2] > 0.44 && marble_p[2] < 0.50,
+        "marble escaped glass jar! marble={marble_p:?} jar={jar_p:?}"
+    );
+
+    // Bottle stays upright on table top (~0.536)
+    assert!(
+        (bottle_p[2] - 0.536).abs() < 0.015,
+        "bottle collapsed or floated: {bottle_p:?}"
+    );
+
+    let fragile = FragileForcePenalty {
+        max_safe_force_n: 15.0,
+        penalty_per_newton: 0.5,
+    };
+    let f_ok = fragile.evaluate(&v0);
+    assert!(f_ok.reward.is_finite());
 }
