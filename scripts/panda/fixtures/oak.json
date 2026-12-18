@@ -1,0 +1,5 @@
+[
+  {"name":"Jar and mug", "pixels":[[207,145],[335,259]]},
+  {"name":"Box and can", "pixels":[[230,295],[297,440]]},
+  {"name":"Shared target conflict", "pixels":[[335,259],[335,259]], "expect_block":true}
+]
