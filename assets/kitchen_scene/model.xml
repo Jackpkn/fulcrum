@@ -1,0 +1,560 @@
+<mujoco model="kitchen_scene">
+  <compiler angle="radian" meshdir="meshes" texturedir="textures" autolimits="true"/>
+
+  <option integrator="implicitfast" timestep="0.002"/>
+
+  <visual>
+    <global offwidth="1920" offheight="1080" fovy="27.5"/>
+    <quality shadowsize="4096" numslices="64" numstacks="32"/>
+    <headlight diffuse="0.28 0.28 0.28" ambient="0.16 0.16 0.16" specular="0.22 0.22 0.22"/>
+    <map znear="0.04" zfar="20"/>
+  </visual>
+
+  <default>
+    <default class="visual">
+      <geom group="2" type="mesh" contype="0" conaffinity="0" density="0" mass="0"/>
+    </default>
+    <default class="static_col">
+      <geom group="3" contype="1" conaffinity="1" condim="4"
+            friction="0.75 0.02 0.005" solref="0.004 1" solimp="0.95 0.99 0.001"
+            rgba="0.25 0.72 0.48 0.42"/>
+    </default>
+    <default class="cab_col">
+      <geom group="3" contype="1" conaffinity="1" condim="4"
+            friction="0.65 0.02 0.005" solref="0.004 1" solimp="0.95 0.99 0.001"
+            rgba="0.22 0.62 0.88 0.42"/>
+    </default>
+    <default class="prop_col">
+      <geom group="3" type="mesh" contype="1" conaffinity="1" condim="4"
+            friction="0.70 0.02 0.005" solref="0.004 1" solimp="0.95 0.99 0.001"
+            rgba="0.92 0.56 0.22 0.48"/>
+    </default>
+  </default>
+
+  <asset>
+    <texture name="kitchen_skybox" type="skybox" builtin="gradient"
+             rgb1="0.93 0.93 0.92" rgb2="0.86 0.86 0.85" width="128" height="256"/>
+    <texture name="kitchen_ibl_tex" type="cube" file="kitchen_ibl.png" gridsize="6 1" gridlayout="RLUDFB" colorspace="linear"/>
+
+    <texture name="subway_base" type="2d" file="subway_tile_basecolor.png" colorspace="sRGB"/>
+    <texture name="subway_norm" type="2d" file="subway_tile_normal.png" colorspace="linear"/>
+    <texture name="subway_rough" type="2d" file="subway_tile_roughness.png" colorspace="linear"/>
+    <material name="subway_tile_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.55">
+      <layer texture="subway_base" role="rgb"/>
+      <layer texture="subway_norm" role="normal"/>
+      <layer texture="subway_rough" role="roughness"/>
+    </material>
+
+    <texture name="quartz_base" type="2d" file="quartz_basecolor.png" colorspace="sRGB"/>
+    <texture name="quartz_rough" type="2d" file="quartz_roughness.png" colorspace="linear"/>
+    <material name="quartz_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.40">
+      <layer texture="quartz_base" role="rgb"/>
+      <layer texture="quartz_rough" role="roughness"/>
+    </material>
+
+    <texture name="sage_base" type="2d" file="sage_cabinet_basecolor.png" colorspace="sRGB"/>
+    <texture name="sage_rough" type="2d" file="sage_cabinet_roughness.png" colorspace="linear"/>
+    <material name="sage_cabinet_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.28">
+      <layer texture="sage_base" role="rgb"/>
+      <layer texture="sage_rough" role="roughness"/>
+    </material>
+
+    <texture name="stainless_base" type="2d" file="stainless_basecolor.png" colorspace="sRGB"/>
+    <texture name="stainless_rough" type="2d" file="stainless_roughness.png" colorspace="linear"/>
+    <material name="stainless_mat" rgba="1 1 1 1" metallic="0.88" roughness="1.0" specular="0.92">
+      <layer texture="stainless_base" role="rgb"/>
+      <layer texture="stainless_rough" role="roughness"/>
+    </material>
+
+    <texture name="concrete_base" type="2d" file="concrete_basecolor.png" colorspace="sRGB"/>
+    <texture name="concrete_rough" type="2d" file="concrete_roughness.png" colorspace="linear"/>
+    <material name="concrete_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.20">
+      <layer texture="concrete_base" role="rgb"/>
+      <layer texture="concrete_rough" role="roughness"/>
+    </material>
+
+    <texture name="cooktop_base" type="2d" file="cooktop_basecolor.png" colorspace="sRGB"/>
+    <material name="cooktop_mat" rgba="1 1 1 1" metallic="0.05" roughness="0.06" specular="1.0">
+      <layer texture="cooktop_base" role="rgb"/>
+    </material>
+
+    <texture name="cutting_board_base" type="2d" file="cutting_board_basecolor.png" colorspace="sRGB"/>
+    <texture name="cutting_board_rough" type="2d" file="cutting_board_roughness.png" colorspace="linear"/>
+    <material name="cutting_board_mat" rgba="1 1 1 1" metallic="0.0" roughness="1.0" specular="0.25">
+      <layer texture="cutting_board_base" role="rgb"/>
+      <layer texture="cutting_board_rough" role="roughness"/>
+    </material>
+
+    <texture name="milk_base" type="2d" file="milk_carton_basecolor.png" colorspace="sRGB"/>
+    <material name="milk_carton_mat" rgba="1 1 1 1" metallic="0.0" roughness="0.45" specular="0.30">
+      <layer texture="milk_base" role="rgb"/>
+    </material>
+
+    <material name="wall_paint_mat" rgba="0.90 0.89 0.86 1.0" metallic="0.0" roughness="0.88" specular="0.12"/>
+    <material name="birch_ply_mat" rgba="0.78 0.68 0.54 1.0" metallic="0.0" roughness="0.65" specular="0.20"/>
+    <material name="nickel_mat" rgba="0.80 0.81 0.82 1.0" metallic="0.92" roughness="0.22" specular="0.95"/>
+    <material name="chrome_mat" rgba="0.80 0.82 0.84 1.0" metallic="0.95" roughness="0.14" specular="1.0"/>
+    <material name="dark_glass_mat" rgba="0.015 0.018 0.022 0.92" metallic="0.08" roughness="0.03" specular="1.0"/>
+    <material name="clear_glass_mat" rgba="0.06 0.10 0.08 0.28" metallic="0.08" roughness="0.015" specular="1.0"/>
+    <material name="apple_mat" rgba="0.68 0.07 0.06 1.0" metallic="0.0" roughness="0.28" specular="0.70"/>
+    <material name="stem_mat" rgba="0.26 0.18 0.10 1.0" metallic="0.0" roughness="0.75" specular="0.15"/>
+    <material name="white_ceramic_mat" rgba="0.95 0.94 0.92 1.0" metallic="0.0" roughness="0.20" specular="0.75"/>
+    <material name="stoneware_mat" rgba="0.70 0.66 0.59 1.0" metallic="0.0" roughness="0.45" specular="0.38"/>
+
+    <mesh name="kitchen_floor_vis" file="kitchen_floor_vis.obj"/>
+    <mesh name="kitchen_walls_vis" file="kitchen_walls_vis.obj"/>
+    <mesh name="backsplash_vis" file="backsplash_vis.obj"/>
+    <mesh name="quartz_counter_vis" file="quartz_counter_vis.obj"/>
+    <mesh name="cabinet_carcass_vis" file="cabinet_carcass_vis.obj"/>
+    <mesh name="door_far_left_vis" file="door_far_left_vis.obj"/>
+    <mesh name="handle_far_left_vis" file="handle_far_left_vis.obj"/>
+    <mesh name="door_sink_left_vis" file="door_sink_left_vis.obj"/>
+    <mesh name="handle_sink_left_vis" file="handle_sink_left_vis.obj"/>
+    <mesh name="door_sink_right_vis" file="door_sink_right_vis.obj"/>
+    <mesh name="handle_sink_right_vis" file="handle_sink_right_vis.obj"/>
+    <mesh name="drawer_top_front_vis" file="drawer_top_front_vis.obj"/>
+    <mesh name="handle_drawer_top_vis" file="handle_drawer_top_vis.obj"/>
+    <mesh name="drawer_top_box_vis" file="drawer_top_box_vis.obj"/>
+    <mesh name="drawer_mid_front_vis" file="drawer_mid_front_vis.obj"/>
+    <mesh name="handle_drawer_mid_vis" file="handle_drawer_mid_vis.obj"/>
+    <mesh name="drawer_mid_box_vis" file="drawer_mid_box_vis.obj"/>
+    <mesh name="drawer_bot_front_vis" file="drawer_bot_front_vis.obj"/>
+    <mesh name="handle_drawer_bot_vis" file="handle_drawer_bot_vis.obj"/>
+    <mesh name="drawer_bot_box_vis" file="drawer_bot_box_vis.obj"/>
+    <mesh name="oven_housing_vis" file="oven_housing_vis.obj"/>
+    <mesh name="oven_door_frame_vis" file="oven_door_frame_vis.obj"/>
+    <mesh name="oven_door_glass_vis" file="oven_door_glass_vis.obj"/>
+    <mesh name="oven_door_handle_vis" file="oven_door_handle_vis.obj"/>
+    <mesh name="oven_dial_vis" file="oven_dial_vis.obj"/>
+    <mesh name="door_far_right_vis" file="door_far_right_vis.obj"/>
+    <mesh name="handle_far_right_vis" file="handle_far_right_vis.obj"/>
+    <mesh name="sink_basin_vis" file="sink_basin_vis.obj"/>
+    <mesh name="faucet_base_vis" file="faucet_base_vis.obj"/>
+    <mesh name="faucet_spout_vis" file="faucet_spout_vis.obj"/>
+    <mesh name="faucet_lever_vis" file="faucet_lever_vis.obj"/>
+    <mesh name="cooktop_glass_vis" file="cooktop_glass_vis.obj"/>
+    <mesh name="stove_knob_vis" file="stove_knob_vis.obj"/>
+    <mesh name="toaster_body_vis" file="toaster_body_vis.obj"/>
+    <mesh name="toaster_door_frame_vis" file="toaster_door_frame_vis.obj"/>
+    <mesh name="toaster_door_glass_vis" file="toaster_door_glass_vis.obj"/>
+    <mesh name="cutting_board_vis" file="cutting_board_vis.obj"/>
+    <mesh name="red_apple_vis" file="red_apple_vis.obj"/>
+    <mesh name="apple_stem_vis" file="apple_stem_vis.obj"/>
+    <mesh name="white_mug_vis" file="white_mug_vis.obj"/>
+    <mesh name="white_mug_handle_vis" file="white_mug_handle_vis.obj"/>
+    <mesh name="stoneware_bowl_vis" file="stoneware_bowl_vis.obj"/>
+    <mesh name="milk_carton_vis" file="milk_carton_vis.obj"/>
+    <mesh name="kitchen_jar_vis" file="kitchen_jar_vis.obj"/>
+    <mesh name="kitchen_jar_lid_vis" file="kitchen_jar_lid_vis.obj"/>
+    <mesh name="frying_pan_vis" file="frying_pan_vis.obj"/>
+    <mesh name="cutting_board_col" file="cutting_board_col.obj" maxhullvert="64"/>
+    <mesh name="red_apple_col" file="red_apple_col.obj" maxhullvert="64"/>
+    <mesh name="milk_carton_col" file="milk_carton_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_lid_col" file="kitchen_jar_lid_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_base_col" file="white_mug_base_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_00_col" file="white_mug_wall_00_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_01_col" file="white_mug_wall_01_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_02_col" file="white_mug_wall_02_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_03_col" file="white_mug_wall_03_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_04_col" file="white_mug_wall_04_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_05_col" file="white_mug_wall_05_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_06_col" file="white_mug_wall_06_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_07_col" file="white_mug_wall_07_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_08_col" file="white_mug_wall_08_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_09_col" file="white_mug_wall_09_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_10_col" file="white_mug_wall_10_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_11_col" file="white_mug_wall_11_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_12_col" file="white_mug_wall_12_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_13_col" file="white_mug_wall_13_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_14_col" file="white_mug_wall_14_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_wall_15_col" file="white_mug_wall_15_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_handle_00_col" file="white_mug_handle_00_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_handle_01_col" file="white_mug_handle_01_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_handle_02_col" file="white_mug_handle_02_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_handle_03_col" file="white_mug_handle_03_col.obj" maxhullvert="64"/>
+    <mesh name="white_mug_handle_04_col" file="white_mug_handle_04_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_base_col" file="stoneware_bowl_base_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_00_col" file="stoneware_bowl_wall_00_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_01_col" file="stoneware_bowl_wall_01_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_02_col" file="stoneware_bowl_wall_02_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_03_col" file="stoneware_bowl_wall_03_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_04_col" file="stoneware_bowl_wall_04_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_05_col" file="stoneware_bowl_wall_05_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_06_col" file="stoneware_bowl_wall_06_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_07_col" file="stoneware_bowl_wall_07_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_08_col" file="stoneware_bowl_wall_08_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_09_col" file="stoneware_bowl_wall_09_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_10_col" file="stoneware_bowl_wall_10_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_11_col" file="stoneware_bowl_wall_11_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_12_col" file="stoneware_bowl_wall_12_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_13_col" file="stoneware_bowl_wall_13_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_14_col" file="stoneware_bowl_wall_14_col.obj" maxhullvert="64"/>
+    <mesh name="stoneware_bowl_wall_15_col" file="stoneware_bowl_wall_15_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_base_col" file="kitchen_jar_base_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_00_col" file="kitchen_jar_wall_00_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_01_col" file="kitchen_jar_wall_01_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_02_col" file="kitchen_jar_wall_02_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_03_col" file="kitchen_jar_wall_03_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_04_col" file="kitchen_jar_wall_04_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_05_col" file="kitchen_jar_wall_05_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_06_col" file="kitchen_jar_wall_06_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_07_col" file="kitchen_jar_wall_07_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_08_col" file="kitchen_jar_wall_08_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_09_col" file="kitchen_jar_wall_09_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_10_col" file="kitchen_jar_wall_10_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_11_col" file="kitchen_jar_wall_11_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_12_col" file="kitchen_jar_wall_12_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_13_col" file="kitchen_jar_wall_13_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_14_col" file="kitchen_jar_wall_14_col.obj" maxhullvert="64"/>
+    <mesh name="kitchen_jar_wall_15_col" file="kitchen_jar_wall_15_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_base_col" file="frying_pan_base_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_00_col" file="frying_pan_wall_00_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_01_col" file="frying_pan_wall_01_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_02_col" file="frying_pan_wall_02_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_03_col" file="frying_pan_wall_03_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_04_col" file="frying_pan_wall_04_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_05_col" file="frying_pan_wall_05_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_06_col" file="frying_pan_wall_06_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_07_col" file="frying_pan_wall_07_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_08_col" file="frying_pan_wall_08_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_09_col" file="frying_pan_wall_09_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_10_col" file="frying_pan_wall_10_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_11_col" file="frying_pan_wall_11_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_12_col" file="frying_pan_wall_12_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_13_col" file="frying_pan_wall_13_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_14_col" file="frying_pan_wall_14_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_wall_15_col" file="frying_pan_wall_15_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_handle_00_col" file="frying_pan_handle_00_col.obj" maxhullvert="64"/>
+    <mesh name="frying_pan_handle_01_col" file="frying_pan_handle_01_col.obj" maxhullvert="64"/>
+  </asset>
+
+  <custom>
+    <text name="filament.shadows.type" data="pcf"/>
+    <numeric name="filament.shadows.map_size" data="2048"/>
+    <numeric name="filament.ao.enabled" data="1"/>
+    <text name="filament.ao.quality" data="high"/>
+    <text name="filament.cg.tone_mapping" data="aces"/>
+    <numeric name="filament.cg.exposure" data="0.72"/>
+    <numeric name="filament.cg.contrast" data="1.05"/>
+  </custom>
+
+  <worldbody>
+    <camera name="photo_match" pos="-2.5500 -1.6200 1.8400" xyaxes="0.531491 -0.847064 0.000000 0.304571 0.191103 0.933122" fovy="28.50"/>
+    <camera name="counter_center" pos="-0.9800 -0.0800 1.4800" xyaxes="0.020404 -0.999792 0.000000 0.482427 0.009845 0.875881" fovy="38.00"/>
+    <camera name="sink_view" pos="-0.9200 0.5000 1.5200" xyaxes="-0.021272 -0.999774 0.000000 0.524902 -0.011168 0.851089" fovy="40.00"/>
+    <camera name="stove_view" pos="-0.9800 -0.6000 1.5200" xyaxes="0.020829 -0.999783 0.000000 0.516921 0.010769 0.855965" fovy="40.00"/>
+
+    <!-- Daylight + soft architectural softbox lighting matching reference -->
+    <light name="kitchen_ibl" type="image" texture="kitchen_ibl_tex" intensity="26000"/>
+    <light name="key_daylight" type="spot" pos="-1.45 0.85 2.55" dir="0.51 -0.30 -0.81"
+           diffuse="1.00 0.98 0.95" specular="1.0 1.0 1.0" castshadow="true"
+           cutoff="65" bulbradius="0.55" intensity="480000" range="14" attenuation="1 0 0.03"/>
+    <light name="fill_room" type="directional" dir="0.45 -0.35 -0.82"
+           diffuse="0.80 0.83 0.86" castshadow="false" intensity="16000"/>
+    <light name="rim_overhead" type="directional" dir="0.10 0.15 -0.98"
+           diffuse="0.78 0.79 0.80" castshadow="false" intensity="16000"/>
+
+    <!-- Room floor, walls & backsplash (static) -->
+    <geom name="floor_col" class="static_col" type="plane" pos="0 0 0" size="4 4 0.1" rgba="0.8 0.8 0.8 0"/>
+    <geom name="kitchen_floor_vis" class="visual" mesh="kitchen_floor_vis" material="concrete_mat"/>
+    <geom name="kitchen_walls_vis" class="visual" mesh="kitchen_walls_vis" material="wall_paint_mat"/>
+    <geom name="backsplash_vis" class="visual" mesh="backsplash_vis" material="subway_tile_mat"/>
+    <geom name="wall_back_col" class="static_col" type="box" pos="0.3800 0.0000 1.1750" size="0.0400 1.7500 1.1750"/>
+    <geom name="wall_left_col" class="static_col" type="box" pos="-0.8900 1.3100 1.1750" size="1.3100 0.0500 1.1750"/>
+
+    <!-- Quartz countertop (static perimeter around sink cutout) -->
+    <geom name="quartz_counter_vis" class="visual" mesh="quartz_counter_vis" material="quartz_mat"/>
+    <geom name="counter_left_col" class="static_col" type="box" pos="0.0100 0.9875 0.8800" size="0.3300 0.2675 0.0200"/>
+    <geom name="counter_right_col" class="static_col" type="box" pos="0.0100 -0.5075 0.8800" size="0.3300 0.7475 0.0200"/>
+    <geom name="counter_front_col" class="static_col" type="box" pos="-0.2600 0.4800 0.8800" size="0.0600 0.2400 0.0200"/>
+    <geom name="counter_back_col" class="static_col" type="box" pos="0.2600 0.4800 0.8800" size="0.0800 0.2400 0.0200"/>
+
+    <!-- Cabinet carcass & dividers (static) -->
+    <geom name="cabinet_carcass_vis" class="visual" mesh="cabinet_carcass_vis" material="sage_cabinet_mat"/>
+    <geom name="cab_toe_col" class="static_col" type="box" pos="0.0400 0.0000 0.0440" size="0.2900 1.2500 0.0440"/>
+    <geom name="cab_bot_col" class="static_col" type="box" pos="0.0180 0.0000 0.0965" size="0.3120 1.2500 0.0085"/>
+    <geom name="cab_back_col" class="static_col" type="box" pos="0.3175 0.0000 0.4740" size="0.0175 1.2500 0.3860"/>
+    <geom name="cab_div0_col" class="static_col" type="box" pos="0.0030 1.2420 0.4740" size="0.2970 0.0100 0.3860"/>
+    <geom name="cab_div1_col" class="static_col" type="box" pos="0.0030 0.8000 0.4740" size="0.2970 0.0100 0.3860"/>
+    <geom name="cab_div2_col" class="static_col" type="box" pos="0.0030 0.1600 0.4740" size="0.2970 0.0100 0.3860"/>
+    <geom name="cab_div3_col" class="static_col" type="box" pos="0.0030 -0.3600 0.4740" size="0.2970 0.0100 0.3860"/>
+    <geom name="cab_div4_col" class="static_col" type="box" pos="0.0030 -0.8800 0.4740" size="0.2970 0.0100 0.3860"/>
+    <geom name="cab_div5_col" class="static_col" type="box" pos="0.0030 -1.2420 0.4740" size="0.2970 0.0100 0.3860"/>
+    <geom name="cab_sh1_col" class="static_col" type="box" pos="0.0200 1.0210 0.4590" size="0.2800 0.2110 0.0090"/>
+    <geom name="cab_sh2_col" class="static_col" type="box" pos="0.0200 0.4800 0.4290" size="0.2800 0.3100 0.0090"/>
+    <geom name="cab_sh5_col" class="static_col" type="box" pos="0.0200 -1.0610 0.4590" size="0.2800 0.1710 0.0090"/>
+
+    <!-- Undermount hollow stainless sink -->
+    <geom name="sink_basin_vis" class="visual" mesh="sink_basin_vis" material="stainless_mat"/>
+    <geom name="sink_bot_col" class="static_col" type="box" pos="-0.0100 0.4800 0.6970" size="0.2000 0.2500 0.0070"/>
+    <geom name="sink_f_col" class="static_col" type="box" pos="-0.1990 0.4800 0.7845" size="0.0110 0.2500 0.0805"/>
+    <geom name="sink_k_col" class="static_col" type="box" pos="0.1790 0.4800 0.7845" size="0.0110 0.2500 0.0805"/>
+    <geom name="sink_l_col" class="static_col" type="box" pos="-0.0100 0.7190 0.7845" size="0.1780 0.0110 0.0805"/>
+    <geom name="sink_r_col" class="static_col" type="box" pos="-0.0100 0.2410 0.7845" size="0.1780 0.0110 0.0805"/>
+
+    <!-- Articulated Gooseneck Faucet -->
+    <body name="faucet_base" pos="0.2450 0.4800 0.9000">
+      <geom name="faucet_base_vis" class="visual" mesh="faucet_base_vis" material="chrome_mat"/>
+      <geom name="faucet_post_col" class="static_col" type="cylinder" pos="0 0 0.042" size="0.022 0.042"/>
+      <body name="faucet_spout" pos="0.0000 0.0000 0.0850">
+        <joint name="faucet_swivel" type="hinge" axis="0 0 1" range="-1.05 1.05" damping="0.8" frictionloss="0.4"/>
+        <geom name="faucet_spout_vis" class="visual" mesh="faucet_spout_vis" material="chrome_mat"/>
+        <geom name="faucet_spout_col" class="cab_col" type="box" pos="-0.12 0 0.14" size="0.12 0.014 0.10" mass="0.3"/>
+      </body>
+      <body name="faucet_lever_body" pos="0.0000 -0.0280 0.0350">
+        <joint name="faucet_lever" type="hinge" axis="1 0 0" range="0.0 0.78" damping="0.4" frictionloss="0.3"/>
+        <geom name="faucet_lever_vis" class="visual" mesh="faucet_lever_vis" material="chrome_mat"/>
+        <geom name="faucet_lever_col" class="cab_col" type="capsule" fromto="0 -0.02 0 0 -0.024 0.068" size="0.006" mass="0.08"/>
+      </body>
+    </body>
+
+    <!-- Bay 1: Far-left cabinet door (hinge) -->
+    <body name="door_far_left" pos="-0.3000 1.2460 0.4720">
+      <joint name="door_far_left_hinge" type="hinge" axis="0 0 -1" range="0.0 1.83" damping="2.5" armature="0.05" frictionloss="0.8"/>
+      <geom name="door_far_left_vis" class="visual" mesh="door_far_left_vis" material="sage_cabinet_mat"/>
+      <geom name="handle_far_left_vis" class="visual" mesh="handle_far_left_vis" material="nickel_mat"/>
+      <geom name="door_far_left_col" class="cab_col" type="box" pos="-0.0040 -0.2215 0.0015" size="0.0080 0.2215 0.3815" mass="3.2"/>
+      <geom name="handle_far_left_col" class="cab_col" type="box" pos="-0.0280 -0.2225 0.3130" size="0.0160 0.0725 0.0090" mass="0.15"/>
+    </body>
+
+    <!-- Bay 2: Two under-sink cabinet doors -->
+    <body name="door_sink_left" pos="-0.3000 0.7960 0.4720">
+      <joint name="door_sink_left_hinge" type="hinge" axis="0 0 -1" range="0.0 1.83" damping="2.0" armature="0.04" frictionloss="0.7"/>
+      <geom name="door_sink_left_vis" class="visual" mesh="door_sink_left_vis" material="sage_cabinet_mat"/>
+      <geom name="handle_sink_left_vis" class="visual" mesh="handle_sink_left_vis" material="nickel_mat"/>
+      <geom name="door_sink_left_col" class="cab_col" type="box" pos="-0.0040 -0.1570 0.0015" size="0.0080 0.1570 0.3815" mass="2.2"/>
+      <geom name="handle_sink_left_col" class="cab_col" type="box" pos="-0.0280 -0.2810 0.2280" size="0.0160 0.0090 0.0680" mass="0.15"/>
+    </body>
+    <body name="door_sink_right" pos="-0.3000 0.1640 0.4720">
+      <joint name="door_sink_right_hinge" type="hinge" axis="0 0 1" range="0.0 1.83" damping="2.0" armature="0.04" frictionloss="0.7"/>
+      <geom name="door_sink_right_vis" class="visual" mesh="door_sink_right_vis" material="sage_cabinet_mat"/>
+      <geom name="handle_sink_right_vis" class="visual" mesh="handle_sink_right_vis" material="nickel_mat"/>
+      <geom name="door_sink_right_col" class="cab_col" type="box" pos="-0.0040 0.1570 0.0015" size="0.0080 0.1570 0.3815" mass="2.2"/>
+      <geom name="handle_sink_right_col" class="cab_col" type="box" pos="-0.0280 0.2810 0.2280" size="0.0160 0.0090 0.0680" mass="0.15"/>
+    </body>
+
+    <!-- Bay 3: Three center hollow drawers -->
+    <body name="drawer_top" pos="-0.3000 -0.1000 0.7705">
+      <joint name="drawer_top_slide" type="slide" axis="-1 0 0" range="0.0 0.36" damping="18.0" armature="0.05" frictionloss="2.5"/>
+      <geom name="drawer_top_front_vis" class="visual" mesh="drawer_top_front_vis" material="sage_cabinet_mat"/>
+      <geom name="handle_drawer_top_vis" class="visual" mesh="handle_drawer_top_vis" material="nickel_mat"/>
+      <geom name="drawer_top_box_vis" class="visual" mesh="drawer_top_box_vis" material="birch_ply_mat"/>
+      <geom name="drawer_top_front_col" class="cab_col" type="box" pos="-0.0040 0.0000 0.0000" size="0.0080 0.2560 0.0845" mass="1.8"/>
+      <geom name="drawer_top_bot_col" class="cab_col" type="box" pos="0.2750 0.0000 -0.0665" size="0.2650 0.2300 0.0060" mass="0.8"/>
+      <geom name="drawer_top_l_col" class="cab_col" type="box" pos="0.2750 0.2240 -0.0020" size="0.2650 0.0060 0.0585" mass="0.3"/>
+      <geom name="drawer_top_r_col" class="cab_col" type="box" pos="0.2750 -0.2240 -0.0020" size="0.2650 0.0060 0.0585" mass="0.3"/>
+      <geom name="drawer_top_b_col" class="cab_col" type="box" pos="0.5340 0.0000 -0.0020" size="0.0060 0.2180 0.0585" mass="0.3"/>
+    </body>
+    <body name="drawer_mid" pos="-0.3000 -0.1000 0.5480">
+      <joint name="drawer_mid_slide" type="slide" axis="-1 0 0" range="0.0 0.36" damping="18.0" armature="0.05" frictionloss="2.5"/>
+      <geom name="drawer_mid_front_vis" class="visual" mesh="drawer_mid_front_vis" material="sage_cabinet_mat"/>
+      <geom name="handle_drawer_mid_vis" class="visual" mesh="handle_drawer_mid_vis" material="nickel_mat"/>
+      <geom name="drawer_mid_box_vis" class="visual" mesh="drawer_mid_box_vis" material="birch_ply_mat"/>
+      <geom name="drawer_mid_front_col" class="cab_col" type="box" pos="-0.0040 0.0000 -0.0000" size="0.0080 0.2560 0.1320" mass="1.8"/>
+      <geom name="drawer_mid_bot_col" class="cab_col" type="box" pos="0.2750 0.0000 -0.1140" size="0.2650 0.2300 0.0060" mass="0.8"/>
+      <geom name="drawer_mid_l_col" class="cab_col" type="box" pos="0.2750 0.2240 -0.0020" size="0.2650 0.0060 0.1060" mass="0.3"/>
+      <geom name="drawer_mid_r_col" class="cab_col" type="box" pos="0.2750 -0.2240 -0.0020" size="0.2650 0.0060 0.1060" mass="0.3"/>
+      <geom name="drawer_mid_b_col" class="cab_col" type="box" pos="0.5340 0.0000 -0.0020" size="0.0060 0.2180 0.1060" mass="0.3"/>
+    </body>
+    <body name="drawer_bot" pos="-0.3000 -0.1000 0.2510">
+      <joint name="drawer_bot_slide" type="slide" axis="-1 0 0" range="0.0 0.36" damping="18.0" armature="0.05" frictionloss="2.5"/>
+      <geom name="drawer_bot_front_vis" class="visual" mesh="drawer_bot_front_vis" material="sage_cabinet_mat"/>
+      <geom name="handle_drawer_bot_vis" class="visual" mesh="handle_drawer_bot_vis" material="nickel_mat"/>
+      <geom name="drawer_bot_box_vis" class="visual" mesh="drawer_bot_box_vis" material="birch_ply_mat"/>
+      <geom name="drawer_bot_front_col" class="cab_col" type="box" pos="-0.0040 0.0000 -0.0000" size="0.0080 0.2560 0.1590" mass="1.8"/>
+      <geom name="drawer_bot_bot_col" class="cab_col" type="box" pos="0.2750 0.0000 -0.1410" size="0.2650 0.2300 0.0060" mass="0.8"/>
+      <geom name="drawer_bot_l_col" class="cab_col" type="box" pos="0.2750 0.2240 -0.0020" size="0.2650 0.0060 0.1330" mass="0.3"/>
+      <geom name="drawer_bot_r_col" class="cab_col" type="box" pos="0.2750 -0.2240 -0.0020" size="0.2650 0.0060 0.1330" mass="0.3"/>
+      <geom name="drawer_bot_b_col" class="cab_col" type="box" pos="0.5340 0.0000 -0.0020" size="0.0060 0.2180 0.1330" mass="0.3"/>
+    </body>
+
+    <!-- Bay 4: Built-in stainless oven housing, dials & fold-down door -->
+    <geom name="oven_housing_vis" class="visual" mesh="oven_housing_vis" material="stainless_mat"/>
+    <geom name="oven_top_col" class="static_col" type="box" pos="-0.2995 -0.6200 0.7850" size="0.0145 0.2560 0.0700"/>
+    <geom name="oven_bot_col" class="static_col" type="box" pos="-0.2995 -0.6200 0.1160" size="0.0145 0.2560 0.0240"/>
+    <geom name="oven_back_col" class="static_col" type="box" pos="0.2350 -0.6200 0.4300" size="0.0150 0.2200 0.2800"/>
+    <geom name="oven_l_col" class="static_col" type="box" pos="-0.0300 -0.4100 0.4300" size="0.2500 0.0100 0.2800"/>
+    <geom name="oven_r_col" class="static_col" type="box" pos="-0.0300 -0.8300 0.4300" size="0.2500 0.0100 0.2800"/>
+    <geom name="oven_ceil_col" class="static_col" type="box" pos="-0.0300 -0.6200 0.7000" size="0.2500 0.2200 0.0100"/>
+    <geom name="oven_rack_col" class="static_col" type="box" pos="-0.0200 -0.6200 0.3860" size="0.2200 0.1950 0.0060"/>
+
+    <body name="oven_dial_left" pos="-0.3140 -0.4700 0.7850">
+      <joint name="oven_dial_left_hinge" type="hinge" axis="-1 0 0" range="-3.14 3.14" damping="0.3" frictionloss="0.2"/>
+      <geom name="oven_dial_left_vis" class="visual" mesh="oven_dial_vis" material="stainless_mat"/>
+      <geom name="oven_dial_left_col" class="cab_col" type="cylinder" pos="-0.010 0 0" euler="0 1.5708 0" size="0.017 0.010" mass="0.06"/>
+    </body>
+    <body name="oven_dial_right" pos="-0.3140 -0.7700 0.7850">
+      <joint name="oven_dial_right_hinge" type="hinge" axis="-1 0 0" range="-3.14 3.14" damping="0.3" frictionloss="0.2"/>
+      <geom name="oven_dial_right_vis" class="visual" mesh="oven_dial_vis" material="stainless_mat"/>
+      <geom name="oven_dial_right_col" class="cab_col" type="cylinder" pos="-0.010 0 0" euler="0 1.5708 0" size="0.017 0.010" mass="0.06"/>
+    </body>
+
+    <body name="oven_door" pos="-0.3040 -0.6200 0.1420">
+      <joint name="oven_door_hinge" type="hinge" axis="0 -1 0" range="0.0 1.48" damping="4.0" armature="0.08" frictionloss="5.5"/>
+      <geom name="oven_door_frame_vis" class="visual" mesh="oven_door_frame_vis" material="stainless_mat"/>
+      <geom name="oven_door_glass_vis" class="visual" mesh="oven_door_glass_vis" material="dark_glass_mat"/>
+      <geom name="oven_door_handle_vis" class="visual" mesh="oven_door_handle_vis" material="nickel_mat"/>
+      <geom name="oven_door_col" class="cab_col" type="box" pos="-0.0020 0.0000 0.2850" size="0.0100 0.2560 0.2830" mass="3.8"/>
+      <geom name="oven_handle_col" class="cab_col" type="box" pos="-0.0280 0.0000 0.5310" size="0.0160 0.2150 0.0110" mass="0.2"/>
+    </body>
+
+    <!-- Bay 5: Far-right cabinet door -->
+    <body name="door_far_right" pos="-0.3000 -1.2480 0.4720">
+      <joint name="door_far_right_hinge" type="hinge" axis="0 0 1" range="0.0 1.83" damping="2.2" armature="0.04" frictionloss="0.8"/>
+      <geom name="door_far_right_vis" class="visual" mesh="door_far_right_vis" material="sage_cabinet_mat"/>
+      <geom name="handle_far_right_vis" class="visual" mesh="handle_far_right_vis" material="nickel_mat"/>
+      <geom name="door_far_right_col" class="cab_col" type="box" pos="-0.0040 0.1820 0.0015" size="0.0080 0.1820 0.3815" mass="2.6"/>
+      <geom name="handle_far_right_col" class="cab_col" type="box" pos="-0.0280 0.3280 0.2280" size="0.0160 0.0100 0.0680" mass="0.15"/>
+    </body>
+
+    <!-- 4-Burner Glass Cooktop & 4 Front Rotary Knobs -->
+    <body name="cooktop" pos="-0.0100 -0.6200 0.9000">
+      <geom name="cooktop_glass_vis" class="visual" mesh="cooktop_glass_vis" material="cooktop_mat"/>
+      <geom name="cooktop_col" class="static_col" type="box" pos="0.0000 0.0000 0.0040" size="0.2200 0.2400 0.0040"/>
+      <body name="stove_knob_1" pos="-0.195 0.160 0.008"><joint name="stove_knob_1_h" type="hinge" axis="0 0 1" range="-3.14 3.14" damping="0.2" frictionloss="0.2"/><geom name="sk1_vis" class="visual" mesh="stove_knob_vis" material="chrome_mat"/><geom name="sk1_col" class="cab_col" type="cylinder" pos="0 0 0.009" size="0.015 0.009" mass="0.04"/></body>
+      <body name="stove_knob_2" pos="-0.195 0.055 0.008"><joint name="stove_knob_2_h" type="hinge" axis="0 0 1" range="-3.14 3.14" damping="0.2" frictionloss="0.2"/><geom name="sk2_vis" class="visual" mesh="stove_knob_vis" material="chrome_mat"/><geom name="sk2_col" class="cab_col" type="cylinder" pos="0 0 0.009" size="0.015 0.009" mass="0.04"/></body>
+      <body name="stove_knob_3" pos="-0.195 -0.055 0.008"><joint name="stove_knob_3_h" type="hinge" axis="0 0 1" range="-3.14 3.14" damping="0.2" frictionloss="0.2"/><geom name="sk3_vis" class="visual" mesh="stove_knob_vis" material="chrome_mat"/><geom name="sk3_col" class="cab_col" type="cylinder" pos="0 0 0.009" size="0.015 0.009" mass="0.04"/></body>
+      <body name="stove_knob_4" pos="-0.195 -0.160 0.008"><joint name="stove_knob_4_h" type="hinge" axis="0 0 1" range="-3.14 3.14" damping="0.2" frictionloss="0.2"/><geom name="sk4_vis" class="visual" mesh="stove_knob_vis" material="chrome_mat"/><geom name="sk4_col" class="cab_col" type="cylinder" pos="0 0 0.009" size="0.015 0.009" mass="0.04"/></body>
+    </body>
+
+    <!-- Far-Left Counter Appliance: Stainless Toaster Oven facing forward (-X, slight right angle) -->
+    <body name="toaster_oven" pos="0.0100 1.0000 0.9000" quat="0.996195 0 0 0.087156">
+      <geom name="toaster_body_vis" class="visual" mesh="toaster_body_vis" material="stainless_mat"/>
+      <geom name="toaster_bot_col" class="static_col" type="box" pos="0.0000 0.0000 0.0130" size="0.1250 0.1750 0.0130"/>
+      <geom name="toaster_top_col" class="static_col" type="box" pos="0.0000 0.0000 0.2020" size="0.1250 0.1750 0.0080"/>
+      <geom name="toaster_bak_col" class="static_col" type="box" pos="0.1175 0.0000 0.1100" size="0.0075 0.1750 0.0840"/>
+      <geom name="toaster_lft_col" class="static_col" type="box" pos="-0.0075 0.1675 0.1100" size="0.1175 0.0075 0.0840"/>
+      <geom name="toaster_rgt_col" class="static_col" type="box" pos="-0.0075 -0.1350 0.1100" size="0.1175 0.0400 0.0840"/>
+      <geom name="toaster_rk_col" class="static_col" type="box" pos="0.0000 0.0325 0.0880" size="0.1050 0.1225 0.0030"/>
+      <body name="toaster_door" pos="-0.1260 0.0320 0.0260">
+        <joint name="toaster_door_hinge" type="hinge" axis="0 -1 0" range="0.0 1.48" damping="1.5" armature="0.02" frictionloss="2.5"/>
+        <geom name="toaster_door_frame_vis" class="visual" mesh="toaster_door_frame_vis" material="stainless_mat"/>
+        <geom name="toaster_door_glass_vis" class="visual" mesh="toaster_door_glass_vis" material="dark_glass_mat"/>
+        <geom name="toaster_door_col" class="cab_col" type="box" pos="0.0000 0.0010 0.0830" size="0.0060 0.1250 0.0830" mass="0.6"/>
+        <geom name="toaster_hdl_col" class="cab_col" type="box" pos="-0.0180 0.0010 0.1560" size="0.0120 0.1050 0.0060" mass="0.08"/>
+      </body>
+    </body>
+
+    <!-- Movable Countertop Props (all with freejoints) -->
+    <body name="cutting_board" pos="-0.1200 0.0400 0.9000" quat="0.996195 0 0 -0.087156">
+      <freejoint name="cutting_board_free"/>
+      <geom name="cutting_board_vis" class="visual" mesh="cutting_board_vis" material="cutting_board_mat"/>
+      <geom name="cutting_board_col" class="prop_col" mesh="cutting_board_col" mass="0.52"/>
+    </body>
+
+    <body name="red_apple" pos="0.0300 0.1850 0.9000">
+      <freejoint name="red_apple_free"/>
+      <geom name="red_apple_vis" class="visual" mesh="red_apple_vis" material="apple_mat"/>
+      <geom name="apple_stem_vis" class="visual" mesh="apple_stem_vis" material="stem_mat"/>
+      <geom name="red_apple_col" class="prop_col" mesh="red_apple_col" mass="0.18"/>
+    </body>
+
+    <body name="white_mug" pos="0.0700 0.0600 0.9000" quat="0.866025 0 0 0.500000">
+      <freejoint name="white_mug_free"/>
+      <geom name="white_mug_vis" class="visual" mesh="white_mug_vis" material="white_ceramic_mat"/>
+      <geom name="white_mug_handle_vis" class="visual" mesh="white_mug_handle_vis" material="white_ceramic_mat"/>
+      <geom name="white_mug_base_col" class="prop_col" mesh="white_mug_base_col" mass="0.0600"/>
+      <geom name="white_mug_wall_00_col" class="prop_col" mesh="white_mug_wall_00_col" mass="0.0150"/>
+      <geom name="white_mug_wall_01_col" class="prop_col" mesh="white_mug_wall_01_col" mass="0.0150"/>
+      <geom name="white_mug_wall_02_col" class="prop_col" mesh="white_mug_wall_02_col" mass="0.0150"/>
+      <geom name="white_mug_wall_03_col" class="prop_col" mesh="white_mug_wall_03_col" mass="0.0150"/>
+      <geom name="white_mug_wall_04_col" class="prop_col" mesh="white_mug_wall_04_col" mass="0.0150"/>
+      <geom name="white_mug_wall_05_col" class="prop_col" mesh="white_mug_wall_05_col" mass="0.0150"/>
+      <geom name="white_mug_wall_06_col" class="prop_col" mesh="white_mug_wall_06_col" mass="0.0150"/>
+      <geom name="white_mug_wall_07_col" class="prop_col" mesh="white_mug_wall_07_col" mass="0.0150"/>
+      <geom name="white_mug_wall_08_col" class="prop_col" mesh="white_mug_wall_08_col" mass="0.0150"/>
+      <geom name="white_mug_wall_09_col" class="prop_col" mesh="white_mug_wall_09_col" mass="0.0150"/>
+      <geom name="white_mug_wall_10_col" class="prop_col" mesh="white_mug_wall_10_col" mass="0.0150"/>
+      <geom name="white_mug_wall_11_col" class="prop_col" mesh="white_mug_wall_11_col" mass="0.0150"/>
+      <geom name="white_mug_wall_12_col" class="prop_col" mesh="white_mug_wall_12_col" mass="0.0150"/>
+      <geom name="white_mug_wall_13_col" class="prop_col" mesh="white_mug_wall_13_col" mass="0.0150"/>
+      <geom name="white_mug_wall_14_col" class="prop_col" mesh="white_mug_wall_14_col" mass="0.0150"/>
+      <geom name="white_mug_wall_15_col" class="prop_col" mesh="white_mug_wall_15_col" mass="0.0150"/>
+      <geom name="white_mug_handle_00_col" class="prop_col" mesh="white_mug_handle_00_col" mass="0.008"/>
+      <geom name="white_mug_handle_01_col" class="prop_col" mesh="white_mug_handle_01_col" mass="0.008"/>
+      <geom name="white_mug_handle_02_col" class="prop_col" mesh="white_mug_handle_02_col" mass="0.008"/>
+      <geom name="white_mug_handle_03_col" class="prop_col" mesh="white_mug_handle_03_col" mass="0.008"/>
+      <geom name="white_mug_handle_04_col" class="prop_col" mesh="white_mug_handle_04_col" mass="0.008"/>
+    </body>
+
+    <body name="stoneware_bowl" pos="0.0400 -0.0650 0.9000">
+      <freejoint name="stoneware_bowl_free"/>
+      <geom name="stoneware_bowl_vis" class="visual" mesh="stoneware_bowl_vis" material="stoneware_mat"/>
+      <geom name="stoneware_bowl_base_col" class="prop_col" mesh="stoneware_bowl_base_col" mass="0.1200"/>
+      <geom name="stoneware_bowl_wall_00_col" class="prop_col" mesh="stoneware_bowl_wall_00_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_01_col" class="prop_col" mesh="stoneware_bowl_wall_01_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_02_col" class="prop_col" mesh="stoneware_bowl_wall_02_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_03_col" class="prop_col" mesh="stoneware_bowl_wall_03_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_04_col" class="prop_col" mesh="stoneware_bowl_wall_04_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_05_col" class="prop_col" mesh="stoneware_bowl_wall_05_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_06_col" class="prop_col" mesh="stoneware_bowl_wall_06_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_07_col" class="prop_col" mesh="stoneware_bowl_wall_07_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_08_col" class="prop_col" mesh="stoneware_bowl_wall_08_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_09_col" class="prop_col" mesh="stoneware_bowl_wall_09_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_10_col" class="prop_col" mesh="stoneware_bowl_wall_10_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_11_col" class="prop_col" mesh="stoneware_bowl_wall_11_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_12_col" class="prop_col" mesh="stoneware_bowl_wall_12_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_13_col" class="prop_col" mesh="stoneware_bowl_wall_13_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_14_col" class="prop_col" mesh="stoneware_bowl_wall_14_col" mass="0.0200"/>
+      <geom name="stoneware_bowl_wall_15_col" class="prop_col" mesh="stoneware_bowl_wall_15_col" mass="0.0200"/>
+    </body>
+
+    <body name="milk_carton" pos="0.0600 -0.1950 0.9000" quat="0.984808 0 0 -0.173648">
+      <freejoint name="milk_carton_free"/>
+      <geom name="milk_carton_vis" class="visual" mesh="milk_carton_vis" material="milk_carton_mat"/>
+      <geom name="milk_carton_col" class="prop_col" mesh="milk_carton_col" mass="0.95"/>
+    </body>
+
+    <body name="kitchen_jar" pos="0.0800 -0.3150 0.9000">
+      <freejoint name="kitchen_jar_free"/>
+      <geom name="kitchen_jar_vis" class="visual" mesh="kitchen_jar_vis" material="clear_glass_mat"/>
+      <geom name="kitchen_jar_base_col" class="prop_col" mesh="kitchen_jar_base_col" mass="0.0600"/>
+      <geom name="kitchen_jar_wall_00_col" class="prop_col" mesh="kitchen_jar_wall_00_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_01_col" class="prop_col" mesh="kitchen_jar_wall_01_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_02_col" class="prop_col" mesh="kitchen_jar_wall_02_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_03_col" class="prop_col" mesh="kitchen_jar_wall_03_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_04_col" class="prop_col" mesh="kitchen_jar_wall_04_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_05_col" class="prop_col" mesh="kitchen_jar_wall_05_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_06_col" class="prop_col" mesh="kitchen_jar_wall_06_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_07_col" class="prop_col" mesh="kitchen_jar_wall_07_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_08_col" class="prop_col" mesh="kitchen_jar_wall_08_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_09_col" class="prop_col" mesh="kitchen_jar_wall_09_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_10_col" class="prop_col" mesh="kitchen_jar_wall_10_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_11_col" class="prop_col" mesh="kitchen_jar_wall_11_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_12_col" class="prop_col" mesh="kitchen_jar_wall_12_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_13_col" class="prop_col" mesh="kitchen_jar_wall_13_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_14_col" class="prop_col" mesh="kitchen_jar_wall_14_col" mass="0.0150"/>
+      <geom name="kitchen_jar_wall_15_col" class="prop_col" mesh="kitchen_jar_wall_15_col" mass="0.0150"/>
+    </body>
+
+    <body name="kitchen_jar_lid" pos="0.0800 -0.3150 1.0145">
+      <freejoint name="kitchen_jar_lid_free"/>
+      <geom name="kitchen_jar_lid_vis" class="visual" mesh="kitchen_jar_lid_vis" material="stainless_mat"/>
+      <geom name="kitchen_jar_lid_col" class="prop_col" mesh="kitchen_jar_lid_col" mass="0.045"/>
+    </body>
+
+    <body name="frying_pan" pos="-0.0800 -0.5000 0.9080" quat="0.0 0.0 0.0 1.0">
+      <freejoint name="frying_pan_free"/>
+      <geom name="frying_pan_vis" class="visual" mesh="frying_pan_vis" material="stainless_mat"/>
+      <geom name="frying_pan_base_col" class="prop_col" mesh="frying_pan_base_col" mass="0.3500"/>
+      <geom name="frying_pan_wall_00_col" class="prop_col" mesh="frying_pan_wall_00_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_01_col" class="prop_col" mesh="frying_pan_wall_01_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_02_col" class="prop_col" mesh="frying_pan_wall_02_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_03_col" class="prop_col" mesh="frying_pan_wall_03_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_04_col" class="prop_col" mesh="frying_pan_wall_04_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_05_col" class="prop_col" mesh="frying_pan_wall_05_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_06_col" class="prop_col" mesh="frying_pan_wall_06_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_07_col" class="prop_col" mesh="frying_pan_wall_07_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_08_col" class="prop_col" mesh="frying_pan_wall_08_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_09_col" class="prop_col" mesh="frying_pan_wall_09_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_10_col" class="prop_col" mesh="frying_pan_wall_10_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_11_col" class="prop_col" mesh="frying_pan_wall_11_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_12_col" class="prop_col" mesh="frying_pan_wall_12_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_13_col" class="prop_col" mesh="frying_pan_wall_13_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_14_col" class="prop_col" mesh="frying_pan_wall_14_col" mass="0.0250"/>
+      <geom name="frying_pan_wall_15_col" class="prop_col" mesh="frying_pan_wall_15_col" mass="0.0250"/>
+      <geom name="frying_pan_handle_00_col" class="prop_col" mesh="frying_pan_handle_00_col" mass="0.06"/>
+      <geom name="frying_pan_handle_01_col" class="prop_col" mesh="frying_pan_handle_01_col" mass="0.14"/>
+    </body>
+  </worldbody>
+</mujoco>
