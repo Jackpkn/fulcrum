@@ -320,6 +320,8 @@ pub struct ObjectSpec {
     #[serde(default)]
     pub material: Option<OpticalMaterial>,
     #[serde(default)]
+    pub inside_of: Option<String>,
+    #[serde(default)]
     pub articulation: Option<ArticulationSpec>,
     #[serde(default)]
     pub source_note: Option<String>,
@@ -472,6 +474,23 @@ impl SceneSpec {
                     return Err(Real2SimError::Validation(format!(
                         "duplicate joint name: `{}`",
                         art.joint_name
+                    )));
+                }
+            }
+        }
+
+        for obj in &self.objects {
+            if let Some(parent_id) = &obj.inside_of {
+                if parent_id == &obj.id {
+                    return Err(Real2SimError::Validation(format!(
+                        "object `{}` cannot have inside_of pointing to itself",
+                        obj.id
+                    )));
+                }
+                if !self.objects.iter().any(|cand| &cand.id == parent_id) {
+                    return Err(Real2SimError::Validation(format!(
+                        "object `{}` references unknown inside_of container `{parent_id}`",
+                        obj.id
                     )));
                 }
             }

@@ -240,6 +240,7 @@ class ObjectSpec:
     movable: bool = True
     rgba: tuple[float, float, float, float] = (0.75, 0.30, 0.25, 1.0)
     material: OpticalMaterial | None = None
+    inside_of: str | None = None
     articulation: ArticulationSpec | None = None
     source_note: str | None = None
 
@@ -256,6 +257,8 @@ class ObjectSpec:
         }
         if self.material is not None:
             out["material"] = self.material.to_dict()
+        if self.inside_of is not None:
+            out["inside_of"] = self.inside_of
         if self.articulation is not None:
             out["articulation"] = self.articulation.to_dict()
         if self.source_note is not None:
@@ -350,7 +353,34 @@ class DraftObject:
     suggested_shape: GeomShape | None = None
     suggested_physics: PhysicsBand | None = None
     suggested_material: OpticalMaterial | None = None
+    inside_of: str | None = None
     suggested_articulation: ArticulationSpec | None = None
+
+
+def shape_bottom_offset(shape: GeomShape) -> float:
+    """Vertical distance from body origin down to lowest geometric point."""
+    if shape.kind in ("box", "hollow_box") and shape.half_extents is not None:
+        return float(shape.half_extents[2])
+    if shape.kind in ("cylinder", "hollow_cylinder") and shape.half_height is not None:
+        return float(shape.half_height)
+    if shape.kind == "bottle" and shape.body_half_height is not None and shape.neck_half_height is not None:
+        return float(shape.body_half_height + shape.neck_half_height)
+    if shape.kind == "sphere" and shape.radius is not None:
+        return float(shape.radius)
+    if shape.kind == "capsule" and shape.radius is not None and shape.half_height is not None:
+        return float(shape.radius + shape.half_height)
+    return 0.045
+
+
+def shape_xy_radius(shape: GeomShape) -> float:
+    """Approximate horizontal bounding radius in meters."""
+    if shape.kind in ("box", "hollow_box") and shape.half_extents is not None:
+        return math.hypot(shape.half_extents[0], shape.half_extents[1])
+    if shape.kind in ("cylinder", "hollow_cylinder", "sphere", "capsule") and shape.radius is not None:
+        return float(shape.radius)
+    if shape.kind == "bottle" and shape.body_radius is not None:
+        return float(shape.body_radius)
+    return 0.055
 
 
 @dataclass(frozen=True)

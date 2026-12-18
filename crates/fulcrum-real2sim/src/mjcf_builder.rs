@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::mesh_gen::{emit_bottle_mesh_asset, emit_hollow_cylinder_mesh_asset};
 use crate::physics_band::SceneVariant;
 use crate::schema::{
     GeomShape, GripperProbeSpec, JointKind, MaterialKind, ObjectSpec, OpticalMaterial, SceneSpec,
@@ -18,21 +19,32 @@ impl SceneCompiler for MujocoXmlCompiler {
     fn compile(&self, spec: &SceneSpec, variant: Option<&SceneVariant>) -> Result<String> {
         spec.validate()?;
 
-        let mut xml = String::with_capacity(4096);
+        let mut xml = String::with_capacity(16384);
         let _ = writeln!(xml, "<mujoco model=\"{}\">", spec.scene_name);
         let _ = writeln!(
             xml,
             "  <option timestep=\"{:.6}\" gravity=\"0 0 {:.6}\" integrator=\"implicitfast\"/>",
             spec.timestep_s, spec.gravity_z
         );
+        let _ = writeln!(xml, "  <visual>");
+        let _ = writeln!(xml, "    <global offwidth=\"1280\" offheight=\"960\"/>");
+        let _ = writeln!(
+            xml,
+            "    <headlight active=\"1\" ambient=\"0.34 0.34 0.36\" diffuse=\"0.56 0.56 0.56\" specular=\"0.35 0.35 0.35\"/>"
+        );
+        let _ = writeln!(xml, "  </visual>");
         let _ = writeln!(xml, "  <asset>");
         let _ = writeln!(
             xml,
-            "    <texture type=\"2d\" name=\"grid_tex\" builtin=\"checker\" width=\"256\" height=\"256\" rgb1=\"0.20 0.22 0.25\" rgb2=\"0.26 0.28 0.32\"/>"
+            "    <texture type=\"skybox\" builtin=\"gradient\" rgb1=\"0.86 0.89 0.93\" rgb2=\"0.66 0.71 0.78\" width=\"512\" height=\"512\"/>"
         );
         let _ = writeln!(
             xml,
-            "    <material name=\"floor_mat\" texture=\"grid_tex\" texrepeat=\"6 6\" reflectance=\"0.08\"/>"
+            "    <texture type=\"2d\" name=\"grid_tex\" builtin=\"checker\" width=\"256\" height=\"256\" rgb1=\"0.78 0.80 0.83\" rgb2=\"0.72 0.74 0.77\"/>"
+        );
+        let _ = writeln!(
+            xml,
+            "    <material name=\"floor_mat\" texture=\"grid_tex\" texrepeat=\"6 6\" reflectance=\"0.05\"/>"
         );
 
         for obj in &spec.objects {
@@ -49,7 +61,11 @@ impl SceneCompiler for MujocoXmlCompiler {
         let _ = writeln!(xml, "  <worldbody>");
         let _ = writeln!(
             xml,
-            "    <light name=\"key_light\" pos=\"0.4 -0.3 2.0\" dir=\"0 0 -1\" diffuse=\"0.9 0.9 0.9\"/>"
+            "    <light name=\"key_light\" pos=\"0.1 -0.6 2.2\" dir=\"0.15 0.25 -1\" diffuse=\"0.82 0.82 0.80\" specular=\"0.45 0.45 0.45\"/>"
+        );
+        let _ = writeln!(
+            xml,
+            "    <light name=\"fill_light\" pos=\"0.2 0.8 1.9\" dir=\"0.05 -0.35 -1\" diffuse=\"0.38 0.38 0.40\" specular=\"0.20 0.20 0.20\" castshadow=\"false\"/>"
         );
         let _ = writeln!(
             xml,
@@ -134,19 +150,53 @@ impl SceneCompiler for MujocoXmlCompiler {
 }
 
 fn emit_mesh_asset(xml: &mut String, name_prefix: &str, shape: &GeomShape) {
-    if let GeomShape::Mesh { asset_path, scale } = shape {
-        let _ = writeln!(
-            xml,
-            "    <mesh name=\"{name_prefix}_mesh\" file=\"{asset_path}\" scale=\"{:.5} {:.5} {:.5}\"/>",
-            scale[0], scale[1], scale[2]
-        );
+    match shape {
+        GeomShape::Mesh { asset_path, scale } => {
+            let _ = writeln!(
+                xml,
+                "    <mesh name=\"{name_prefix}_mesh\" file=\"{asset_path}\" scale=\"{:.5} {:.5} {:.5}\"/>",
+                scale[0], scale[1], scale[2]
+            );
+        }
+        GeomShape::Bottle {
+            body_radius,
+            body_half_height,
+            neck_radius,
+            neck_half_height,
+        } => {
+            let mesh_xml = emit_bottle_mesh_asset(
+                &format!("{name_prefix}_bottle_vis_mesh"),
+                *body_radius,
+                *body_half_height,
+                *neck_radius,
+                *neck_half_height,
+            );
+            xml.push_str(&mesh_xml);
+        }
+        GeomShape::HollowCylinder {
+            radius,
+            half_height,
+            wall_thickness,
+            ..
+        } => {
+            let mesh_xml = emit_hollow_cylinder_mesh_asset(
+                &format!("{name_prefix}_hollow_vis_mesh"),
+                *radius,
+                *half_height,
+                *wall_thickness,
+            );
+            xml.push_str(&mesh_xml);
+        }
+        _ => {}
     }
 }
 
 fn emit_material_asset(xml: &mut String, obj_id: &str, rgba: [f64; 4], mat: &OpticalMaterial) {
     let reflectance = match mat.kind {
-        MaterialKind::Glass | MaterialKind::Metal => 0.16,
-        MaterialKind::ClearPlastic | MaterialKind::Ceramic => 0.08,
+        MaterialKind::Glass => 0.24,
+        MaterialKind::Metal => 0.20,
+        MaterialKind::ClearPlastic => 0.14,
+        MaterialKind::Ceramic => 0.08,
         MaterialKind::Opaque | MaterialKind::Wood => 0.02,
     };
     let _ = writeln!(
@@ -181,15 +231,18 @@ fn emit_object_body(
         let _ = writeln!(xml, "      <freejoint name=\"{}_free\"/>", obj.id);
     }
     let mat_name = obj.material.as_ref().map(|_| format!("{}_mat", obj.id));
+    let mat_kind = obj.material.as_ref().map(|m| m.kind);
     emit_shape_geoms(
         xml,
         &obj.id,
         &obj.id,
+        &obj.category,
         &obj.shape,
         mass,
         fric,
         obj.rgba,
         mat_name.as_deref(),
+        mat_kind,
     );
 
     if let Some(art) = &obj.articulation {
@@ -225,10 +278,12 @@ fn emit_object_body(
             xml,
             &child_prefix,
             &child_prefix,
+            &obj.category,
             &art.child_shape,
             art.child_mass_kg,
             fric,
             art.child_rgba,
+            None,
             None,
         );
         let _ = writeln!(xml, "      </body>");
@@ -250,12 +305,15 @@ fn emit_shape_geoms(
     xml: &mut String,
     base_name: &str,
     mesh_prefix: &str,
+    category: &str,
     shape: &GeomShape,
     mass_kg: f64,
     friction: f64,
     rgba: [f64; 4],
     mat_name: Option<&str>,
+    mat_kind: Option<MaterialKind>,
 ) {
+    let invisible_rgba = [0.0, 0.0, 0.0, 0.0];
     match shape {
         GeomShape::HollowBox {
             half_extents,
@@ -269,6 +327,12 @@ fn emit_shape_geoms(
             let y_span = (hy - t).max(0.001);
             let floor_mass = 0.30 * mass_kg;
             let wall_mass = 0.175 * mass_kg;
+            let is_wire = mat_kind == Some(MaterialKind::Metal)
+                || category.to_lowercase().contains("wire")
+                || category.to_lowercase().contains("basket");
+            let phys_group = if is_wire { Some(3) } else { None };
+            let phys_mat = if is_wire { None } else { mat_name };
+            let phys_rgba = if is_wire { invisible_rgba } else { rgba };
 
             emit_single_geom(
                 xml,
@@ -276,10 +340,12 @@ fn emit_shape_geoms(
                 &format!("type=\"box\" size=\"{hx:.5} {hy:.5} {half_t:.5}\""),
                 floor_mass,
                 friction,
-                rgba,
-                mat_name,
+                phys_rgba,
+                phys_mat,
                 [0.0, 0.0, -hz + half_t],
                 None,
+                phys_group,
+                true,
             );
             let walls = [
                 (
@@ -309,11 +375,16 @@ fn emit_shape_geoms(
                     ),
                     wall_mass,
                     friction,
-                    rgba,
-                    mat_name,
+                    phys_rgba,
+                    phys_mat,
                     pos,
                     None,
+                    phys_group,
+                    true,
                 );
+            }
+            if is_wire {
+                emit_wire_basket_visuals(xml, base_name, [hx, hy, hz]);
             }
         }
         GeomShape::HollowCylinder {
@@ -331,10 +402,12 @@ fn emit_shape_geoms(
                 &format!("type=\"cylinder\" size=\"{radius:.5} {half_t:.5}\""),
                 floor_mass,
                 friction,
-                rgba,
-                mat_name,
+                invisible_rgba,
+                None,
                 [0.0, 0.0, -half_height + half_t],
                 None,
+                Some(3),
+                true,
             );
 
             let n = *segments;
@@ -352,12 +425,28 @@ fn emit_shape_geoms(
                     &format!("type=\"box\" size=\"{half_t:.5} {half_w:.5} {wall_hh:.5}\""),
                     stave_mass,
                     friction,
-                    rgba,
-                    mat_name,
+                    invisible_rgba,
+                    None,
                     pos,
                     Some(quat),
+                    Some(3),
+                    true,
                 );
             }
+
+            emit_single_geom(
+                xml,
+                &format!("{base_name}_vis_geom"),
+                &format!("type=\"mesh\" mesh=\"{mesh_prefix}_hollow_vis_mesh\""),
+                0.0001,
+                friction,
+                rgba,
+                mat_name,
+                [0.0, 0.0, 0.0],
+                None,
+                Some(1),
+                false,
+            );
         }
         GeomShape::Bottle {
             body_radius,
@@ -371,10 +460,12 @@ fn emit_shape_geoms(
                 &format!("type=\"cylinder\" size=\"{body_radius:.5} {body_half_height:.5}\""),
                 0.85 * mass_kg,
                 friction,
-                rgba,
-                mat_name,
+                invisible_rgba,
+                None,
                 [0.0, 0.0, -neck_half_height],
                 None,
+                Some(3),
+                true,
             );
             emit_single_geom(
                 xml,
@@ -382,10 +473,59 @@ fn emit_shape_geoms(
                 &format!("type=\"cylinder\" size=\"{neck_radius:.5} {neck_half_height:.5}\""),
                 0.15 * mass_kg,
                 friction,
-                rgba,
-                mat_name,
+                invisible_rgba,
+                None,
                 [0.0, 0.0, *body_half_height],
                 None,
+                Some(3),
+                true,
+            );
+
+            emit_single_geom(
+                xml,
+                &format!("{base_name}_vis_mesh_geom"),
+                &format!("type=\"mesh\" mesh=\"{mesh_prefix}_bottle_vis_mesh\""),
+                0.0001,
+                friction,
+                rgba,
+                mat_name,
+                [0.0, 0.0, 0.0],
+                None,
+                Some(1),
+                false,
+            );
+            let accent = bottle_accent_rgba(base_name, category, rgba);
+            let label_r = body_radius + 0.0008;
+            let label_hh = body_half_height * 0.34;
+            let label_z = -neck_half_height - body_half_height * 0.08;
+            emit_single_geom(
+                xml,
+                &format!("{base_name}_label_vis_geom"),
+                &format!("type=\"cylinder\" size=\"{label_r:.5} {label_hh:.5}\""),
+                0.0001,
+                friction,
+                accent,
+                None,
+                [0.0, 0.0, label_z],
+                None,
+                Some(1),
+                false,
+            );
+            let cap_r = (neck_radius * 1.12).min(*body_radius);
+            let cap_hh = (neck_half_height * 0.28).clamp(0.005, 0.011);
+            let cap_z = *body_half_height + neck_half_height - cap_hh;
+            emit_single_geom(
+                xml,
+                &format!("{base_name}_cap_vis_geom"),
+                &format!("type=\"cylinder\" size=\"{cap_r:.5} {cap_hh:.5}\""),
+                0.0001,
+                friction,
+                accent,
+                None,
+                [0.0, 0.0, cap_z],
+                None,
+                Some(1),
+                false,
             );
         }
         _ => {
@@ -422,8 +562,131 @@ fn emit_shape_geoms(
                 mat_name,
                 [0.0, 0.0, 0.0],
                 None,
+                None,
+                true,
+            );
+            if let GeomShape::Cylinder {
+                radius,
+                half_height,
+            } = shape
+            {
+                if mat_kind == Some(MaterialKind::Metal) {
+                    let rim_r = radius * 0.99;
+                    let rim_hh = 0.0025;
+                    let silver = [0.84, 0.86, 0.89, 1.0];
+                    for (tag, z_sign) in [("top_rim", 1.0), ("bot_rim", -1.0)] {
+                        emit_single_geom(
+                            xml,
+                            &format!("{base_name}_{tag}_vis_geom"),
+                            &format!("type=\"cylinder\" size=\"{rim_r:.5} {rim_hh:.5}\""),
+                            0.0001,
+                            friction,
+                            silver,
+                            None,
+                            [0.0, 0.0, z_sign * (*half_height - rim_hh * 0.5)],
+                            None,
+                            Some(1),
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn emit_wire_basket_visuals(xml: &mut String, base_name: &str, half_extents: [f64; 3]) {
+    let [hx, hy, hz] = half_extents;
+    let r = 0.0022;
+    let silver = [0.76, 0.78, 0.82, 1.0];
+    let corners = [
+        ("c00", [hx - r, hy - r, 0.0]),
+        ("c01", [hx - r, -hy + r, 0.0]),
+        ("c10", [-hx + r, hy - r, 0.0]),
+        ("c11", [-hx + r, -hy + r, 0.0]),
+    ];
+    for (tag, pos) in corners {
+        emit_single_geom(
+            xml,
+            &format!("{base_name}_vis_{tag}"),
+            &format!("type=\"box\" size=\"{r:.5} {r:.5} {hz:.5}\""),
+            0.0001,
+            0.5,
+            silver,
+            None,
+            pos,
+            None,
+            Some(1),
+            false,
+        );
+    }
+    for (lvl_tag, z) in [("top", hz - r), ("mid", 0.0), ("bot", -hz + r)] {
+        for (edge, pos, sz) in [
+            ("px", [hx - r, 0.0, z], [r, hy, r]),
+            ("nx", [-hx + r, 0.0, z], [r, hy, r]),
+            ("py", [0.0, hy - r, z], [hx, r, r]),
+            ("ny", [0.0, -hy + r, z], [hx, r, r]),
+        ] {
+            emit_single_geom(
+                xml,
+                &format!("{base_name}_vis_{lvl_tag}_{edge}"),
+                &format!(
+                    "type=\"box\" size=\"{:.5} {:.5} {:.5}\"",
+                    sz[0], sz[1], sz[2]
+                ),
+                0.0001,
+                0.5,
+                silver,
+                None,
+                pos,
+                None,
+                Some(1),
+                false,
             );
         }
+    }
+    for (idx, frac) in [-0.5, 0.0, 0.5].iter().enumerate() {
+        emit_single_geom(
+            xml,
+            &format!("{base_name}_vis_floor_x_{idx}"),
+            &format!("type=\"box\" size=\"{hx:.5} {r:.5} {r:.5}\""),
+            0.0001,
+            0.5,
+            silver,
+            None,
+            [0.0, *frac * hy, -hz + r],
+            None,
+            Some(1),
+            false,
+        );
+        emit_single_geom(
+            xml,
+            &format!("{base_name}_vis_floor_y_{idx}"),
+            &format!("type=\"box\" size=\"{r:.5} {hy:.5} {r:.5}\""),
+            0.0001,
+            0.5,
+            silver,
+            None,
+            [*frac * hx, 0.0, -hz + r],
+            None,
+            Some(1),
+            false,
+        );
+    }
+}
+
+fn bottle_accent_rgba(id: &str, category: &str, body_rgba: [f64; 4]) -> [f64; 4] {
+    let key = format!("{id} {category}").to_lowercase();
+    if key.contains("pepsi") {
+        [0.06, 0.24, 0.72, 0.96]
+    } else if key.contains("coke") || key.contains("cola") {
+        [0.78, 0.10, 0.12, 0.96]
+    } else if body_rgba[1] > body_rgba[0] && body_rgba[1] >= body_rgba[2] {
+        [0.16, 0.64, 0.24, 0.96]
+    } else if body_rgba[2] > body_rgba[0] {
+        [0.14, 0.45, 0.85, 0.96]
+    } else {
+        [0.18, 0.58, 0.30, 0.96]
     }
 }
 
@@ -438,6 +701,8 @@ fn emit_single_geom(
     mat_name: Option<&str>,
     pos: [f64; 3],
     quat: Option<[f64; 4]>,
+    group: Option<i32>,
+    collidable: bool,
 ) {
     let appearance = if let Some(mat) = mat_name {
         format!("material=\"{mat}\"")
@@ -452,9 +717,15 @@ fn emit_single_geom(
     } else {
         String::new()
     };
+    let group_attr = group.map(|g| format!(" group=\"{g}\"")).unwrap_or_default();
+    let col_attr = if collidable {
+        String::new()
+    } else {
+        " contype=\"0\" conaffinity=\"0\"".to_string()
+    };
     let _ = writeln!(
         xml,
-        "      <geom name=\"{geom_name}\" {shape_attrs} pos=\"{:.5} {:.5} {:.5}\"{quat_attr} mass=\"{mass_kg:.5}\" {appearance} friction=\"{friction:.4} 0.005 0.0001\"/>",
+        "      <geom name=\"{geom_name}\" {shape_attrs} pos=\"{:.5} {:.5} {:.5}\"{quat_attr}{group_attr}{col_attr} mass=\"{mass_kg:.5}\" {appearance} friction=\"{friction:.4} 0.005 0.0001\"/>",
         pos[0], pos[1], pos[2]
     );
 }

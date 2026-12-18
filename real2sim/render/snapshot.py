@@ -110,8 +110,9 @@ def _inject_preview_camera(xml: str, spec: SceneSpec) -> str:
     if root.find(".//camera[@name='r2s_preview']") is None:
         cx, cy, cz = spec.support.center_xyz
         hx, hy, hz = spec.support.half_extents
-        cam_pos = np.array([cx - max(0.85, hx * 2.2), cy - max(0.55, hy * 1.1), cz + hz + 0.65], dtype=np.float64)
-        look_at = np.array([cx, cy, cz + hz + 0.05], dtype=np.float64)
+        # Front-edge elevated view facing +X so +Y sits on screen-left and -Y on screen-right.
+        cam_pos = np.array([cx - max(0.72, hx * 1.95), cy, cz + hz + 0.42], dtype=np.float64)
+        look_at = np.array([cx + 0.04, cy, cz + hz + 0.07], dtype=np.float64)
         xyaxes = _look_at_xyaxes(cam_pos, look_at)
         cam_el = ET.Element(
             "camera",
@@ -119,7 +120,7 @@ def _inject_preview_camera(xml: str, spec: SceneSpec) -> str:
                 "name": "r2s_preview",
                 "pos": f"{cam_pos[0]:.5f} {cam_pos[1]:.5f} {cam_pos[2]:.5f}",
                 "xyaxes": " ".join(f"{v:.5f}" for v in xyaxes),
-                "fovy": "48",
+                "fovy": "46",
             },
         )
         world.insert(0, cam_el)

@@ -5,6 +5,7 @@
 
 pub mod c_abi;
 pub mod error;
+pub mod mesh_gen;
 pub mod mjcf_builder;
 pub mod physics_band;
 pub mod reward;

@@ -357,3 +357,65 @@ def test_hollow_containers_bottle_and_glass_pipeline_and_physics(tmp_path: Path)
     assert inside_can is not None
     assert inside_can.canonical_name == "aluminum_beverage_can"
     assert inside_can.shape.kind == "cylinder"
+
+
+def test_pepsi_bottle_inside_hollow_glass_jar_and_depenetration(tmp_path: Path) -> None:
+    from real2sim.render import MujocoSnapshotRenderer
+
+    reply = {
+        "scene_name": "pepsi_and_glass_jar",
+        "support": {
+            "name": "table",
+            "center_xyz": [0.5, 0.0, 0.35],
+            "half_extents": [0.45, 0.55, 0.05],
+            "friction": {"min": 0.4, "max": 0.8},
+        },
+        "objects": [
+            {
+                "id": "glass_jar",
+                "query": "wide empty glass jar",
+                "category": "jar",
+                "pos_xyz": [0.50, 0.12, 0.485],
+                "rgba": [0.80, 0.94, 0.98, 1.0],
+                "movable": True,
+                "inside_of": None,
+            },
+            {
+                "id": "pepsi_in_jar",
+                "query": "pepsi plastic bottle",
+                "category": "bottle",
+                # Intentionally slightly off-center + slightly low Z to verify auto-centering inside empty jar.
+                "pos_xyz": [0.52, 0.14, 0.45],
+                "rgba": [0.75, 0.90, 0.98, 1.0],
+                "movable": True,
+                "inside_of": "glass_jar",
+            },
+            {
+                "id": "pepsi_on_table",
+                "query": "pepsi plastic bottle",
+                "category": "bottle",
+                "pos_xyz": [0.48, -0.15, 0.496],
+                "rgba": [0.75, 0.90, 0.98, 1.0],
+                "movable": True,
+                "inside_of": None,
+            },
+        ],
+    }
+
+    spec = Real2SimPipeline(VlmSceneExtractor(_StubVlmProvider(reply)), LocalCatalogRetriever()).build_scene_spec(
+        [("front", "ZmFrZQ==")]
+    )
+    by_id = {o.id: o for o in spec.objects}
+    assert by_id["pepsi_in_jar"].inside_of == "glass_jar"
+    assert by_id["glass_jar"].shape.kind == "hollow_cylinder"
+    assert by_id["glass_jar"].shape.radius > by_id["pepsi_in_jar"].shape.body_radius + 0.01
+
+    report = MujocoSnapshotRenderer().render_and_settle(
+        spec, tmp_path / "pepsi_jar_out", seed=0, settle_steps=200, width=640, height=480
+    )
+    jar_pos = np.array(report.settled_positions["glass_jar"])
+    inner_pos = np.array(report.settled_positions["pepsi_in_jar"])
+    outer_pos = np.array(report.settled_positions["pepsi_on_table"])
+    assert np.linalg.norm(inner_pos[:2] - jar_pos[:2]) < 0.03
+    assert inner_pos[2] > jar_pos[2] - 0.02
+    assert outer_pos[2] > 0.48

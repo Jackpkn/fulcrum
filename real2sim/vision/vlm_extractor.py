@@ -37,6 +37,7 @@ Inspect the provided image(s) and return ONE valid JSON object only (no extra pr
       "pos_xyz": [x, y, z],
       "rgba": [r, g, b, a],
       "movable": true,
+      "inside_of": null,
       "material": {"kind": "opaque", "specular": 0.5, "shininess": 0.5, "max_safe_force_n": null},
       "shape": {"kind": "box", "half_extents": [hx, hy, hz]},
       "physics": {"mass_kg": {"min": m_lo, "max": m_hi}, "friction": {"min": f_lo, "max": f_hi}},
@@ -44,17 +45,22 @@ Inspect the provided image(s) and return ONE valid JSON object only (no extra pr
     }
   ]
 }
+Camera & World Coordinate Convention (right-handed, meters):
+- The camera views the workbench from -X looking toward +X.
+- Therefore LEFT in the image = POSITIVE Y (+y), RIGHT in the image = NEGATIVE Y (-y).
+- CLOSER to camera = smaller X; FURTHER back = larger X. UP = +Z.
 Allowed shape schemas:
 - {"kind": "box", "half_extents": [hx, hy, hz]} (solid rectangular objects only)
 - {"kind": "hollow_box", "half_extents": [hx, hy, hz], "wall_thickness": t} (use for open baskets, trays, bins, crates)
 - {"kind": "cylinder", "radius": r, "half_height": hh} (cans, solid cylinders)
-- {"kind": "hollow_cylinder", "radius": r, "half_height": hh, "wall_thickness": t, "segments": 12} (use for glass jars, bowls, cups, tumblers)
+- {"kind": "hollow_cylinder", "radius": r, "half_height": hh, "wall_thickness": t, "segments": 14} (use for glass jars, bowls, cups, tumblers; ensure radius > inner items + t)
 - {"kind": "bottle", "body_radius": rb, "body_half_height": hhb, "neck_radius": rn, "neck_half_height": hhn} (use for water/soda/Pepsi/glass bottles; center z = table_top + hhb + hhn)
 - {"kind": "sphere", "radius": r}
 - {"kind": "capsule", "radius": r, "half_height": hh}
 Allowed material.kind: "opaque" | "glass" | "clear_plastic" | "ceramic" | "metal" | "wood".
-For glass or transparent plastic objects, set material.kind to "glass" or "clear_plastic", rgba alpha in [0.35, 0.55], low friction (0.15..0.38), and max_safe_force_n (e.g. 15.0 for glass).
-Place tabletop objects cleanly at z = support_top + object_half_height (or inside container floor if seated in a hollow_box/hollow_cylinder).
+For glass or transparent plastic objects, set material.kind to "glass" or "clear_plastic", rgba alpha in [0.28, 0.45], low friction (0.15..0.38), and max_safe_force_n (e.g. 15.0 for glass).
+Set "inside_of" to the container object's "id" whenever an item sits inside a basket, jar, bowl, or tray.
+Keep at least 0.02 m horizontal gap between neighboring free tabletop objects so they do not overlap.
 Return only the JSON object. All units in meters and kilograms."""
 
 
@@ -107,6 +113,7 @@ def parse_draft_scene(raw: dict[str, Any]) -> DraftScene:
                 suggested_shape=shape,
                 suggested_physics=physics,
                 suggested_material=mat,
+                inside_of=str(item["inside_of"]) if item.get("inside_of") else None,
                 suggested_articulation=art,
             )
         )
