@@ -225,3 +225,22 @@ def test_native_compiler_rejects_bad_scene_json() -> None:
 
     with pytest.raises(NativeLibError):
         NativeSceneCompiler().compile_xml(bad_spec)
+
+
+def test_snapshot_renderer_settles_gravity_and_saves_comparison_strip(tmp_path: Path) -> None:
+    from real2sim.render import MujocoSnapshotRenderer
+
+    extractor = VlmSceneExtractor(_StubVlmProvider(_sample_vlm_reply()))
+    retriever = ChainedAssetRetriever(
+        [LocalCatalogRetriever(), OpenFoodFactsRetriever(fetcher=_StubHttpFetcher())]
+    )
+    spec = Real2SimPipeline(extractor, retriever).build_scene_spec([("cam", "ZmFrZQ==")])
+
+    report = MujocoSnapshotRenderer().render_and_settle(
+        spec, tmp_path / "render_out", seed=3, settle_steps=120, width=320, height=240
+    )
+    assert report.initial_png.is_file() and report.initial_png.stat().st_size > 1000
+    assert report.settled_png.is_file() and report.settled_png.stat().st_size > 1000
+    assert report.comparison_png.is_file() and report.comparison_png.stat().st_size > 2000
+    assert "drink_can" in report.settled_positions
+    assert report.total_contacts_after_settle >= 1

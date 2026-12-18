@@ -18,31 +18,37 @@ from real2sim.models import (
 )
 
 _SYSTEM_PROMPT = """You are a Real-to-Simulation physics scene parser.
-Inspect the provided image(s) and return STRICT JSON describing:
+Inspect the provided image(s) and return ONE valid JSON object only (no extra prose) matching:
 {
   "scene_name": "<ascii_identifier>",
   "support": {
     "name": "table",
-    "center_xyz": [x, y, z],
-    "half_extents": [hx, hy, hz],
-    "friction": {"min": f_lo, "max": f_hi},
-    "rgba": [r, g, b, a]
+    "center_xyz": [0.5, 0.0, 0.35],
+    "half_extents": [0.45, 0.55, 0.05],
+    "friction": {"min": 0.35, "max": 0.80},
+    "rgba": [0.78, 0.72, 0.62, 1.0]
   },
   "objects": [
     {
       "id": "<unique_ascii_id>",
-      "query": "<specific product/object name for internet/catalog retrieval>",
+      "query": "<specific product/object name for catalog or web lookup>",
       "category": "<object category>",
       "pos_xyz": [x, y, z],
       "rgba": [r, g, b, a],
       "movable": true,
-      "shape": {"kind": "box|cylinder|sphere|capsule", ...},
+      "shape": {"kind": "box", "half_extents": [hx, hy, hz]},
       "physics": {"mass_kg": {"min": m_lo, "max": m_hi}, "friction": {"min": f_lo, "max": f_hi}},
       "articulation": null
     }
   ]
 }
-Never invent unreal objects. Keep all dimensions in meters and masses in kilograms."""
+Allowed shape schemas:
+- {"kind": "box", "half_extents": [hx, hy, hz]}
+- {"kind": "cylinder", "radius": r, "half_height": hh}
+- {"kind": "sphere", "radius": r}
+- {"kind": "capsule", "radius": r, "half_height": hh}
+Place tabletop objects slightly above support top z = center_xyz[2] + half_extents[2] + object_half_height.
+Return only the JSON object. All units in meters and kilograms."""
 
 
 class VlmSceneExtractor(SceneExtractor):
