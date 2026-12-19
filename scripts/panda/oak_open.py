@@ -38,7 +38,7 @@ class Opening(Trial):
             if gap[0] <= 0:
                 axial = sample(self.d)["axial"][0]
                 depth = np.clip(
-                    depth + np.clip((axial + 1.0) * 0.0015, -0.01, 0.01), -0.28, 0.35
+                    depth + np.clip((axial + 1.0) * 0.0015, -0.01, 0.01), -0.28, 1.0
                 )
                 v[0, :6] += basis * depth
             self.step(phase, v, gap)
