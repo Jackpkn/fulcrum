@@ -7,6 +7,30 @@
 
 ## Resume here
 
+### Oak opening · 9961baf
+
+Original oak XML has a rigid cap. The optional variant reuses the YCB tendon
+model (4 mm pitch, 12 mm travel, 0.2 Nm resistance) with slide armature,
+explicit cap-to-bottle collisions, elliptic contacts and impratio 100.
+The cap follows the bottle tilt even after thread release. No tamper seal.
+Use the paired binaries below and a graphics context. For a fresh run use
+`.venv/bin/python -m scripts.panda.oak_open benchmarks/oak/open10 --cap 281 86`,
+then `.venv/bin/python -m scripts.panda.oak_open_audit benchmarks/oak/open10`
+and `.venv/bin/python -m scripts.panda.oak_video --threaded open10`.
+
+Development on one layout with manual pixel selection. Early trials slipped,
+tipped or spun the bottle. Discard open5 as a physics error (missing parent
+collision). Open6 pulled the bottle, open7 stopped at 2.804 turns. Open8
+with prior depth and open9 with fresh depth cleared the neck and held the cap
+aside. Open9 peaked at 3.246 turns, ending 76.1 mm up and 121.6 mm lateral
+with maximum bottle tilt 1.32 degrees. Local videos in benchmarks/oak/wide.
+22 targeted tests passed. No hardware, OMPL, training or live VLM involved.
+Rust provides paired IK. Python sequences five wrist strokes with axial
+feedback. The preview omits the live correction and scene objects.
+Next vary resistance and pose, detect release from sensors instead of
+assuming a fixed stroke count, and test failure recovery.
+
+
 ### Oak cup placement · 231ee6d
 
 Right arm, original oak simulation, hand-selected camera pixels. With the paired
