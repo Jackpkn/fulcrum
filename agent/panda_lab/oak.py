@@ -5,7 +5,7 @@ import mujoco as mj
 from .workcell import HOME, ROOT, SIDES, robot_xml
 
 
-def build_oak():
+def build_oak(*, threaded=False):
     directory = ROOT / "assets/oak_tabletop_scene"
     tree = ET.parse(directory / "model.xml").getroot()
     compiler = tree.find("compiler")
@@ -35,6 +35,10 @@ def build_oak():
     for geom in world.findall('.//geom[@class="collision"]'):
         geom.set("rgba", "0 0 0 0")
     tree.find("visual/quality").set("shadowsize", "1024")
+    if threaded:
+        from .oak_thread import attach
+
+        attach(tree)
     m = mj.MjModel.from_xml_string(ET.tostring(tree, encoding="unicode"))
     d = mj.MjData(m)
     for j in range(m.nu):

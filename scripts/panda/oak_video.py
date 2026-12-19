@@ -8,7 +8,8 @@ from agent.panda_lab.oak import build_oak, mj
 
 out = Path("benchmarks/oak/wide")
 out.mkdir(exist_ok=True)
-m, d = build_oak()
+threaded = "--threaded" in sys.argv
+m, d = build_oak(threaded=threaded)
 m.geom("studio_sweep_floor").rgba[:] = [0.18, 0.24, 0.31, 1]
 m.light_diffuse[:] *= 0.54
 m.light_specular[:] *= 0.23
@@ -18,7 +19,7 @@ cam = mj.MjvCamera()
 mj.mjv_defaultCamera(cam)
 views = {
     "Wide": ([0, 0, 0.365], 90, -29, 1.89),
-    "Side": ([0, 0.0, 0.115], 92, -24, 0.96),
+    "Side": ([-0.107, 0.25, 0.204], 226, -13, 0.595),
     "Above": ([0, -0.06, 0.12], 90, -76, 0.88),
 }
 
@@ -71,6 +72,8 @@ with mj.Renderer(m, height=720, width=1280) as r:
                 for k in indices:
                     im = render(frames[k], key)
                     label = f"{title}    /    {key}    /    {log[5 * k][0]}    /    {k / 20:.2f}s"
+                    if threaded:
+                        label += "   /   4x" if key == "Wide" else "   /   1x"
                     if reps == 2:
                         label += "    /    0.5x replay"
                     cv2.rectangle(im, (0, 0), (1280, 47), (16, 29, 40), -1)
@@ -89,12 +92,24 @@ with mj.Renderer(m, height=720, width=1280) as r:
                     for _ in range(reps):
                         ff.stdin.write(im.tobytes())
 
-            section("Wide", range(len(frames)), 1)
+            if threaded:
+                section("Wide", range(0, len(frames), 4), 1)
+                start = next(
+                    (i for i in range(len(frames)) if log[5 * i][0] == "Twist 5"), 0
+                )
+                section("Side", range(max(0, start - 10), len(frames)), 1)
+            else:
+                section("Wide", range(len(frames)), 1)
             grasp = next((i for i in range(len(frames)) if log[5 * i][0] == "Pinch"), 0)
-            section("Above", range(max(0, grasp - 12), len(frames)), 2)
+            if not threaded:
+                section("Above", range(max(0, grasp - 12), len(frames)), 2)
             ff.stdin.close()
             assert ff.wait() == 0
         print(name, flush=True)
 
     for run in sys.argv[1:]:
-        movie(run, "Oak tabletop  |  " + run)
+        if run != "--threaded":
+            movie(
+                run,
+                ("Threaded simulation" if threaded else "Oak tabletop") + "  |  " + run,
+            )

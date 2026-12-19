@@ -51,6 +51,9 @@ class Trial:
         self.targets = np.array([d.site(s + "_ee_tip").xpos for s in SIDES])
         self.events = set()
 
+    def advance(self):
+        mj.mj_step(self.m, self.d)
+
     def step(self, phase, q, gap):
         m, d = self.m, self.d
         prev = d.ctrl.copy()
@@ -59,7 +62,7 @@ class Trial:
         target[:, 7:] = np.array(gap)[:, None]
         for t in range(1, 6):
             d.ctrl[:] = prev + (target.ravel() - prev) * t / 5
-            mj.mj_step(m, d)
+            self.advance()
             # Offline contact audit only.
             for c in d.contact:
                 names = [m.body(m.geom_bodyid[g]).name for g in c.geom]
@@ -101,9 +104,11 @@ class Trial:
             raise RuntimeError(name + " blocked: " + fault)
         return path
 
-    def move(self, name, target, gap, speed=0.19, settle=18, guard=False):
+    def move(
+        self, name, target, gap, speed=0.19, settle=18, guard=False, reference=None
+    ):
         path = self.plan(sample(self.d)["q"], target, speed, gap, name)
-        force = sample(self.d)["axial"][self.active]
+        force = sample(self.d)["axial"][self.active] if reference is None else reference
         for k, q in enumerate(path + [path[-1]] * settle):
             self.step(name, q, gap)
             obs = sample(self.d)
