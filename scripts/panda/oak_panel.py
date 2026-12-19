@@ -22,17 +22,35 @@ def run(case):
     stats = grade(out, model)
     log = json.loads((out / "log.json").read_text())
     probes = json.loads((out / "probes.json").read_text())
+    retry_info = json.loads((out / "retries.json").read_text())
+    retries = retry_info["retries"]
+    first_status = retry_info["first_attempt_status"]
+    false_release = log["status"] == "held clear" and not stats["opened"]
     result = dict(
         **asdict(bottle),
         **stats,
         controller=log["status"],
+        first_attempt_status=first_status,
+        first_attempt_opened=bool(stats["opened"] and len(retries) == 0),
+        retries_used=len(retries),
+        retries=retries,
+        false_release=false_release,
         probes=probes,
         contacts=log["contacts"],
         sim_s=len(log["samples"]) / 100,
         wall_s=round(wall, 3),
     )
     (out / "result.json").write_text(json.dumps(result, indent=2))
-    print("RESULT", out.name, bottle.kind, log["status"], stats["opened"], flush=True)
+    print(
+        "RESULT",
+        out.name,
+        bottle.kind,
+        f"first={first_status}",
+        f"retries={len(retries)}",
+        f"final={log['status']}",
+        stats["opened"],
+        flush=True,
+    )
     return result
 
 

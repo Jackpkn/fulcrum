@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from agent.panda_lab.cap_sensing import detect_cap, probe_fn
+from agent.panda_lab.cap_sensing import detect_cap, probe_fn, validate_recentered_cap
 from agent.open_lab.episode import F
 from pathlib import Path
 import numpy as np
@@ -38,7 +38,7 @@ class Opening(Trial):
             if gap[0] <= 0:
                 axial = sample(self.d)["axial"][0]
                 depth = np.clip(
-                    depth + np.clip((axial + 1.0) * 0.0015, -0.01, 0.01), -0.28, 1.0
+                    depth + np.clip((axial + 1.0) * 0.0015, -0.01, 0.01), -0.28, 0.35
                 )
                 v[0, :6] += basis * depth
             self.step(phase, v, gap)
@@ -83,39 +83,89 @@ class Opening(Trial):
                 return stable >= 6
         raise RuntimeError("Inconclusive load probe")
 
-    def open_cap(self, top):
+    def retract_and_rescan(self, observe_targets, attempt_idx, safe_z):
+        opened = [0.036, 0.036]
         target = self.targets.copy()
+        target[0, 2] = max(float(target[0, 2]) + 0.065, safe_z)
+        self.move("Retract lift", target, opened, 0.28, settle=6)
+        self.move("Retract home", observe_targets, opened, 0.32, settle=10)
+        depth = scan(self.m, self.d, self.out, name=f"depth_retry_{attempt_idx}.npy")
+        return detect_cap(depth, HEIGHT, F)
+
+    def open_cap(self, top, observe_targets=None, max_retries=2):
         opened = [0.029, 0.036]
         closed = [0.0, 0.036]
-        target[0] = top + [0, 0, 0.05]
-        self.move("Approach", target, opened, 0.32)
-        self.twist(2.35, "Align", opened)
-        neutral = sample(self.d)["axial"][0]
-        target[0, 2] = top[2] - 0.009
-        self.move("Descend", target, opened, 0.12)
-        # Elapsed feedback ticks only bound failure. No turn count implies release.
+        cur_top = np.array(top, dtype=float)
+        attempt = 0
+        self.first_attempt_status = None
         while len(self.history) < 6500:
-            self.move("Pinch", target, closed, settle=10)
-            if min(sample(self.d)["contact"][0]) < 0.1:
-                raise RuntimeError("Empty pinch")
-            press = target.copy()
-            press[0, 2] -= 0.002
-            self.move("Preload", press, closed, 0.04, settle=4)
-            self.twist(-2.18, f"Twist {len(self.probes) + 1}", closed)
-            if self.probe(neutral, closed):
-                break
-            self.move("Regrip", press, opened, settle=6)
-            target[0, 2] += 0.0025
-            self.move("Follow", target, opened, settle=4)
-            self.twist(2.35, "Reset", opened)
-        else:
-            raise RuntimeError("Search time exhausted")
-        target[0, 2] += 0.065
-        self.move("Lift", target, closed, 0.12, guard=True, reference=neutral)
-        if self.targets[0, 2] < target[0, 2] - 0.005:
-            raise RuntimeError("Lift resisted")
-        target[0, 0] -= 0.12
-        self.move("Transfer", target, closed, 0.19, settle=60)
+            try:
+                target = self.targets.copy()
+                target[0] = cur_top + [0, 0, 0.05]
+                self.move("Approach", target, opened, 0.32)
+                self.twist(2.35, "Align", opened)
+                neutral = sample(self.d)["axial"][0]
+                target[0, 2] = cur_top[2] - 0.009
+                self.move("Descend", target, opened, 0.12)
+                # Elapsed feedback ticks only bound failure. No turn count implies release.
+                while len(self.history) < 6500:
+                    self.move("Pinch", target, closed, settle=10)
+                    if min(sample(self.d)["contact"][0]) < 0.1:
+                        raise RuntimeError("Empty pinch")
+                    press = target.copy()
+                    press[0, 2] -= 0.002
+                    self.move("Preload", press, closed, 0.04, settle=4)
+                    self.twist(-2.18, f"Twist {len(self.probes) + 1}", closed)
+                    if self.probe(neutral, closed):
+                        break
+                    self.move("Regrip", press, opened, settle=6)
+                    target[0, 2] += 0.0025
+                    self.move("Follow", target, opened, settle=4)
+                    self.twist(2.35, "Reset", opened)
+                else:
+                    raise RuntimeError("Search time exhausted")
+                if self.first_attempt_status is None:
+                    self.first_attempt_status = "held clear"
+                target[0, 2] += 0.065
+                self.move("Lift", target, closed, 0.12, guard=True, reference=neutral)
+                if self.targets[0, 2] < target[0, 2] - 0.005:
+                    raise RuntimeError("Lift resisted")
+                target[0, 0] -= 0.12
+                self.move("Transfer", target, closed, 0.19, settle=60)
+                return
+            except RuntimeError as err:
+                msg = str(err)
+                if self.first_attempt_status is None:
+                    self.first_attempt_status = msg
+                recoverable = msg in (
+                    "Pinch lost",
+                    "Empty pinch",
+                    "Invalid or lost pinch on probe",
+                )
+                if (
+                    not recoverable
+                    or observe_targets is None
+                    or attempt >= max_retries
+                ):
+                    raise
+                attempt += 1
+                new_top = self.retract_and_rescan(
+                    observe_targets, attempt, float(cur_top[2]) + 0.075
+                )
+                delta = validate_recentered_cap(cur_top, new_top)
+                self.retries.append(
+                    dict(
+                        attempt=attempt,
+                        reason=msg,
+                        prev_top=np.round(cur_top, 5).tolist(),
+                        new_top=np.round(new_top, 5).tolist(),
+                        delta_xy_mm=round(float(np.hypot(delta[0], delta[1]) * 1000.0), 2),
+                        delta_z_mm=round(float(delta[2] * 1000.0), 2),
+                    )
+                )
+                print("RECENTER", self.retries[-1], flush=True)
+                cur_top = new_top
+        raise RuntimeError("Search time exhausted")
 
 
 def execute(out, bottle=None, saved=None):
@@ -128,14 +178,26 @@ def execute(out, bottle=None, saved=None):
     depth = np.load(saved) if saved else scan(m, d, out)
     ctl = Opening(m, d, out)
     ctl.probes = []
+    ctl.retries = []
+    ctl.first_attempt_status = None
+    observe_targets = ctl.targets.copy()
     ctl.step("Observe", sample(d)["q"], [0.036, 0.036])
     try:
-        ctl.open_cap(detect_cap(depth, HEIGHT, F))
+        ctl.open_cap(detect_cap(depth, HEIGHT, F), observe_targets=observe_targets)
     except RuntimeError as e:
         ctl.save(str(e))
     else:
         ctl.save("held clear")
     (out / "probes.json").write_text(json.dumps(ctl.probes))
+    (out / "retries.json").write_text(
+        json.dumps(
+            dict(
+                first_attempt_status=ctl.first_attempt_status,
+                retries=ctl.retries,
+            ),
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

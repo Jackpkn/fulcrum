@@ -30,12 +30,12 @@ def surface(depth, uv, r):
     )
 
 
-def scan(m, d, out):
+def scan(m, d, out, name="depth.npy"):
     with mj.Renderer(m, height=480, width=640) as r:
         r.update_scene(d, camera="overhead")
         r.enable_depth_rendering()
         depth = r.render().copy()
-    np.save(out / "depth.npy", depth)
+    np.save(out / name, depth)
     return depth
 
 
