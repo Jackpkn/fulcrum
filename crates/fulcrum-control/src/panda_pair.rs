@@ -1,4 +1,5 @@
 //! Calibrated serial-chain IK and synchronized trajectories. No scene state.
+mod release;
 use nalgebra::{
     Isometry3 as Iso, SMatrix, SVector, Translation3, UnitQuaternion as Rot, Vector3 as V,
 };

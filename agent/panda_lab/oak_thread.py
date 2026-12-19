@@ -11,9 +11,13 @@ from agent.platforms.ycb_bottle import (
 )
 
 
-def attach(tree):
+def attach(tree, bottle=None):
     body = tree.find('worldbody/body[@name="pepsi_bottle"]')
-    cap = ET.SubElement(body, "body", name="oak_cap", pos="0 0 .2125")
+    from .bottles import configure
+
+    seat = configure(tree, body, bottle) if bottle else 0.2125
+    travel = bottle.travel if bottle else THREAD_LENGTH_M
+    cap = ET.SubElement(body, "body", name="oak_cap", pos=f"0 0 {seat}")
     for suffix, axis in [("x", "1 0 0"), ("y", "0 1 0")]:
         ET.SubElement(
             cap,
@@ -30,7 +34,7 @@ def attach(tree):
         name="cap_spin",
         type="hinge",
         axis="0 0 1",
-        frictionloss=str(THREAD_FRICTION_NM),
+        frictionloss=str(bottle.resistance if bottle else THREAD_FRICTION_NM),
         armature=str(THREAD_ARMATURE_KG_M2),
         damping=".01",
     )
@@ -41,7 +45,7 @@ def attach(tree):
         name="cap_slide",
         type="slide",
         axis="0 0 1",
-        range=f"0 {THREAD_LENGTH_M}",
+        range=f"0 {travel}",
         solreflimit=".004 1",
         armature=".03",
     )
@@ -80,9 +84,10 @@ def attach(tree):
 def runout(m, d):
     if m.tendon_stiffness[0] == 0:
         return
+    travel = m.joint("cap_slide").range[1]
     if (
-        d.joint("cap_spin").qpos[0] * THREAD_SLOPE_M_PER_RAD >= THREAD_LENGTH_M
-        and d.joint("cap_slide").qpos[0] >= THREAD_LENGTH_M - 0.0001
+        d.joint("cap_spin").qpos[0] * THREAD_SLOPE_M_PER_RAD >= travel
+        and d.joint("cap_slide").qpos[0] >= travel - 0.0001
     ):
         m.tendon_stiffness[0] = m.tendon_damping[0] = 0
         for axis in ("x", "y", "slide"):

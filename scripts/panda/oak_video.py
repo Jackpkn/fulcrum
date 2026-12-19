@@ -94,9 +94,9 @@ with mj.Renderer(m, height=720, width=1280) as r:
 
             if threaded:
                 section("Wide", range(0, len(frames), 4), 1)
-                start = next(
-                    (i for i in range(len(frames)) if log[5 * i][0] == "Twist 5"), 0
-                )
+                phases = [sample[0] for sample in log[::5]]
+                last = next((p for p in reversed(phases) if p.startswith("Twist")), None)
+                start = phases.index(last) if last else 0
                 section("Side", range(max(0, start - 10), len(frames)), 1)
             else:
                 section("Wide", range(len(frames)), 1)
