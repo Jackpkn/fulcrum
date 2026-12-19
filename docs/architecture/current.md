@@ -1,5 +1,19 @@
 # Current experiment
 
+## Oak cap feedback · dd93841
+
+[First attempts and probes](../validation/oak-caps-72819.json) · 8/9 opened in
+MuJoCo, with all nine final controller decisions matching offline grading.
+Run `python -m scripts.panda.oak_panel NEW_DIR --seed 72819 --workers 3`
+then `python -m scripts.panda.oak_panel_video NEW_DIR` with the release bridge built.
+One active arm, overhead depth, no inference. Three upright profiles share
+a simplified thread model and fixed surrounding clutter. Each successful
+episode took 3–5 probes. Wrist endpoints and regrip feed remain configured.
+Trial 07 lost pinch after 0.043 turns at 0.2843 Nm. Next, test recentering
+from a fresh depth observation after grip loss, keeping retries separate and
+measuring false releases on a fresh seed. No hardware validation.
+
+
 **Updated 17 December 2026 · Open · Real-time manipulation and world model**
 
 [Accepted architecture](fulcrum.md) · [Validation record](../validation/control.md)
