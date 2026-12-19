@@ -46,6 +46,14 @@ def detect_cap(depth, height, focal):
     return np.array(candidates[0])
 
 
+def validate_recentered_cap(prev_top, new_top, max_drop_m=0.015):
+    """Reject a rescanned peak that dropped more than cap height (uncapped bottle neck)."""
+    delta = np.asarray(new_top, dtype=float) - np.asarray(prev_top, dtype=float)
+    if float(delta[2]) < -float(max_drop_m):
+        raise RuntimeError("Cap missing after retract")
+    return delta
+
+
 @lru_cache
 def probe_fn():
     fn = _lib().fulcrum_cap_probe
