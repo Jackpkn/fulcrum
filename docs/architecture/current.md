@@ -1,20 +1,28 @@
 # Current experiment
 
-## Oak cap feedback · dd93841
+## Oak cap recentering · 4244e9a
 
-[First attempts and probes](../validation/oak-caps-72819.json) · 8/9 opened in
-MuJoCo, with all nine final controller decisions matching offline grading.
-Run `python -m scripts.panda.oak_panel NEW_DIR --seed 72819 --workers 3`
-then `python -m scripts.panda.oak_panel_video NEW_DIR` with the release bridge built.
-One active arm, overhead depth, no inference. Three upright profiles share
-a simplified thread model and fixed surrounding clutter. Each successful
-episode took 3–5 probes. Wrist endpoints and regrip feed remain configured.
-Trial 07 lost pinch after 0.043 turns at 0.2843 Nm. Next, test recentering
-from a fresh depth observation after grip loss, keeping retries separate and
-measuring false releases on a fresh seed. No hardware validation.
+[Seed 72819 attempts & retries](../validation/oak-caps-72819.json) · [Fresh seed 91403](../validation/oak-caps-91403.json)
+· Tested at `4244e9a`: `8/9` first-attempt openings on `seed=72819`, `7/9`
+first-attempt openings on fresh `seed=91403`, and `0/18` false releases (`held clear`
+always matched `opened=true`). Six unit tests in `agent/tests/test_cap_sensing.py`
+and five `panda_pair` unit tests in `fulcrum-control` pass.
+
+After grip loss (`Pinch lost`), `scripts/panda/oak_open.py` lifts clear,
+retracts to the unobstructed overhead observation pose, scans a fresh depth
+frame (`depth_retry_1.npy`), recenters via `detect_cap`, and rejects `> 15 mm`
+height drops onto bare bottle necks (`validate_recentered_cap`). On all three
+`> 0.275 Nm` failures (`72819/07` at `0.2843 Nm`, `91403/07` at `0.2915 Nm`,
+`91403/08` at `0.2777 Nm`), first-attempt failures and fresh-depth retries
+(`12.25–16.2 mm` XY shift) are recorded distinctly in `retries.json`: `91403/08`
+recovered to complete `1.548` turns past thread release before popping the free
+cap off the neck, while high-torque unbraced `cola` bottles (`0.284–0.292 Nm`)
+still exceed freestanding table friction and tip (`94–100°`). Next, test right-arm
+bottle bracing for high-torque unscrewing, or wire Panda reach/carry onto
+`assets/kitchen_scene/model.xml`.
 
 
-**Updated 17 December 2026 · Open · Real-time manipulation and world model**
+**Updated 19 December 2026 · Open · Real-time manipulation and world model**
 
 [Accepted architecture](fulcrum.md) · [Validation record](../validation/control.md)
 · [Regression commands](../../scripts/libero/regression/README.md)
