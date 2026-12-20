@@ -79,7 +79,7 @@ class Trial:
             ]
         )
 
-    def plan(self, q, target, speed, gap, name):
+    def plan(self, q, target, speed, gap, name, quats=None):
         req = dict(
             chains=self.calibration,
             q=q,
@@ -87,6 +87,8 @@ class Trial:
             arc=[0.0, 0.0],
             speed=speed,
         )
+        if quats is not None:
+            req["quats"] = np.asarray(quats, dtype=float).tolist()
         answer = json.loads(
             subprocess.check_output(
                 [ROOT / "target/release/panda_reach"], input=json.dumps(req).encode()
@@ -105,9 +107,17 @@ class Trial:
         return path
 
     def move(
-        self, name, target, gap, speed=0.19, settle=18, guard=False, reference=None
+        self,
+        name,
+        target,
+        gap,
+        speed=0.19,
+        settle=18,
+        guard=False,
+        reference=None,
+        quats=None,
     ):
-        path = self.plan(sample(self.d)["q"], target, speed, gap, name)
+        path = self.plan(sample(self.d)["q"], target, speed, gap, name, quats=quats)
         force = sample(self.d)["axial"][self.active] if reference is None else reference
         for k, q in enumerate(path + [path[-1]] * settle):
             self.step(name, q, gap)

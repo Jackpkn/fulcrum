@@ -257,4 +257,50 @@ mod tests {
             assert!((act.translation.vector - goal.translation.vector).norm() < 0.00007);
         }
     }
+
+    #[test]
+    fn samples_with_rotated_target_rotation() {
+        let make = || Chain {
+            base: frame(0.),
+            joints: std::array::from_fn(|_| frame(0.08)),
+            hand: frame(0.04),
+            tool: frame(0.03),
+            limits: [[-2.9, 2.9]; 7],
+            axes: [
+                [0., 0., 1.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+            ],
+        };
+        let r = Robot {
+            chains: [make(), make()],
+        };
+        let q = [[0.1, -0.5, 0.1, -1.2, 0.1, 0.8, 0.2]; 2];
+        let mut q_goal = q;
+        q_goal[1][4] += 0.6;
+        q_goal[1][5] += std::f64::consts::FRAC_PI_2;
+        q_goal[1][6] -= 0.4;
+        let target = r.fk(&q_goal);
+        assert!(target[1].rotation.angle_to(&r.fk(&q)[1].rotation) > 1.2);
+        let path = r.trajectory(q, target, [0.; 2], 0.5).unwrap();
+        let mut last = q;
+        for sample in &path {
+            assert!(
+                sample
+                    .iter()
+                    .flatten()
+                    .zip(last.iter().flatten())
+                    .all(|(a, b)| (a - b).abs() <= 0.01951)
+            );
+            last = *sample;
+        }
+        for (act, goal) in r.fk(path.last().unwrap()).iter().zip(target) {
+            assert!((act.translation.vector - goal.translation.vector).norm() < 0.0001);
+            assert!(act.rotation.angle_to(&goal.rotation) < 0.0005);
+        }
+    }
 }
