@@ -6,10 +6,10 @@
     "resistance": 0.074,
     "travel": 0.006,
     "opened": true,
-    "peak_turns": 2.131,
-    "vertical_mm": 71.2,
-    "lateral_mm": 121.4,
-    "max_bottle_tilt_deg": 0.75,
+    "peak_turns": 2.155,
+    "vertical_mm": 71.3,
+    "lateral_mm": 119.7,
+    "max_bottle_tilt_deg": 0.22,
     "controller": "held clear",
     "first_attempt_status": "held clear",
     "first_attempt_opened": true,
@@ -19,26 +19,28 @@
     "probes": [
       {
         "rise_mm": 0.71,
-        "load_N": 4.05,
+        "load_N": 4.38,
         "clear": false
       },
       {
-        "rise_mm": 0.68,
-        "load_N": 3.87,
+        "rise_mm": 0.71,
+        "load_N": 4.44,
         "clear": false
       },
       {
-        "rise_mm": 15.27,
-        "load_N": -0.37,
+        "rise_mm": 15.23,
+        "load_N": -0.36,
         "clear": true
       }
     ],
     "contacts": [
       "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
     ],
-    "sim_s": 24.07,
-    "wall_s": 6.042
+    "sim_s": 31.42,
+    "wall_s": 10.887
   },
   {
     "kind": "round",
@@ -47,107 +49,10 @@
     "resistance": 0.0929,
     "travel": 0.009,
     "opened": true,
-    "peak_turns": 2.868,
-    "vertical_mm": 74.5,
-    "lateral_mm": 121.0,
-    "max_bottle_tilt_deg": 0.79,
-    "controller": "held clear",
-    "first_attempt_status": "held clear",
-    "first_attempt_opened": true,
-    "retries_used": 0,
-    "retries": [],
-    "false_release": false,
-    "probes": [
-      {
-        "rise_mm": 0.71,
-        "load_N": 3.71,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.71,
-        "load_N": 3.7,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.7,
-        "load_N": 3.73,
-        "clear": false
-      },
-      {
-        "rise_mm": 15.26,
-        "load_N": -0.36,
-        "clear": true
-      }
-    ],
-    "contacts": [
-      "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
-    ],
-    "sim_s": 31.11,
-    "wall_s": 7.394
-  },
-  {
-    "kind": "square",
-    "x": -0.01679,
-    "y": 0.26657,
-    "resistance": 0.1116,
-    "travel": 0.012,
-    "opened": true,
-    "peak_turns": 3.596,
-    "vertical_mm": 76.9,
-    "lateral_mm": 118.7,
-    "max_bottle_tilt_deg": 1.72,
-    "controller": "held clear",
-    "first_attempt_status": "held clear",
-    "first_attempt_opened": true,
-    "retries_used": 0,
-    "retries": [],
-    "false_release": false,
-    "probes": [
-      {
-        "rise_mm": 0.72,
-        "load_N": 3.67,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.73,
-        "load_N": 3.62,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.73,
-        "load_N": 3.6,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.7,
-        "load_N": 3.68,
-        "clear": false
-      },
-      {
-        "rise_mm": 15.3,
-        "load_N": -0.38,
-        "clear": true
-      }
-    ],
-    "contacts": [
-      "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
-    ],
-    "sim_s": 37.67,
-    "wall_s": 8.484
-  },
-  {
-    "kind": "cola",
-    "x": -0.05434,
-    "y": 0.24708,
-    "resistance": 0.1458,
-    "travel": 0.009,
-    "opened": true,
-    "peak_turns": 2.772,
-    "vertical_mm": 74.0,
-    "lateral_mm": 120.3,
-    "max_bottle_tilt_deg": 1.18,
+    "peak_turns": 2.873,
+    "vertical_mm": 74.4,
+    "lateral_mm": 121.6,
+    "max_bottle_tilt_deg": 0.21,
     "controller": "held clear",
     "first_attempt_status": "held clear",
     "first_attempt_opened": true,
@@ -157,109 +62,17 @@
     "probes": [
       {
         "rise_mm": 0.69,
-        "load_N": 3.94,
+        "load_N": 3.93,
         "clear": false
       },
-      {
-        "rise_mm": 0.66,
-        "load_N": 3.87,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.66,
-        "load_N": 3.62,
-        "clear": false
-      },
-      {
-        "rise_mm": 15.3,
-        "load_N": -0.37,
-        "clear": true
-      }
-    ],
-    "contacts": [
-      "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
-    ],
-    "sim_s": 30.88,
-    "wall_s": 6.662
-  },
-  {
-    "kind": "round",
-    "x": 0.0152,
-    "y": 0.24198,
-    "resistance": 0.166,
-    "travel": 0.012,
-    "opened": true,
-    "peak_turns": 3.51,
-    "vertical_mm": 77.0,
-    "lateral_mm": 120.5,
-    "max_bottle_tilt_deg": 1.65,
-    "controller": "held clear",
-    "first_attempt_status": "held clear",
-    "first_attempt_opened": true,
-    "retries_used": 0,
-    "retries": [],
-    "false_release": false,
-    "probes": [
       {
         "rise_mm": 0.7,
-        "load_N": 3.57,
+        "load_N": 4.01,
         "clear": false
       },
       {
         "rise_mm": 0.69,
-        "load_N": 3.6,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.65,
-        "load_N": 3.58,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.67,
-        "load_N": 3.5,
-        "clear": false
-      },
-      {
-        "rise_mm": 15.29,
-        "load_N": -0.38,
-        "clear": true
-      }
-    ],
-    "contacts": [
-      "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
-    ],
-    "sim_s": 37.9,
-    "wall_s": 8.295
-  },
-  {
-    "kind": "square",
-    "x": -0.05936,
-    "y": 0.2185,
-    "resistance": 0.145,
-    "travel": 0.006,
-    "opened": true,
-    "peak_turns": 2.145,
-    "vertical_mm": 71.3,
-    "lateral_mm": 120.0,
-    "max_bottle_tilt_deg": 0.56,
-    "controller": "held clear",
-    "first_attempt_status": "held clear",
-    "first_attempt_opened": true,
-    "retries_used": 0,
-    "retries": [],
-    "false_release": false,
-    "probes": [
-      {
-        "rise_mm": 0.74,
-        "load_N": 3.95,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.74,
-        "load_N": 3.94,
+        "load_N": 3.93,
         "clear": false
       },
       {
@@ -270,77 +83,24 @@
     ],
     "contacts": [
       "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
-    ],
-    "sim_s": 23.98,
-    "wall_s": 5.583
-  },
-  {
-    "kind": "cola",
-    "x": -0.02,
-    "y": 0.26417,
-    "resistance": 0.2843,
-    "travel": 0.012,
-    "opened": false,
-    "peak_turns": 0.079,
-    "vertical_mm": 0.4,
-    "lateral_mm": 0.8,
-    "max_bottle_tilt_deg": 94.18,
-    "controller": "Expected one cap, found 0",
-    "first_attempt_status": "Pinch lost",
-    "first_attempt_opened": false,
-    "retries_used": 1,
-    "retries": [
-      {
-        "attempt": 1,
-        "reason": "Pinch lost",
-        "prev_top": [
-          -0.02005,
-          0.26363,
-          0.23531
-        ],
-        "new_top": [
-          -0.00564,
-          0.27103,
-          0.23545
-        ],
-        "delta_xy_mm": 16.2,
-        "delta_z_mm": 0.14
-      }
-    ],
-    "false_release": false,
-    "probes": [
-      {
-        "rise_mm": 0.25,
-        "load_N": 4.44,
-        "clear": false
-      },
-      {
-        "rise_mm": 0.56,
-        "load_N": 4.71,
-        "clear": false
-      }
-    ],
-    "contacts": [
-      "left_left_finger / oak_cap",
-      "left_left_finger / pepsi_bottle",
       "left_right_finger / oak_cap",
-      "left_right_finger / pepsi_bottle"
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
     ],
-    "sim_s": 32.3,
-    "wall_s": 8.775
+    "sim_s": 38.47,
+    "wall_s": 16.302
   },
   {
-    "kind": "round",
-    "x": 0.00471,
-    "y": 0.22422,
-    "resistance": 0.2512,
-    "travel": 0.006,
+    "kind": "square",
+    "x": -0.01679,
+    "y": 0.26657,
+    "resistance": 0.1116,
+    "travel": 0.012,
     "opened": true,
-    "peak_turns": 1.862,
-    "vertical_mm": 70.9,
-    "lateral_mm": 130.4,
-    "max_bottle_tilt_deg": 1.87,
+    "peak_turns": 3.6,
+    "vertical_mm": 76.7,
+    "lateral_mm": 119.5,
+    "max_bottle_tilt_deg": 0.19,
     "controller": "held clear",
     "first_attempt_status": "held clear",
     "first_attempt_opened": true,
@@ -349,39 +109,195 @@
     "false_release": false,
     "probes": [
       {
-        "rise_mm": 0.61,
-        "load_N": 3.57,
-        "clear": false
-      },
-      {
         "rise_mm": 0.69,
-        "load_N": 3.17,
+        "load_N": 4.0,
         "clear": false
       },
       {
-        "rise_mm": 15.27,
-        "load_N": -0.38,
+        "rise_mm": 0.7,
+        "load_N": 3.95,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.7,
+        "load_N": 4.02,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.68,
+        "load_N": 4.01,
+        "clear": false
+      },
+      {
+        "rise_mm": 15.3,
+        "load_N": -0.36,
         "clear": true
       }
     ],
     "contacts": [
       "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
     ],
-    "sim_s": 24.37,
-    "wall_s": 6.065
+    "sim_s": 45.01,
+    "wall_s": 15.861
+  },
+  {
+    "kind": "cola",
+    "x": -0.05434,
+    "y": 0.24708,
+    "resistance": 0.1458,
+    "travel": 0.009,
+    "opened": true,
+    "peak_turns": 2.878,
+    "vertical_mm": 74.6,
+    "lateral_mm": 118.5,
+    "max_bottle_tilt_deg": 0.31,
+    "controller": "held clear",
+    "first_attempt_status": "held clear",
+    "first_attempt_opened": true,
+    "retries_used": 0,
+    "retries": [],
+    "false_release": false,
+    "probes": [
+      {
+        "rise_mm": 0.7,
+        "load_N": 4.29,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.7,
+        "load_N": 4.25,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.7,
+        "load_N": 4.24,
+        "clear": false
+      },
+      {
+        "rise_mm": 15.26,
+        "load_N": -0.36,
+        "clear": true
+      }
+    ],
+    "contacts": [
+      "left_left_finger / oak_cap",
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
+    ],
+    "sim_s": 38.24,
+    "wall_s": 10.518
+  },
+  {
+    "kind": "round",
+    "x": 0.0152,
+    "y": 0.24198,
+    "resistance": 0.166,
+    "travel": 0.012,
+    "opened": true,
+    "peak_turns": 3.569,
+    "vertical_mm": 77.0,
+    "lateral_mm": 120.8,
+    "max_bottle_tilt_deg": 0.24,
+    "controller": "held clear",
+    "first_attempt_status": "held clear",
+    "first_attempt_opened": true,
+    "retries_used": 0,
+    "retries": [],
+    "false_release": false,
+    "probes": [
+      {
+        "rise_mm": 0.69,
+        "load_N": 3.77,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.68,
+        "load_N": 3.73,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.68,
+        "load_N": 3.88,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.68,
+        "load_N": 3.94,
+        "clear": false
+      },
+      {
+        "rise_mm": 15.29,
+        "load_N": -0.37,
+        "clear": true
+      }
+    ],
+    "contacts": [
+      "left_left_finger / oak_cap",
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
+    ],
+    "sim_s": 45.26,
+    "wall_s": 19.883
   },
   {
     "kind": "square",
-    "x": -0.04699,
-    "y": 0.24256,
-    "resistance": 0.2485,
-    "travel": 0.009,
+    "x": -0.05936,
+    "y": 0.2185,
+    "resistance": 0.145,
+    "travel": 0.006,
     "opened": true,
-    "peak_turns": 2.714,
-    "vertical_mm": 74.0,
-    "lateral_mm": 122.4,
-    "max_bottle_tilt_deg": 0.72,
+    "peak_turns": 2.148,
+    "vertical_mm": 71.1,
+    "lateral_mm": 119.3,
+    "max_bottle_tilt_deg": 0.26,
+    "controller": "held clear",
+    "first_attempt_status": "held clear",
+    "first_attempt_opened": true,
+    "retries_used": 0,
+    "retries": [],
+    "false_release": false,
+    "probes": [
+      {
+        "rise_mm": 0.71,
+        "load_N": 4.23,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.71,
+        "load_N": 4.18,
+        "clear": false
+      },
+      {
+        "rise_mm": 15.25,
+        "load_N": -0.36,
+        "clear": true
+      }
+    ],
+    "contacts": [
+      "left_left_finger / oak_cap",
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
+    ],
+    "sim_s": 31.32,
+    "wall_s": 11.718
+  },
+  {
+    "kind": "cola",
+    "x": -0.02,
+    "y": 0.26417,
+    "resistance": 0.2843,
+    "travel": 0.012,
+    "opened": true,
+    "peak_turns": 3.534,
+    "vertical_mm": 77.0,
+    "lateral_mm": 118.9,
+    "max_bottle_tilt_deg": 0.34,
     "controller": "held clear",
     "first_attempt_status": "held clear",
     "first_attempt_opened": true,
@@ -391,30 +307,128 @@
     "probes": [
       {
         "rise_mm": 0.68,
-        "load_N": 4.08,
+        "load_N": 4.09,
         "clear": false
       },
       {
-        "rise_mm": 0.72,
-        "load_N": 3.89,
+        "rise_mm": 0.68,
+        "load_N": 4.12,
         "clear": false
       },
       {
-        "rise_mm": 0.72,
-        "load_N": 3.82,
+        "rise_mm": 0.69,
+        "load_N": 4.16,
         "clear": false
       },
       {
-        "rise_mm": 15.28,
+        "rise_mm": 0.68,
+        "load_N": 4.1,
+        "clear": false
+      },
+      {
+        "rise_mm": 15.29,
+        "load_N": -0.37,
+        "clear": true
+      }
+    ],
+    "contacts": [
+      "left_left_finger / oak_cap",
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
+    ],
+    "sim_s": 45.09,
+    "wall_s": 17.824
+  },
+  {
+    "kind": "round",
+    "x": 0.00471,
+    "y": 0.22422,
+    "resistance": 0.2512,
+    "travel": 0.006,
+    "opened": true,
+    "peak_turns": 2.113,
+    "vertical_mm": 71.6,
+    "lateral_mm": 120.5,
+    "max_bottle_tilt_deg": 0.2,
+    "controller": "held clear",
+    "first_attempt_status": "held clear",
+    "first_attempt_opened": true,
+    "retries_used": 0,
+    "retries": [],
+    "false_release": false,
+    "probes": [
+      {
+        "rise_mm": 0.69,
+        "load_N": 3.84,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.69,
+        "load_N": 3.85,
+        "clear": false
+      },
+      {
+        "rise_mm": 15.29,
         "load_N": -0.36,
         "clear": true
       }
     ],
     "contacts": [
       "left_left_finger / oak_cap",
-      "left_right_finger / oak_cap"
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
     ],
-    "sim_s": 30.8,
-    "wall_s": 7.673
+    "sim_s": 31.76,
+    "wall_s": 9.885
+  },
+  {
+    "kind": "square",
+    "x": -0.04699,
+    "y": 0.24256,
+    "resistance": 0.2485,
+    "travel": 0.009,
+    "opened": true,
+    "peak_turns": 2.866,
+    "vertical_mm": 74.4,
+    "lateral_mm": 121.1,
+    "max_bottle_tilt_deg": 0.14,
+    "controller": "held clear",
+    "first_attempt_status": "held clear",
+    "first_attempt_opened": true,
+    "retries_used": 0,
+    "retries": [],
+    "false_release": false,
+    "probes": [
+      {
+        "rise_mm": 0.72,
+        "load_N": 4.16,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.71,
+        "load_N": 4.24,
+        "clear": false
+      },
+      {
+        "rise_mm": 0.72,
+        "load_N": 4.23,
+        "clear": false
+      },
+      {
+        "rise_mm": 15.29,
+        "load_N": -0.37,
+        "clear": true
+      }
+    ],
+    "contacts": [
+      "left_left_finger / oak_cap",
+      "left_right_finger / oak_cap",
+      "pepsi_bottle / right_left_finger",
+      "pepsi_bottle / right_right_finger"
+    ],
+    "sim_s": 38.16,
+    "wall_s": 7.179
   }
 ]
