@@ -991,22 +991,27 @@ mod tests {
                     delta_yaw_rad,
                     press_n,
                 } => {
+                    let next_yaw = self.yaw + delta_yaw_rad;
+                    let reached = (self.lo..=self.hi).contains(&next_yaw);
+                    let clamped_yaw = next_yaw.clamp(self.lo, self.hi);
                     if self.grip_closed {
                         self.press_n = *press_n;
-                        self.apply_twist(*delta_yaw_rad);
+                        self.apply_twist(clamped_yaw - self.yaw);
                     }
-                    self.yaw += delta_yaw_rad;
+                    self.yaw = clamped_yaw;
                     PrimitiveResult::Motion {
-                        reached: true,
-                        stalled: false,
+                        reached,
+                        stalled: !reached,
                     }
                 }
                 Primitive::MoveTo { xyz, wrist, .. } => {
                     let target_yaw = wrist.yaw_rad.unwrap_or(self.yaw);
+                    let yaw_ok = (self.lo..=self.hi).contains(&target_yaw);
+                    let clamped_yaw = target_yaw.clamp(self.lo, self.hi);
                     if self.grip_closed {
-                        self.apply_twist(target_yaw - self.yaw);
+                        self.apply_twist(clamped_yaw - self.yaw);
                     }
-                    self.yaw = target_yaw;
+                    self.yaw = clamped_yaw;
                     self.press_n = if self.grip_closed {
                         ((self.grasp_z - xyz[2]).max(0.0)) * KP
                     } else {
@@ -1022,8 +1027,8 @@ mod tests {
                     };
                     self.z = xyz[2];
                     PrimitiveResult::Motion {
-                        reached: true,
-                        stalled: false,
+                        reached: yaw_ok,
+                        stalled: !yaw_ok,
                     }
                 }
                 Primitive::MeasurePayload => {
