@@ -54,6 +54,27 @@ def validate_recentered_cap(prev_top, new_top, max_drop_m=0.015):
     return delta
 
 
+def detect_brace_target(depth, cap_top, height, focal):
+    """Derive a horizontal side-brace point on the bottle body below the shoulder."""
+    top = np.asarray(cap_top, dtype=float)
+    h, w = depth.shape
+    v, u = np.nonzero((depth > 0.1) & (depth < height - 0.025))
+    d = depth[v, u].astype(float)
+    x = (u - (w - 1) / 2.0) * d / float(focal)
+    y = ((h - 1) / 2.0 - v) * d / float(focal)
+    z = float(height) - d
+    radial = np.hypot(x - top[0], y - top[1])
+    ring = z[(radial > 0.020) & (radial < 0.062) & (z > 0.03) & (z < top[2] - 0.015)]
+    if len(ring) < 20:
+        raise RuntimeError("Bottle shoulder not observed for bracing")
+    shoulder_z = float(np.percentile(ring, 85))
+    upper_z = min(shoulder_z * 0.55, float(top[2]) - 0.095)
+    if upper_z < 0.065:
+        raise RuntimeError("Bottle too short for safe two-arm bracing")
+    brace_z = float(np.clip(upper_z, 0.075, 0.105))
+    return np.array([float(top[0]), float(top[1]), brace_z])
+
+
 @lru_cache
 def probe_fn():
     fn = _lib().fulcrum_cap_probe
