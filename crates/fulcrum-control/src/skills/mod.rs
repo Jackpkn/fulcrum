@@ -126,6 +126,8 @@ pub struct SkillContext<'a> {
     /// Command being executed; motions abort with `Cancelled` when a client cancels it.
     pub cmd_id: u64,
     pub held: Option<HeldVolume>,
+    /// Object being pushed, so its hidden parts are not mistaken for foreign obstacles.
+    pub pushed: Option<crate::push_dynamics::PushedObject>,
     pub peak_force_n: f32,
     pub min_clearance_m: f32,
     pub cloud_scratch: &'a mut PointCloudSoA,
@@ -313,8 +315,16 @@ impl<'a> SkillContext<'a> {
         self.settle_gripper(backend, self.cfg.robot.gripper_max_width_m, 35, 100, false);
     }
 
-    /// Attribute unowned measured voxels inside the attached payload volume to the payload.
+    /// Attribute unowned measured voxels inside the attached payload volume to the payload, and
+    /// those inside a pushed object's predicted volume to that object.
     pub fn claim_payload_voxels(&mut self, backend: &dyn RobotBackend) {
+        if let Some(pushed) = self.pushed {
+            let ee = backend.forward_kinematics(&backend.state().q).ee_pos;
+            let (a, b, r) = pushed.segment([ee.x, ee.y]);
+            self.mem
+                .esdf
+                .claim_unowned_within_capsule(a, b, r, pushed.key);
+        }
         let Some(h) = self.held else { return };
         let fk = backend.forward_kinematics(&backend.state().q);
         let off = Vector3::new(

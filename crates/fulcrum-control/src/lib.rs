@@ -26,5 +26,6 @@ pub mod contact_lab;
 pub mod live;
 pub mod panda_pair;
 pub mod proposals;
+pub mod push_dynamics;
 pub mod scene_cache;
 pub mod visual_servo;

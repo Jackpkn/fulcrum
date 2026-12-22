@@ -1,5 +1,33 @@
 # Current experiment
 
+## Pushing with a hidden load · branch physics/push-dynamics
+
+Observed failure: `push` drove a straight line through the geometric center, so a bar with its
+weight off-center spun by up to 83 degrees. Owner: predictive motion engine. Three changes in Rust:
+
+- `push_dynamics.rs` infers the center of friction `c` and friction length `l` from the observed
+  turn, using `w = (r x v) / (l^2 + |r|^2)` with `r = p - c`. No mass, friction coefficient or force
+  reading is needed. Contacts minimise expected error over the posterior. The law follows from the
+  known ellipsoidal limit surface with a sticking contact. No novelty search has been completed.
+- The hand backs off with closed jaws before lifting. Opening them in contact threw the object.
+- While the hand hides the object, its predicted volume keeps its depth points from being treated
+  as a foreign obstacle. A real neighbour within about 12 mm of that volume could be claimed too.
+
+Simulated Panda, depth perception, ground-truth scoring. Run `cargo test --release -p fulcrum-mujoco
+--test push_dynamics -- --nocapture`, with `PUSH_SEED=202` or `303` for the 32 held-out boxes.
+
+| Held-out seeds 202 + 303 | Before | Back-off only | Full |
+|---|---:|---:|---:|
+| Center within 30 mm | 23/32 | 23/32 | 30/32 |
+| And heading within 15 degrees | 15/32 | 17/32 | 23/32 |
+
+The fixed 20-case table went from 14 to 18 at the goal, but heading fell from 12 to 11. Pushes take
+longer, on average 31 s against 17 s of simulated time. Seed 101 was used for debugging. Object zoo stays 14/18
+and the disturbance matrix 24/32. `open_world_native_capture_view...` now passes (0/6 before).
+`mcp_flip_180_and_blocker_refusal_auto_clear` still fails, as it does at 11bbfb3.
+Only rigid boxes on a flat table were scored. Next: correct heading after the position is reached,
+then rolling objects (orange and banana pushes still fault).
+
 ## Oak two-arm bottle bracing · 9601236
 
 [Seed 72819](../validation/oak-caps-72819.json) · [Seed 91403](../validation/oak-caps-91403.json)

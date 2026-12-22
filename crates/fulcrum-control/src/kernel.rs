@@ -80,6 +80,7 @@ impl ManipulationKernel {
             shm,
             cmd_id: cmd.cmd_id,
             held: self.held,
+            pushed: None,
             peak_force_n: 0.0,
             min_clearance_m: f32::MAX,
             cloud_scratch: &mut self.cloud_scratch,

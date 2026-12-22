@@ -53,6 +53,32 @@ pub struct SceneObjectSpec {
     pub mass_kg: f64,
     pub rgba: [f32; 4],
     pub shape: ObjectShape,
+    /// Center of mass relative to the geometric center, body frame (m). Invisible to every camera:
+    /// a half-full crate, a hammer, a loaded tray.
+    pub com_offset: [f64; 3],
+}
+
+impl SceneObjectSpec {
+    /// Explicit `<inertial>` for an unevenly loaded object; empty when the load is uniform.
+    fn inertial_xml(&self) -> String {
+        let c = self.com_offset;
+        if c == [0.0; 3] {
+            return String::new();
+        }
+        let [x2, y2, z2] = self.half_extents.map(|h| h * h);
+        let k = self.mass_kg / 3.0;
+        format!(
+            r#"
+      <inertial mass="{:.4}" pos="{:.4} {:.4} {:.4}" diaginertia="{:.4e} {:.4e} {:.4e}"/>"#,
+            self.mass_kg,
+            c[0],
+            c[1],
+            c[2],
+            k * (y2 + z2),
+            k * (x2 + z2),
+            k * (x2 + y2),
+        )
+    }
 }
 
 pub fn default_home_q(preset: RobotPreset) -> Vec<f64> {
@@ -83,12 +109,13 @@ fn build_objects_xml(objects: &[SceneObjectSpec], yaws_rad: &[f64]) -> String {
         let (geom_type, size, orient) = o.shape.geom(o.half_extents);
         obj_xml.push_str(&format!(
             r#"    <body name="obj_{name}" pos="{x:.4} {y:.4} {z:.4}" quat="{qw:.5} 0 0 {qz:.5}">
-      <freejoint name="free_{name}"/>
+      <freejoint name="free_{name}"/>{inertial}
       <geom name="geom_{name}" type="{geom_type}" size="{size}"{orient} mass="{m:.4}"
             friction="1.1 0.02 0.002" condim="4" rgba="{r:.2} {g:.2} {b:.2} {a:.2}"/>
     </body>
 "#,
             name = o.name,
+            inertial = o.inertial_xml(),
             x = o.pos[0],
             y = o.pos[1],
             z = o.pos[2],

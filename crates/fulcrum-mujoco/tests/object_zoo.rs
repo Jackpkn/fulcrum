@@ -112,6 +112,7 @@ fn spec(item: Item, name: String, xy: [f64; 2]) -> SceneObjectSpec {
         mass_kg: item.mass_kg,
         rgba: [0.9, 0.55, 0.1, 1.0],
         shape: item.shape,
+        ..Default::default()
     }
 }
 
