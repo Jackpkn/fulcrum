@@ -1080,4 +1080,48 @@ mod tests {
             pick_rec.fault
         );
     }
+
+    #[test]
+    fn noisy_10mm_depth_raycast_pick_and_carry_succeeds_in_mujoco() {
+        let objects = vec![SceneObjectSpec {
+            name: "mug".into(),
+            pos: [0.46, -0.10, 0.030],
+            half_extents: [0.028, 0.028, 0.030],
+            mass_kg: 0.16,
+            rgba: [0.85, 0.25, 0.20, 1.0],
+            ..Default::default()
+        }];
+        let mut backend = MujocoBackend::new(&objects, 0.001).unwrap();
+        backend.set_perception_mode(PerceptionMode::DepthRaycast);
+        backend.set_depth_noise_m(0.010);
+
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 109).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(4096);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        assert_eq!(
+            kernel.mem.clusters.len(),
+            1,
+            "10mm noisy DepthRaycast must see 1 mug without table-noise ghost clusters: {:?}",
+            kernel.mem.clusters
+        );
+        let cl_id = kernel.mem.clusters[0].cluster_id;
+        let tag_rec = kernel.execute_command(&mut backend, tag_cmd(cl_id, "mug", false), None);
+        assert_eq!(
+            tag_rec.ok, 1,
+            "tag under 10mm noise failed: {}",
+            tag_rec.fault
+        );
+
+        let key = ObjectKey::from_label("mug", 1);
+        let mut carry_cmd = make_cmd(CommandOp::Carry, key);
+        carry_cmd.target_pos = [0.42, 0.16, 0.030];
+        let carry_rec = kernel.execute_command(&mut backend, carry_cmd, None);
+        assert_eq!(
+            carry_rec.ok, 1,
+            "carry under 10mm DepthRaycast noise failed: {}",
+            carry_rec.fault
+        );
+    }
 }

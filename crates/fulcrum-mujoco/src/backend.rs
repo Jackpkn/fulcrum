@@ -309,6 +309,7 @@ pub struct MujocoBackend {
     realtime_scale: f64,
     pace_steps: u64,
     perception_mode: PerceptionMode,
+    depth_noise_m: f32,
     has_particles: bool,
 }
 
@@ -539,6 +540,7 @@ impl MujocoBackend {
             realtime_scale: 0.0,
             pace_steps: 0,
             perception_mode: PerceptionMode::SimOracle,
+            depth_noise_m: 0.0,
             has_particles: false,
         })
     }
@@ -580,6 +582,10 @@ impl MujocoBackend {
 
     pub fn set_perception_mode(&mut self, mode: PerceptionMode) {
         self.perception_mode = mode;
+    }
+
+    pub fn set_depth_noise_m(&mut self, sigma_m: f32) {
+        self.depth_noise_m = sigma_m.max(0.0);
     }
 
     pub fn perception_mode(&self) -> PerceptionMode {
@@ -868,8 +874,24 @@ impl RobotBackend for MujocoBackend {
                 let cams = self.list_fixed_cameras();
                 let mut owned_frames: Vec<(Vec<f32>, DepthCameraSpec)> =
                     Vec::with_capacity(cams.len());
-                for cam in &cams {
-                    if let Some(frame) = self.render_depth_raycast(cam, 96, 72) {
+                for (ci, cam) in cams.iter().enumerate() {
+                    if let Some(mut frame) = self.render_depth_raycast(cam, 96, 72) {
+                        if self.depth_noise_m > 0.0 {
+                            let scale = self.depth_noise_m * 1.414_213_5;
+                            let seed_base = st.timestamp_ns ^ ((ci as u64 + 1) << 40);
+                            for (pi, d) in frame.0.iter_mut().enumerate() {
+                                if *d > 0.05 && *d < 3.5 {
+                                    let mut s =
+                                        (seed_base ^ (pi as u64).wrapping_mul(0x9e37_79b9)) as u32;
+                                    let mut sum6 = -3.0f32;
+                                    for _ in 0..6 {
+                                        s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                                        sum6 += (s >> 8) as f32 / (1u32 << 24) as f32;
+                                    }
+                                    *d = (*d + sum6 * scale).max(0.06);
+                                }
+                            }
+                        }
                         owned_frames.push(frame);
                     }
                 }

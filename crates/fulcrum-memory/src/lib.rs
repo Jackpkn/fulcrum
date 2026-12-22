@@ -1,5 +1,6 @@
 pub mod affordance;
 pub mod delta_log;
+pub mod denoise;
 pub mod esdf;
 pub mod motion;
 pub mod perception;
@@ -7,6 +8,7 @@ pub mod registry;
 pub mod segment;
 pub mod skill_cache;
 pub mod tracker;
+pub mod transparent;
 pub mod visibility;
 
 pub use affordance::{
@@ -19,7 +21,7 @@ pub use perception::{
     extract_foreground_clusters_rgb, fit_oriented_cluster,
     fulcrum_check_capsules_against_depth_cloud, fulcrum_rgbd_extract_clusters,
     fulcrum_rgbd_extract_multiview, localize_from_masks, perceive_from_depth_frames,
-    sample_cluster_rgb, sample_cluster_rgb_stats,
+    perceive_from_rgbd_frames, sample_cluster_rgb, sample_cluster_rgb_stats,
 };
 pub use registry::{
     ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat,

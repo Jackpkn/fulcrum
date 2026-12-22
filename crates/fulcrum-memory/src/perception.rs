@@ -10,7 +10,9 @@
 
 use crate::ObservedCluster;
 use crate::affordance::{ClusterAffordanceC, analyze_cluster_affordance};
+use crate::denoise;
 use crate::segment;
+use crate::transparent;
 use fulcrum_simd::{
     CapsuleSetSoA, DepthCameraSpec, PointCloudSoA, cloud_capsules_min_dist,
     unproject_depth_mask_robot,
@@ -137,19 +139,26 @@ fn min_area_rect_yaw(pts: &[[f32; 3]], mx: f64, my: f64) -> f64 {
 /// Applies physically grounded tabletop completion down to `table_z` when single-view depth
 /// only sees an object's top/side surfaces.
 pub fn fit_oriented_cluster(pts: &[[f32; 3]], table_z: f32) -> Option<ObservedCluster> {
+    fit_oriented_cluster_with_noise(pts, table_z, 0.0)
+}
+
+/// Noise-aware oriented cluster fit: when `noise_sigma_m > 0.003` and `pts.len() >= 20`, trims
+/// statistical 5% tail outliers along principal axes and Z so `10 mm` depth noise does not bloat
+/// object half-extents.
+pub fn fit_oriented_cluster_with_noise(
+    pts: &[[f32; 3]],
+    table_z: f32,
+    noise_sigma_m: f32,
+) -> Option<ObservedCluster> {
     if pts.len() < 4 {
         return None;
     }
     let n = pts.len() as f64;
     let mut mx = 0.0f64;
     let mut my = 0.0f64;
-    let mut z_min = f32::MAX;
-    let mut z_max = f32::MIN;
     for p in pts {
         mx += p[0] as f64;
         my += p[1] as f64;
-        z_min = z_min.min(p[2]);
-        z_max = z_max.max(p[2]);
     }
     mx /= n;
     my /= n;
@@ -177,20 +186,37 @@ pub fn fit_oriented_cluster(pts: &[[f32; 3]], table_z: f32) -> Option<ObservedCl
     };
     let (sy, cy) = yaw.sin_cos();
 
-    let mut u_min = f64::MAX;
-    let mut u_max = f64::MIN;
-    let mut v_min = f64::MAX;
-    let mut v_max = f64::MIN;
-    for p in pts {
-        let dx = p[0] as f64 - mx;
-        let dy = p[1] as f64 - my;
-        let u = dx * cy + dy * sy;
-        let v = -dx * sy + dy * cy;
-        u_min = u_min.min(u);
-        u_max = u_max.max(u);
-        v_min = v_min.min(v);
-        v_max = v_max.max(v);
-    }
+    let (u_min, u_max, v_min, v_max, z_min, z_max) = if noise_sigma_m > 0.003 && pts.len() >= 20 {
+        let mut uvz: Vec<([f64; 2], f32)> = pts
+            .iter()
+            .map(|p| {
+                let dx = p[0] as f64 - mx;
+                let dy = p[1] as f64 - my;
+                ([dx * cy + dy * sy, -dx * sy + dy * cy], p[2])
+            })
+            .collect();
+        denoise::trimmed_box_bounds(&mut uvz, 0.05)
+    } else {
+        let mut u_min = f64::MAX;
+        let mut u_max = f64::MIN;
+        let mut v_min = f64::MAX;
+        let mut v_max = f64::MIN;
+        let mut z_min = f32::MAX;
+        let mut z_max = f32::MIN;
+        for p in pts {
+            let dx = p[0] as f64 - mx;
+            let dy = p[1] as f64 - my;
+            let u = dx * cy + dy * sy;
+            let v = -dx * sy + dy * cy;
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+            z_min = z_min.min(p[2]);
+            z_max = z_max.max(p[2]);
+        }
+        (u_min, u_max, v_min, v_max, z_min, z_max)
+    };
 
     let u_mid = 0.5 * (u_min + u_max);
     let v_mid = 0.5 * (v_min + v_max);
@@ -1035,15 +1061,28 @@ pub fn extract_foreground_clusters(
 }
 
 /// Extract disconnected 3D foreground clusters and optionally sample calibrated mean RGB color.
+/// Automatically adapts table clearance and prunes isolated noise bridges when table-plane noise
+/// exceeds 3 mm (`10 mm` structured-light noise resilience).
 pub fn extract_foreground_clusters_rgb(
     cloud: &PointCloudSoA,
     table_z: f32,
     cfg: &DepthPerceptionConfig,
     rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
 ) -> Vec<ObservedCluster> {
+    extract_foreground_clusters_rgb_with_sigma(cloud, table_z, cfg, rgb_cam, 0.0)
+}
+
+fn extract_foreground_clusters_rgb_with_sigma(
+    cloud: &PointCloudSoA,
+    table_z: f32,
+    cfg: &DepthPerceptionConfig,
+    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+    noise_hint_m: f32,
+) -> Vec<ObservedCluster> {
     let cell = (cfg.voxel_size_m * 1.40).max(0.009);
     let inv_cell = 1.0 / cell;
-    let z_cut = table_z + cfg.table_margin_m.max(0.006);
+    let (z_cut, noise_sigma) =
+        denoise::adaptive_table_cut_m(cloud, table_z, cfg.table_margin_m, noise_hint_m);
 
     let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
     for i in 0..cloud.len() {
@@ -1057,6 +1096,9 @@ pub fn extract_foreground_clusters_rgb(
             (z * inv_cell).floor() as i32,
         );
         grid.entry(key).or_default().push(i);
+    }
+    if noise_sigma > 0.003 {
+        denoise::prune_sparse_noise_voxels(&mut grid, 3);
     }
 
     let mut visited: HashMap<(i32, i32, i32), bool> = HashMap::with_capacity(grid.len());
@@ -1101,8 +1143,19 @@ pub fn extract_foreground_clusters_rgb(
         if comp_pts.len() < cfg.min_cluster_pts as usize {
             continue;
         }
+        // Under noisy depth (`sigma > 2.5 mm`), small flat patches hugging `z_cut` are correlated
+        // table-noise speckles rather than physical objects unless dense or rising clearly above noise.
+        if noise_sigma > 0.0025 {
+            let max_z = comp_pts.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+            if max_z < z_cut + 2.0 * noise_sigma
+                && comp_pts.len() < (cfg.min_cluster_pts as usize) * 4
+            {
+                continue;
+            }
+        }
         for (sub_pts, support_z) in segment_component(&comp_pts, table_z, cell, cfg, rgb_cam) {
-            if let Some(mut cl) = fit_oriented_cluster(&sub_pts, support_z) {
+            if let Some(mut cl) = fit_oriented_cluster_with_noise(&sub_pts, support_z, noise_sigma)
+            {
                 // Reject background walls/fixtures wider than 45 cm across a single axis.
                 if cl.half_extents[0] < 0.24
                     && cl.half_extents[1] < 0.24
@@ -1126,15 +1179,42 @@ pub fn extract_foreground_clusters_rgb(
     clusters
 }
 
-/// Complete multi-view RGB-D perception pipeline: fuses calibrated depth frames, subtracts live
+/// Complete multi-view RGB-D perception pipeline: fuses calibrated depth frames, applies
+/// edge-preserving bilateral denoising when depth noise exceeds 2.2 mm, subtracts live robot arm
+/// capsules, estimates `table_z`, and returns foreground 3D clusters + clean point cloud.
 pub fn perceive_from_depth_frames(
     frames: &[(&[f32], Option<&[u8]>, DepthCameraSpec)],
     robot_caps: &CapsuleSetSoA,
     cfg: &DepthPerceptionConfig,
     cloud_out: &mut PointCloudSoA,
 ) -> (f32, Vec<ObservedCluster>) {
+    let rgbd: Vec<(&[f32], Option<&[u8]>, Option<&[u8]>, DepthCameraSpec)> =
+        frames.iter().map(|(d, m, c)| (*d, *m, None, *c)).collect();
+    perceive_from_rgbd_frames(&rgbd, robot_caps, cfg, cloud_out)
+}
+
+/// Unified multi-view RGB-D perception pipeline:
+///   1. Estimates depth noise `sigma_m` and applies edge-preserving bilateral smoothing when noisy.
+///   2. Unprojects non-robot depth points and extracts noise-adapted + RGB-segmented clusters.
+///   3. Recovers transparent / missing-depth vessels from RGB contrast over `table_z` and stamps
+///      their protective boundary points into `cloud_out` so `SparseEsdf` protects them.
+pub fn perceive_from_rgbd_frames(
+    frames: &[(&[f32], Option<&[u8]>, Option<&[u8]>, DepthCameraSpec)],
+    robot_caps: &CapsuleSetSoA,
+    cfg: &DepthPerceptionConfig,
+    cloud_out: &mut PointCloudSoA,
+) -> (f32, Vec<ObservedCluster>) {
     cloud_out.clear();
-    for (depth, mask, cam) in frames {
+    let mut max_raw_sigma = 0.0f32;
+    let smoothed: Vec<Vec<f32>> = frames
+        .iter()
+        .map(|(depth, _, _, cam)| {
+            let sigma = denoise::estimate_depth_noise_m(depth, cam.width, cam.height);
+            max_raw_sigma = max_raw_sigma.max(sigma);
+            denoise::bilateral_smooth_depth(depth, cam, sigma)
+        })
+        .collect();
+    for ((_, mask, _, cam), depth) in frames.iter().zip(smoothed.iter()) {
         unproject_depth_mask_robot(
             depth,
             *mask,
@@ -1147,23 +1227,90 @@ pub fn perceive_from_depth_frames(
         );
     }
     let table_z = estimate_table_z(cloud_out, 0.008).unwrap_or(0.0);
-    let clusters = extract_foreground_clusters(cloud_out, table_z, cfg);
-    // Strip flat table-plane points from `cloud_out` now that `table_z` is extracted analytically:
-    // keeps `SparseEsdf` compact and ensures NEON `count_points_in_obb` never mistakes bare table
-    // pixels for an object that a human moved away!
-    let z_cut = table_z + cfg.table_margin_m.max(0.006);
+    let primary_rgb = frames
+        .iter()
+        .find_map(|(_, _, rgb, cam)| rgb.map(|r| (r, cam)));
+    let noise_hint = if max_raw_sigma > 0.0025 {
+        max_raw_sigma * 0.45
+    } else {
+        0.0
+    };
+    let (z_cut, _) =
+        denoise::adaptive_table_cut_m(cloud_out, table_z, cfg.table_margin_m, noise_hint);
+    let mut clusters = extract_foreground_clusters_rgb_with_sigma(
+        cloud_out,
+        table_z,
+        cfg,
+        primary_rgb,
+        noise_hint,
+    );
+    // Strip flat table-plane points (and sparse 1-point noise spikes when noisy) from `cloud_out`
+    // now that `table_z` is extracted analytically: keeps `SparseEsdf` accurate under 10 mm noise.
+    let cell = (cfg.voxel_size_m * 1.40).max(0.009);
+    let inv_cell = 1.0 / cell;
+    let mut occ_grid: Option<HashMap<(i32, i32, i32), usize>> = if noise_hint > 0.0025 {
+        let mut g = HashMap::new();
+        for i in 0..cloud_out.len() {
+            if cloud_out.z[i] >= z_cut {
+                let key = (
+                    (cloud_out.x[i] * inv_cell).floor() as i32,
+                    (cloud_out.y[i] * inv_cell).floor() as i32,
+                    (cloud_out.z[i] * inv_cell).floor() as i32,
+                );
+                *g.entry(key).or_insert(0) += 1;
+            }
+        }
+        Some(g)
+    } else {
+        None
+    };
     let mut write = 0usize;
     for read in 0..cloud_out.len() {
-        if cloud_out.z[read] >= z_cut {
-            cloud_out.x[write] = cloud_out.x[read];
-            cloud_out.y[write] = cloud_out.y[read];
-            cloud_out.z[write] = cloud_out.z[read];
-            write += 1;
+        let z = cloud_out.z[read];
+        if z < z_cut {
+            continue;
         }
+        if let Some(ref g) = occ_grid {
+            let kx = (cloud_out.x[read] * inv_cell).floor() as i32;
+            let ky = (cloud_out.y[read] * inv_cell).floor() as i32;
+            let kz = (z * inv_cell).floor() as i32;
+            let mut nbs = 0usize;
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(&c) = g.get(&(kx + dx, ky + dy, kz + dz)) {
+                            nbs += c;
+                        }
+                    }
+                }
+            }
+            if nbs < 5 {
+                continue;
+            }
+        }
+        cloud_out.x[write] = cloud_out.x[read];
+        cloud_out.y[write] = cloud_out.y[read];
+        cloud_out.z[write] = z;
+        write += 1;
     }
+    let _ = &mut occ_grid;
     cloud_out.x.truncate(write);
     cloud_out.y.truncate(write);
     cloud_out.z.truncate(write);
+
+    // Recover transparent/specular missing-depth objects when calibrated RGB is provided.
+    for ((_, mask, rgb_opt, cam), depth) in frames.iter().zip(smoothed.iter()) {
+        let Some(rgb_u8) = rgb_opt else { continue };
+        let mut trans = transparent::recover_transparent_from_rgbd(
+            depth, rgb_u8, *mask, cam, table_z, robot_caps, cfg, &clusters, cloud_out,
+        );
+        clusters.append(&mut trans);
+    }
+    clusters.sort_by(|a, b| {
+        a.centroid[0]
+            .total_cmp(&b.centroid[0])
+            .then_with(|| a.centroid[1].total_cmp(&b.centroid[1]))
+    });
     (table_z, clusters)
 }
 
@@ -1223,7 +1370,8 @@ fn extract_rich_clusters_c(
 ) -> Vec<RgbdClusterC> {
     let cell = (cfg.voxel_size_m * 1.40).max(0.009);
     let inv_cell = 1.0 / cell;
-    let z_cut = tz + cfg.table_margin_m.max(0.006);
+    let (z_cut, noise_sigma) =
+        denoise::adaptive_table_cut_m(cloud, tz, cfg.table_margin_m.max(0.006), 0.0);
 
     let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
     for i in 0..cloud.len() {
@@ -1237,6 +1385,9 @@ fn extract_rich_clusters_c(
             (z * inv_cell).floor() as i32,
         );
         grid.entry(key).or_default().push(i);
+    }
+    if noise_sigma > 0.0025 {
+        denoise::prune_sparse_noise_voxels(&mut grid, 2);
     }
 
     let mut visited: HashMap<(i32, i32, i32), bool> = HashMap::with_capacity(grid.len());
@@ -1280,8 +1431,18 @@ fn extract_rich_clusters_c(
         if comp_pts.len() < cfg.min_cluster_pts as usize {
             continue;
         }
+        // Under noisy depth (`sigma > 2.5 mm`), small flat patches hugging `z_cut` are correlated
+        // table-noise speckles rather than physical objects unless dense or rising clearly above noise.
+        if noise_sigma > 0.0025 {
+            let max_z = comp_pts.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+            if max_z < z_cut + 2.0 * noise_sigma
+                && comp_pts.len() < (cfg.min_cluster_pts as usize) * 4
+            {
+                continue;
+            }
+        }
         for (sub_pts, support_z) in segment_component(&comp_pts, tz, cell, cfg, rgb_cam) {
-            if let Some(cl) = fit_oriented_cluster(&sub_pts, support_z)
+            if let Some(cl) = fit_oriented_cluster_with_noise(&sub_pts, support_z, noise_sigma)
                 && cl.half_extents[0] < 0.24
                 && cl.half_extents[1] < 0.24
                 && cl.half_extents[2] < 0.24
@@ -1936,5 +2097,185 @@ mod tests {
                 .fold(f32::MAX, f32::min);
             assert_eq!(fast[i], brute, "point {i}");
         }
+    }
+
+    fn make_overhead_cam(width: i32, height: i32) -> DepthCameraSpec {
+        DepthCameraSpec {
+            width,
+            height,
+            stride_px: 1,
+            fx: 220.0,
+            fy: 220.0,
+            cx: width as f32 * 0.5,
+            cy: height as f32 * 0.5,
+            z_sign: -1.0,
+            cam_rot: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            cam_pos: [0.45, 0.0, 0.90],
+        }
+    }
+
+    #[test]
+    fn noisy_10mm_depth_recovers_accurate_clusters_without_ghosts() {
+        let cam = make_overhead_cam(128, 96);
+        let w = cam.width as usize;
+        let h = cam.height as usize;
+        let mut depth = vec![0.90f32; w * h];
+        // Two separated tabletop objects at 0.90 - height: block (x=0.38, y=-0.09) and mug (x=0.52, y=+0.09).
+        for v in 0..h {
+            for u in 0..w {
+                let wx = cam.cam_pos[0] + ((u as f32 - cam.cx) / cam.fx) * 0.90;
+                let wy = cam.cam_pos[1] - ((v as f32 - cam.cy) / cam.fy) * 0.90;
+                if (wx - 0.38).abs() <= 0.028 && (wy + 0.09).abs() <= 0.028 {
+                    depth[v * w + u] = 0.84; // 6 cm tall block
+                } else if (wx - 0.52).abs() <= 0.035 && (wy - 0.09).abs() <= 0.035 {
+                    depth[v * w + u] = 0.82; // 8 cm tall mug
+                }
+            }
+        }
+        // Deterministic pseudo-Gaussian 10 mm depth noise (mean 0, sigma ~10 mm).
+        let mut state = 0x9e37_79b9u32;
+        let mut next_u = || -> f32 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for d in &mut depth {
+            let sum6: f32 = (0..6).map(|_| next_u()).sum::<f32>() - 3.0;
+            *d += sum6 * 0.01414;
+        }
+        let mut cloud = PointCloudSoA::default();
+        let cfg = DepthPerceptionConfig::default();
+        let (tz, clusters) = perceive_from_depth_frames(
+            &[(&depth, None, cam)],
+            &CapsuleSetSoA::default(),
+            &cfg,
+            &mut cloud,
+        );
+        assert!((tz - 0.0).abs() < 0.008, "table_z={tz}");
+        assert_eq!(
+            clusters.len(),
+            2,
+            "10mm noisy frame must find exactly 2 real objects without table-spike ghosts: {clusters:?}"
+        );
+        assert!(
+            (clusters[0].centroid[0] - 0.38).abs() < 0.012
+                && (clusters[1].centroid[0] - 0.52).abs() < 0.012,
+            "centroids drifted under 10mm noise: {clusters:?}"
+        );
+        assert!(
+            clusters.iter().all(|c| c.half_extents[2] < 0.055),
+            "10mm noise bloated OBB heights: {clusters:?}"
+        );
+    }
+
+    #[test]
+    fn transparent_glass_jar_hole_discovered_from_rgbd() {
+        let cam = make_overhead_cam(128, 96);
+        let w = cam.width as usize;
+        let h = cam.height as usize;
+        let mut depth = vec![0.90f32; w * h];
+        let mut rgb = vec![0u8; w * h * 3];
+        for v in 0..h {
+            for u in 0..w {
+                let wx = cam.cam_pos[0] + ((u as f32 - cam.cx) / cam.fx) * 0.90;
+                let wy = cam.cam_pos[1] - ((v as f32 - cam.cy) / cam.fy) * 0.90;
+                let idx = (v * w + u) * 3;
+                if (wx - 0.45).hypot(wy - 0.02) <= 0.040 {
+                    // Transparent glass drops depth completely (0.0) while showing specular/tinted contrast.
+                    depth[v * w + u] = 0.0;
+                    rgb[idx] = 175;
+                    rgb[idx + 1] = 225;
+                    rgb[idx + 2] = 240;
+                } else {
+                    // Matte beige tabletop.
+                    rgb[idx] = 185;
+                    rgb[idx + 1] = 170;
+                    rgb[idx + 2] = 145;
+                }
+            }
+        }
+        let mut cloud = PointCloudSoA::default();
+        let cfg = DepthPerceptionConfig::default();
+        let (tz, clusters) = perceive_from_rgbd_frames(
+            &[(&depth, None, Some(&rgb), cam)],
+            &CapsuleSetSoA::default(),
+            &cfg,
+            &mut cloud,
+        );
+        assert!((tz - 0.0).abs() < 0.006);
+        assert_eq!(
+            clusters.len(),
+            1,
+            "transparent jar with zero depth must still be discovered from RGB-D: {clusters:?}"
+        );
+        assert!(
+            (clusters[0].centroid[0] - 0.45).hypot(clusters[0].centroid[1] - 0.02) < 0.025,
+            "unexpected glass jar centroid: {:?}",
+            clusters[0].centroid
+        );
+        assert!(
+            !cloud.is_empty(),
+            "ESDF cloud must protect the discovered transparent vessel"
+        );
+    }
+
+    #[test]
+    fn noisy_nested_bowl_in_plate_stays_separated_after_rgbd_denoising() {
+        let cam = make_overhead_cam(128, 96);
+        let w = cam.width as usize;
+        let h = cam.height as usize;
+        let mut depth = vec![0.90f32; w * h];
+        let mut rgb = vec![0u8; w * h * 3];
+        // Outer white ceramic plate (r = 0.09, z = 0.02, rim z = 0.035) + nested red bowl (r = 0.045, z = 0.075).
+        for v in 0..h {
+            for u in 0..w {
+                let wx = cam.cam_pos[0] + ((u as f32 - cam.cx) / cam.fx) * 0.90;
+                let wy = cam.cam_pos[1] - ((v as f32 - cam.cy) / cam.fy) * 0.90;
+                let r = (wx - 0.45).hypot(wy);
+                let idx = (v * w + u) * 3;
+                if r <= 0.040 {
+                    depth[v * w + u] = 0.825; // red bowl interior/top (z ~ 0.075)
+                    rgb[idx] = 215;
+                    rgb[idx + 1] = 45;
+                    rgb[idx + 2] = 45;
+                } else if r <= 0.075 {
+                    depth[v * w + u] = 0.880; // flat white plate bed (z = 0.020)
+                    rgb[idx] = 235;
+                    rgb[idx + 1] = 235;
+                    rgb[idx + 2] = 235;
+                } else if r <= 0.092 {
+                    depth[v * w + u] = 0.862; // white plate rim (z = 0.038)
+                    rgb[idx] = 235;
+                    rgb[idx + 1] = 235;
+                    rgb[idx + 2] = 235;
+                } else {
+                    rgb[idx] = 170;
+                    rgb[idx + 1] = 155;
+                    rgb[idx + 2] = 135;
+                }
+            }
+        }
+        // Add 6 mm depth noise to plate+bowl scene.
+        let mut state = 0x517c_c1b7u32;
+        let mut next_u = || -> f32 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for d in &mut depth {
+            let sum6: f32 = (0..6).map(|_| next_u()).sum::<f32>() - 3.0;
+            *d += sum6 * 0.0085;
+        }
+        let mut cloud = PointCloudSoA::default();
+        let cfg = DepthPerceptionConfig::default();
+        let (_, clusters) = perceive_from_rgbd_frames(
+            &[(&depth, None, Some(&rgb), cam)],
+            &CapsuleSetSoA::default(),
+            &cfg,
+            &mut cloud,
+        );
+        assert_eq!(
+            clusters.len(),
+            2,
+            "nested red bowl inside noisy white plate must split into 2 clusters: {clusters:?}"
+        );
     }
 }
