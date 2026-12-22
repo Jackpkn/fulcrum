@@ -309,7 +309,7 @@ fn build_franka_panda_xml(meshdir: &str, obj_xml: &str, dt_s: f64) -> String {
                       <geom mesh="hand_4" material="off_white" class="panda/visual"/>
                       <geom name="hand_palm_housing" mesh="hand_c" class="panda/collision"/>
                       <site name="ee_tip" pos="0 0 0.103" size="0.006" rgba="0.1 0.8 1.0 0.45"/>
-                      <camera name="wrist_cam" pos="0.048 0 0.020" mode="fixed" fovy="58" xyaxes="0 1 0 0.96 0 -0.28"/>
+                      <camera name="wrist_cam" pos="0.052 0 0.028" mode="fixed" fovy="62" xyaxes="0 1 0 0.985 0 0.17"/>
                       <body name="left_finger" pos="0 0 0.0584">
                         <inertial mass="0.03" pos="0 0.005 0.03" diaginertia="2.4e-6 2.4e-6 1.0e-6"/>
                         <joint name="finger_joint1" class="finger"/>

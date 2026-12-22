@@ -1103,8 +1103,10 @@ int fulcrum_mj_render_depth_raycast(
     }
 
     // Cast against physical/collision geoms (groups 0, 1, 3; skips high-poly visual-only group 2).
+    // Exclude the body the camera is mounted on (so e.g. `wrist_cam` never self-occludes on `hand`).
     const mjtByte geomgroup[6] = {1, 1, 0, 1, 0, 0};
-    mj_multiRay(ctx->m, ctx->d, cpos, vecs, geomgroup, 1, -1, NULL, dists, NULL, nray, 2.5);
+    int bodyexclude = (ctx->m->cam_bodyid[cid] > 0) ? ctx->m->cam_bodyid[cid] : -1;
+    mj_multiRay(ctx->m, ctx->d, cpos, vecs, geomgroup, 1, bodyexclude, NULL, dists, NULL, nray, 2.5);
 
     for (int i = 0; i < nray; ++i) {
         if (dists[i] > 0.04) {

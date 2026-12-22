@@ -27,6 +27,10 @@ pub struct HeldVolume {
     pub key: ObjectKey,
     pub radius_m: f32,
     pub half_z_m: f32,
+    /// Object local half-extents `[x, y, z]` rotated into EE frame via `quat_ee_local`.
+    /// When non-zero, `SweptVerifier` builds tight capsule(s) instead of an isotropic sphere so
+    /// flat saucers/plates and long capsules (bananas, bottles) keep accurate vertical/radial shape.
+    pub half_extents_local: [f32; 3],
     pub grip_cmd_width_m: f64,
     /// Jaw width at or below which the fingers hold nothing: an empty gripper closes to
     /// `grip_cmd_width_m`, a held rigid object stalls the jaws at its own width. `0` = unchecked.
@@ -42,6 +46,7 @@ impl Default for HeldVolume {
             key: ObjectKey::EMPTY,
             radius_m: 0.0,
             half_z_m: 0.0,
+            half_extents_local: [0.0; 3],
             grip_cmd_width_m: 0.0,
             empty_jaw_m: 0.0,
             offset_ee_local: [0.0; 3],
@@ -55,8 +60,100 @@ impl HeldVolume {
     #[inline]
     pub fn reach_from_ee_m(&self) -> f64 {
         let o = self.offset_ee_local;
-        ((o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt() + self.half_z_m.max(self.radius_m)) as f64
+        let max_he = self.half_extents_local[0]
+            .max(self.half_extents_local[1])
+            .max(self.half_extents_local[2])
+            .max(self.half_z_m.max(self.radius_m));
+        ((o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt() + max_he) as f64
     }
+}
+
+fn append_held_capsules(
+    caps: &mut CapsuleSetSoA,
+    h: HeldVolume,
+    ee_pos: nalgebra::Vector3<f64>,
+    ee_rot: nalgebra::Matrix3<f64>,
+    group: u16,
+) {
+    let off = nalgebra::Vector3::new(
+        h.offset_ee_local[0] as f64,
+        h.offset_ee_local[1] as f64,
+        h.offset_ee_local[2] as f64,
+    );
+    let p = ee_pos + ee_rot * off;
+    let he = if h.half_extents_local[0] > 0.0
+        && h.half_extents_local[1] > 0.0
+        && h.half_extents_local[2] > 0.0
+    {
+        h.half_extents_local
+    } else {
+        [h.radius_m, h.radius_m, h.half_z_m]
+    };
+
+    let q_rel = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+        h.quat_ee_local[0] as f64,
+        h.quat_ee_local[1] as f64,
+        h.quat_ee_local[2] as f64,
+        h.quat_ee_local[3] as f64,
+    ));
+    let obj_rot = ee_rot * q_rel.to_rotation_matrix().into_inner();
+    let ax_x = obj_rot.column(0).into_owned();
+    let ax_y = obj_rot.column(1).into_owned();
+    let ax_z = obj_rot.column(2).into_owned();
+
+    // Case 1: flat disk / plate / saucer (`hz` clearly smaller than `hx` and `hy`): model with two
+    // crossed horizontal capsules of radius `hz` so downward clearance uses exact thickness `hz`.
+    if he[2] < he[0] * 0.65 && he[2] < he[1] * 0.65 {
+        let r = he[2].clamp(0.004, he[0].min(he[1]));
+        let sx = (he[0] - r).max(0.0) as f64;
+        let sy = (he[1] - r).max(0.0) as f64;
+        let (ax0, ax1) = (p - ax_x * sx, p + ax_x * sx);
+        caps.push_tagged(
+            [ax0.x as f32, ax0.y as f32, ax0.z as f32],
+            [ax1.x as f32, ax1.y as f32, ax1.z as f32],
+            r,
+            group,
+            false,
+        );
+        let (ay0, ay1) = (p - ax_y * sy, p + ax_y * sy);
+        caps.push_tagged(
+            [ay0.x as f32, ay0.y as f32, ay0.z as f32],
+            [ay1.x as f32, ay1.y as f32, ay1.z as f32],
+            r,
+            group,
+            false,
+        );
+        return;
+    }
+
+    // Case 2: elongated rod / banana / bottle along a clear major axis: align capsule with that axis.
+    let mut axes = [(he[0], ax_x), (he[1], ax_y), (he[2], ax_z)];
+    axes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if axes[2].0 > axes[1].0 * 1.25 {
+        let r = axes[1].0.max(0.004);
+        let half_seg = (axes[2].0 - r).max(0.0) as f64;
+        let (pa, pb) = (p - axes[2].1 * half_seg, p + axes[2].1 * half_seg);
+        caps.push_tagged(
+            [pa.x as f32, pa.y as f32, pa.z as f32],
+            [pb.x as f32, pb.y as f32, pb.z as f32],
+            r,
+            group,
+            false,
+        );
+        return;
+    }
+
+    // Case 3: compact block / sphere / upright short cylinder.
+    let r = he[0].max(he[1]).max(0.004);
+    let half_axis = (he[2] - r).max(0.0) as f64;
+    let (pa, pb) = (p - ax_z * half_axis, p + ax_z * half_axis);
+    caps.push_tagged(
+        [pa.x as f32, pa.y as f32, pa.z as f32],
+        [pb.x as f32, pb.y as f32, pb.z as f32],
+        r,
+        group,
+        false,
+    );
 }
 
 /// Which tracked objects a motion may disregard or touch.
@@ -166,11 +263,30 @@ impl ObstacleSet {
         if let Some(vis) = &mem.visibility {
             let f = vis.frontier();
             let casters = vis.frontier_casters();
+            let held_pos_r = held.and_then(|h| {
+                mem.objects.get(h.key).map(|s| {
+                    (
+                        h.key,
+                        s.pos_world,
+                        (h.reach_from_ee_m() as f32) + mem.cfg.voxel_size_m,
+                    )
+                })
+            });
             for k in 0..f.len() {
                 let p = [f.x[k], f.y[k], f.z[k]];
                 let mut owner = mem.esdf.owner_of(p, slots);
                 if owner.is_empty() {
                     owner = casters.get(k).copied().unwrap_or(ObjectKey::EMPTY);
+                }
+                if owner.is_empty()
+                    && let Some((hk, hp, hr)) = held_pos_r
+                {
+                    let d =
+                        ((p[0] - hp[0]).powi(2) + (p[1] - hp[1]).powi(2) + (p[2] - hp[2]).powi(2))
+                            .sqrt();
+                    if d <= hr {
+                        owner = hk;
+                    }
                 }
                 if owner.is_empty() {
                     self.strict.push(p);
@@ -319,23 +435,8 @@ impl SweptVerifier {
         let arm_cap_count = self.caps.len();
         let max_group = self.caps.group.iter().copied().max().unwrap_or(0);
 
-        if let Some(h) = held.filter(|h| h.radius_m > 0.0) {
-            let off = nalgebra::Vector3::new(
-                h.offset_ee_local[0] as f64,
-                h.offset_ee_local[1] as f64,
-                h.offset_ee_local[2] as f64,
-            );
-            let p = ee_pos + ee_rot * off;
-            let half_axis = (h.half_z_m - h.radius_m).max(0.0) as f64;
-            let axis_w = ee_rot * nalgebra::Vector3::new(0.0, 0.0, half_axis);
-            let (pa, pb) = (p - axis_w, p + axis_w);
-            self.caps.push_tagged(
-                [pa.x as f32, pa.y as f32, pa.z as f32],
-                [pb.x as f32, pb.y as f32, pb.z as f32],
-                h.radius_m,
-                max_group + 1,
-                false,
-            );
+        if let Some(h) = held.filter(|h| h.radius_m > 0.0 || h.half_extents_local[0] > 0.0) {
+            append_held_capsules(&mut self.caps, h, ee_pos, ee_rot, max_group + 1);
         }
 
         let mut c = Clearance::new();

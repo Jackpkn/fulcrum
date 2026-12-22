@@ -19,9 +19,12 @@ pub fn execute_place(
         held.offset_ee_local[1] as f64,
         held.offset_ee_local[2] as f64,
     );
-    // Sync held object position & orientation from robot proprioception before ESDF perception.
+    // Sync held object position & orientation from robot proprioception before ESDF perception,
+    // then re-claim any unowned edge voxels inside the held volume so the payload does not appear
+    // as a strict obstacle against itself during transit/touchdown.
     ctx.sync_held_slot_pose(backend);
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    ctx.claim_payload_voxels(backend);
     let mut excluded = vec![held.key];
     excluded.extend_from_slice(extra_excluded);
 

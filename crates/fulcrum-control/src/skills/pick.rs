@@ -338,6 +338,7 @@ pub fn execute_pick_with_rot(
         key: target_key,
         radius_m: obj_rad,
         half_z_m: live_slot.half_extents[2],
+        half_extents_local: live_slot.half_extents,
         grip_cmd_width_m: close_w,
         empty_jaw_m,
         offset_ee_local: [local_off.x as f32, local_off.y as f32, local_off.z as f32],
@@ -466,6 +467,10 @@ pub fn plan_grasp_pose(
     );
     let max_insert = if slot.is_container != 0 {
         0.52 * ctx.cfg.robot.gripper_finger_length_m
+    } else if grasp_width > 0.70 * ctx.cfg.robot.gripper_max_width_m {
+        // Objects nearly as wide as the open jaw leave < 1.2 cm side clearance per finger: stay
+        // strictly within the straight rubber pad depth so tapered upper finger housings don't snag the rim.
+        (0.42 * ctx.cfg.robot.gripper_finger_length_m).min(0.022)
     } else {
         0.65 * ctx.cfg.robot.gripper_finger_length_m
     };

@@ -167,6 +167,9 @@ impl LiveDisturbanceTracker {
             let slot = &mut registry.active_slots_mut()[i];
             if slot.visibility == VisibilityState::HeldByGripper as u8 {
                 slot.last_seen_ns = now_ns;
+                let max_he = slot.half_extents[0].max(slot.half_extents[1]);
+                let gate_xy = max_he + 0.025;
+                let gate_z = slot.half_extents[2] + 0.030;
                 if let Some((ci, _)) = find_best_cluster(
                     slot.pos_world,
                     slot.half_extents,
@@ -174,14 +177,16 @@ impl LiveDisturbanceTracker {
                     clusters,
                     &cluster_sigs,
                     &used_cluster,
-                    cfg.tracker_assoc_radius_m,
+                    gate_xy.max(gate_z),
                 ) {
-                    used_cluster[ci] = true;
-                    slot.pos_world = clusters[ci].centroid;
-                    if let Some(q) = clusters[ci].quat {
-                        slot.quat_world = crate::registry::normalize_quat(q);
-                        slot.top_normal_world =
-                            crate::registry::rotate_vec_by_quat(slot.quat_world, [0.0, 0.0, 1.0]);
+                    let cc = clusters[ci].centroid;
+                    let dxy = (cc[0] - slot.pos_world[0]).hypot(cc[1] - slot.pos_world[1]);
+                    let dz = (cc[2] - slot.pos_world[2]).abs();
+                    // Only claim clusters physically overlapping the held 3D pose; never steal
+                    // a stationary twin/base sitting underneath on the table and never overwrite
+                    // FK-synced `pos_world`/`quat_world` from a partial finger-occluded cluster.
+                    if dxy <= gate_xy && dz <= gate_z {
+                        used_cluster[ci] = true;
                     }
                 }
                 continue;
@@ -209,29 +214,40 @@ impl LiveDisturbanceTracker {
                 ) {
                     used_cluster[ci] = true;
                     let c = clusters[ci];
-                    slot.vel_world = smooth_velocity(slot.vel_world, prev, c.centroid, dt_s);
-                    slot.pos_world = c.centroid;
-                    if (c.half_extents[2] - slot.half_extents[2]).abs()
-                        > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
-                    {
-                        slot.half_extents = c.half_extents;
-                    }
-                    if let Some(q) = c.quat {
-                        slot.quat_world = crate::registry::normalize_quat(q);
-                        slot.top_normal_world =
-                            crate::registry::rotate_vec_by_quat(slot.quat_world, [0.0, 0.0, 1.0]);
-                    }
-                    if dist > cfg.voxel_size_m * 2.0 {
-                        deltas.push(
-                            now_ns,
-                            DeltaEventKind::MovedByDisturbance,
-                            slot.key,
-                            ObjectKey::EMPTY,
-                            c.centroid,
-                            dist,
-                            FaultKind::None,
-                        );
-                        relocated.push((slot.key, c.centroid));
+                    let shrunk = c.half_extents[0].min(c.half_extents[1])
+                        < 0.70 * slot.half_extents[0].min(slot.half_extents[1]);
+                    let inside_prev = (c.centroid[0] - prev[0]).abs()
+                        <= slot.half_extents[0] + 0.008
+                        && (c.centroid[1] - prev[1]).abs() <= slot.half_extents[1] + 0.008;
+                    if !(shrunk && inside_prev) {
+                        slot.vel_world = smooth_velocity(slot.vel_world, prev, c.centroid, dt_s);
+                        slot.pos_world = c.centroid;
+                        if (c.half_extents[2] - slot.half_extents[2]).abs()
+                            > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
+                        {
+                            slot.half_extents = c.half_extents;
+                        }
+                        if let Some(q) = c.quat {
+                            slot.quat_world = crate::registry::normalize_quat(q);
+                            slot.top_normal_world = crate::registry::rotate_vec_by_quat(
+                                slot.quat_world,
+                                [0.0, 0.0, 1.0],
+                            );
+                        }
+                        if dist > cfg.voxel_size_m * 2.0 {
+                            deltas.push(
+                                now_ns,
+                                DeltaEventKind::MovedByDisturbance,
+                                slot.key,
+                                ObjectKey::EMPTY,
+                                c.centroid,
+                                dist,
+                                FaultKind::None,
+                            );
+                            relocated.push((slot.key, c.centroid));
+                        }
+                    } else {
+                        slot.vel_world = [0.0; 3];
                     }
                 } else {
                     let next_pos = [

@@ -235,8 +235,38 @@ pub fn fit_oriented_cluster_with_noise(
     let hz = (0.5 * (z_max - base_z)).max(0.006);
     // A round top rim (bowl, mug, plate) gives a truncated bounding box whose mid is biased by handles
     // and visible side walls; the circle through its rim is the object centre when the fit is accepted.
+    // Otherwise, for tall objects / curved domes (`z_max - base_z > 0.045`), center XY from the
+    // upper crown (`z >= z_max - 0.025`) when populated so single-side wall foreshortening does not skew XY.
     let (cx, cy_w) = match rim_circle_centre(pts, z_max, hx.max(hy)) {
         Some([x, y]) => (x as f64, y as f64),
+        None if (z_max - base_z) > 0.045 => {
+            let z_band = z_max - 0.025;
+            let mut tu_min = f64::MAX;
+            let mut tu_max = f64::MIN;
+            let mut tv_min = f64::MAX;
+            let mut tv_max = f64::MIN;
+            let mut count = 0usize;
+            for p in pts {
+                if p[2] >= z_band {
+                    let dx = p[0] as f64 - mx;
+                    let dy = p[1] as f64 - my;
+                    let u = dx * cy + dy * sy;
+                    let v = -dx * sy + dy * cy;
+                    tu_min = tu_min.min(u);
+                    tu_max = tu_max.max(u);
+                    tv_min = tv_min.min(v);
+                    tv_max = tv_max.max(v);
+                    count += 1;
+                }
+            }
+            if count >= 10 && (tu_max - tu_min) > 0.55 * (u_max - u_min) {
+                let tum = 0.5 * (tu_min + tu_max);
+                let tvm = 0.5 * (tv_min + tv_max);
+                (mx + tum * cy - tvm * sy, my + tum * sy + tvm * cy)
+            } else {
+                (cx, cy_w)
+            }
+        }
         None => (cx, cy_w),
     };
 

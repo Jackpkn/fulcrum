@@ -16,7 +16,7 @@ use fulcrum_mujoco::{
 use fulcrum_types::{CommandOp, CommandPacket, FaultKind, ObjectKey};
 
 /// Ratchet: raise when the harness handles more of the zoo; never lower.
-const MIN_SUCCEEDED: usize = 3;
+const MIN_SUCCEEDED: usize = 12;
 const GOAL_TOL_M: f32 = 0.04;
 const START: [f64; 2] = [0.46, -0.10];
 const GOAL: [f32; 2] = [0.40, 0.18];

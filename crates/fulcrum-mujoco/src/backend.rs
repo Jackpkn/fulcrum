@@ -871,27 +871,42 @@ impl RobotBackend for MujocoBackend {
                 let mut robot_caps = CapsuleSetSoA::default();
                 self.forward_kinematics_capsules(&st.q, &mut robot_caps);
 
+                let add_noise = |depth: &mut [f32], cam_idx: usize| {
+                    if self.depth_noise_m <= 0.0 {
+                        return;
+                    }
+                    let scale = self.depth_noise_m * 1.414_213_5;
+                    let seed_base = st.timestamp_ns ^ ((cam_idx as u64 + 1) << 40);
+                    for (pi, d) in depth.iter_mut().enumerate() {
+                        if *d > 0.05 && *d < 3.5 {
+                            let mut s = (seed_base ^ (pi as u64).wrapping_mul(0x9e37_79b9)) as u32;
+                            let mut sum6 = -3.0f32;
+                            for _ in 0..6 {
+                                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                                sum6 += (s >> 8) as f32 / (1u32 << 24) as f32;
+                            }
+                            *d = (*d + sum6 * scale).max(0.06);
+                        }
+                    }
+                };
+
                 let cams = self.list_fixed_cameras();
                 let mut owned_frames: Vec<(Vec<f32>, DepthCameraSpec)> =
-                    Vec::with_capacity(cams.len());
+                    Vec::with_capacity(cams.len() + 1);
                 for (ci, cam) in cams.iter().enumerate() {
                     if let Some(mut frame) = self.render_depth_raycast(cam, 96, 72) {
-                        if self.depth_noise_m > 0.0 {
-                            let scale = self.depth_noise_m * 1.414_213_5;
-                            let seed_base = st.timestamp_ns ^ ((ci as u64 + 1) << 40);
-                            for (pi, d) in frame.0.iter_mut().enumerate() {
-                                if *d > 0.05 && *d < 3.5 {
-                                    let mut s =
-                                        (seed_base ^ (pi as u64).wrapping_mul(0x9e37_79b9)) as u32;
-                                    let mut sum6 = -3.0f32;
-                                    for _ in 0..6 {
-                                        s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-                                        sum6 += (s >> 8) as f32 / (1u32 << 24) as f32;
-                                    }
-                                    *d = (*d + sum6 * scale).max(0.06);
-                                }
+                        add_noise(&mut frame.0, ci);
+                        owned_frames.push(frame);
+                    }
+                }
+                if owned_frames.is_empty() {
+                    if let Some(mut frame) = self.render_depth_raycast("wrist_cam", 64, 48) {
+                        for d in &mut frame.0 {
+                            if *d < 0.125 {
+                                *d = 0.0;
                             }
                         }
+                        add_noise(&mut frame.0, 0);
                         owned_frames.push(frame);
                     }
                 }
@@ -902,10 +917,6 @@ impl RobotBackend for MujocoBackend {
                     mem.tick(cloud_scratch, &[], st.timestamp_ns, None);
                     return;
                 }
-                let refs: Vec<(&[f32], Option<&[u8]>, DepthCameraSpec)> = owned_frames
-                    .iter()
-                    .map(|(d, c)| (d.as_slice(), None, *c))
-                    .collect();
                 let cfg = DepthPerceptionConfig {
                     ws_min: [
                         self.spec.workspace_min_m[0] as f32 - 0.06,
@@ -922,8 +933,44 @@ impl RobotBackend for MujocoBackend {
                     table_margin_m: 0.008,
                     min_cluster_pts: 8,
                 };
-                let (table_z, clusters) =
+                let mut refs: Vec<(&[f32], Option<&[u8]>, DepthCameraSpec)> = owned_frames
+                    .iter()
+                    .map(|(d, c)| (d.as_slice(), None, *c))
+                    .collect();
+                let (mut table_z, mut clusters) =
                     perceive_from_depth_frames(&refs, &robot_caps, &cfg, cloud_scratch);
+
+                // Active eye-in-hand fallback: if a previously-tracked object sits inside an
+                // un-held active slot that was missed/occluded by the overhead fixed cameras
+                // (e.g. a small lime hidden beneath the Panda palm during approach), fuse
+                // calibrated `wrist_cam` depth (with < 0.125 m throat cutoff) and re-cluster.
+                let needs_wrist = mem.objects.active_slots().iter().any(|s| {
+                    s.visibility != fulcrum_types::VisibilityState::HeldByGripper as u8
+                        && s.last_seen_ns < st.timestamp_ns
+                        && !clusters.iter().any(|c| {
+                            (c.centroid[0] - s.pos_world[0]).hypot(c.centroid[1] - s.pos_world[1])
+                                < mem.cfg.tracking_sigma_m * 3.0 + mem.cfg.voxel_size_m
+                        })
+                });
+                if needs_wrist {
+                    if let Some(mut frame) = self.render_depth_raycast("wrist_cam", 64, 48) {
+                        for d in &mut frame.0 {
+                            if *d < 0.125 {
+                                *d = 0.0;
+                            }
+                        }
+                        add_noise(&mut frame.0, cams.len());
+                        owned_frames.push(frame);
+                        refs = owned_frames
+                            .iter()
+                            .map(|(d, c)| (d.as_slice(), None, *c))
+                            .collect();
+                        let (tz2, cl2) =
+                            perceive_from_depth_frames(&refs, &robot_caps, &cfg, cloud_scratch);
+                        table_z = tz2;
+                        clusters = cl2;
+                    }
+                }
                 mem.esdf.set_table_z(table_z);
                 mem.tick(cloud_scratch, &clusters, st.timestamp_ns, None);
                 self.update_visibility(mem, &owned_frames, &robot_caps, st.timestamp_ns);

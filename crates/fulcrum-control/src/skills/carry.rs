@@ -182,14 +182,28 @@ pub fn execute_carry(
             src_slot.pos_world[2] as f64,
         );
         let off = fk_g.ee_rot.transpose() * (center - fk_g.ee_pos);
+        let q_ee = nalgebra::UnitQuaternion::from_matrix(&fk_g.ee_rot);
+        let q_obj = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+            src_slot.quat_world[0] as f64,
+            src_slot.quat_world[1] as f64,
+            src_slot.quat_world[2] as f64,
+            src_slot.quat_world[3] as f64,
+        ));
+        let q_rel = q_ee.inverse() * q_obj;
         let payload = HeldVolume {
             key: source_key,
             radius_m: src_slot.half_extents[0].max(src_slot.half_extents[1]),
             half_z_m: src_slot.half_extents[2],
+            half_extents_local: src_slot.half_extents,
             grip_cmd_width_m: gp.grasp_width,
             empty_jaw_m: 0.0,
             offset_ee_local: [off.x as f32, off.y as f32, off.z as f32],
-            quat_ee_local: [1.0, 0.0, 0.0, 0.0],
+            quat_ee_local: [
+                q_rel.w as f32,
+                q_rel.i as f32,
+                q_rel.j as f32,
+                q_rel.k as f32,
+            ],
         };
         let place_rot = SkillContext::top_down_rot();
         let goal = Vector3::new(
