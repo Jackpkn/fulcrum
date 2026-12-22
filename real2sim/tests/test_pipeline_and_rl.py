@@ -9,7 +9,7 @@ from gymnasium.utils.env_checker import check_env
 import numpy as np
 import pytest
 
-from agent.providers import VLMProvider
+from real2sim.vision.providers import VLMProvider
 from real2sim import (
     ChainedAssetRetriever,
     DraftObject,

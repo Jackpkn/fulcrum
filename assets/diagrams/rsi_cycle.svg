@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360">
+  <rect x="2" y="2" width="1196" height="356" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Top stage strip -->
+  <text x="42" y="38" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.4">THREE-STAGE HARNESS RSI  |  MODEL WEIGHTS STAY FROZEN</text>
+
+  <line x1="90" y1="74" x2="1110" y2="74" stroke="#30363d" stroke-width="2.5"/>
+  <line x1="90" y1="74" x2="430" y2="74" stroke="#a371f7" stroke-width="2.5"/>
+  <line x1="430" y1="74" x2="770" y2="74" stroke="#58a6ff" stroke-width="2.5"/>
+  <line x1="770" y1="74" x2="1110" y2="74" stroke="#3fb950" stroke-width="2.5"/>
+
+  <rect x="190" y="61" width="180" height="26" rx="13" fill="#1c1932" stroke="#a371f7" stroke-width="1.2"/>
+  <text x="280" y="78" text-anchor="middle" fill="#d2a8ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600">Shared Strategy + Tools</text>
+
+  <rect x="528" y="61" width="194" height="26" rx="13" fill="#122138" stroke="#58a6ff" stroke-width="1.2"/>
+  <text x="625" y="78" text-anchor="middle" fill="#79c0ff" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600">Native Skills + SkillCache</text>
+
+  <rect x="880" y="61" width="180" height="26" rx="13" fill="#10291c" stroke="#3fb950" stroke-width="1.2"/>
+  <text x="970" y="78" text-anchor="middle" fill="#56d364" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600">Task-Adapted Strategy</text>
+
+  <!-- Stage 1 -->
+  <rect x="42" y="106" width="350" height="196" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <circle cx="70" cy="136" r="12" fill="#231c3d" stroke="#a371f7" stroke-width="1.4"/>
+  <text x="70" y="140" text-anchor="middle" fill="#d2a8ff" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">1</text>
+  <text x="92" y="141" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="17" font-weight="700">Pretrain</text>
+  <rect x="60" y="160" width="314" height="70" rx="8" fill="#0d1117" stroke="#262c36"/>
+  <text x="74" y="182" fill="#d2a8ff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">observe_world  tag_object</text>
+  <text x="74" y="201" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">pick  place  stack  push  pour</text>
+  <text x="74" y="219" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">compare traces -> regression gate</text>
+  <text x="60" y="254" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5">Learns one shared rule set and base</text>
+  <text x="60" y="272" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5">tool library that work across tasks.</text>
+  <text x="60" y="292" fill="#a371f7" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600">ACROSS TASKS · ONE HARNESS</text>
+
+  <!-- Stage 2 -->
+  <rect x="425" y="106" width="350" height="196" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <circle cx="453" cy="136" r="12" fill="#13253e" stroke="#58a6ff" stroke-width="1.4"/>
+  <text x="453" y="140" text-anchor="middle" fill="#79c0ff" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">2</text>
+  <text x="475" y="141" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="17" font-weight="700">Consolidate</text>
+  <rect x="443" y="160" width="314" height="70" rx="8" fill="#0d1117" stroke="#262c36"/>
+  <text x="457" y="182" fill="#79c0ff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">carry(object, destination)</text>
+  <text x="457" y="201" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">dry-run IK -> act -> 3D verify</text>
+  <text x="457" y="219" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">--skill-memory ~/.fulcrum/skills.json</text>
+  <text x="443" y="254" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5">Packages multi-step chains into native</text>
+  <text x="443" y="272" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5">tools with dry runs, retry, and priors.</text>
+  <text x="443" y="292" fill="#58a6ff" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600">FEWER TOKENS · COMPACT OUTCOMES</text>
+
+  <!-- Stage 3 -->
+  <rect x="808" y="106" width="350" height="196" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <circle cx="836" cy="136" r="12" fill="#10291c" stroke="#3fb950" stroke-width="1.4"/>
+  <text x="836" y="140" text-anchor="middle" fill="#56d364" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">3</text>
+  <text x="858" y="141" fill="#f0f6fc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="17" font-weight="700">Post-train</text>
+  <rect x="826" y="160" width="314" height="70" rx="8" fill="#0d1117" stroke="#262c36"/>
+  <text x="840" y="182" fill="#56d364" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">fulcrum_daemon --report</text>
+  <text x="840" y="201" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">get_harness_report()</text>
+  <text x="840" y="219" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">cargo test --test disturbance_matrix</text>
+  <text x="826" y="254" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5">Adapts task strategy over fixed tools from</text>
+  <text x="826" y="272" fill="#c9d1d9" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5">ranked faults and ratcheted stress tests.</text>
+  <text x="826" y="292" fill="#3fb950" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600">MIN_ADAPTED RATCHET · TARGET TASK</text>
+
+  <!-- Bottom note -->
+  <text x="600" y="336" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Improvements stay in Rust skills, harness rules, and persistent priors while model weights remain frozen.</text>
+</svg>

@@ -177,6 +177,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fulcrum-mcp"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "fulcrum-mujoco",
+ "fulcrum-shm",
+ "fulcrum-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fulcrum-memory"
 version = "0.1.0"
 dependencies = [
@@ -231,6 +243,7 @@ name = "fulcrum-types"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

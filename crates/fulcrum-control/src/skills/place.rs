@@ -90,21 +90,24 @@ pub fn execute_place(
         slot.pos_world = target_pos;
     }
 
-    // 4. Retract cleanly to hover height before releasing `HeldByGripper` mask protection so
-    // the open fingers clear the placed object's depth footprint before System 2 re-observes it.
-    if let Ok((ret_path, _)) =
-        ctx.plan_verified_to_pose(backend, hover_vec, rot, ObjectKey::EMPTY, &excluded)
-    {
-        let _ = ctx.execute_verified_path(
-            backend,
-            &ret_path,
-            open_w,
-            &excluded,
-            None,
-            false,
-            ctx.cfg.safety.default_force_limit_n,
-        );
-    }
+    // 4. Retract to hover height before releasing `HeldByGripper` mask protection so the open
+    // fingers clear the placed object's depth footprint before System 2 re-observes it. Fallback:
+    // straight-up retreat. If both fail the object is down but the arm is parked against it, and
+    // the next command would start in contact, so the failure is reported, never swallowed.
+    let t_ret = std::time::Instant::now();
+    let force_limit = ctx.cfg.safety.default_force_limit_n;
+    let retract = ctx
+        .plan_verified_to_pose(backend, hover_vec, rot, ObjectKey::EMPTY, &excluded)
+        .and_then(|(path, _)| {
+            ctx.execute_verified_path(backend, &path, open_w, &excluded, None, false, force_limit)
+                .map(|_| ())
+        })
+        .or_else(|f| match f.kind {
+            FaultKind::Cancelled => Err(f),
+            _ => ctx.retreat_up(backend, &excluded),
+        });
+    ctx.trace
+        .push_stage("place_retract", t_ret.elapsed().as_micros() as u64, 0);
 
     let now_ns = backend.state().timestamp_ns;
     ctx.mem.objects.set_held(held.key, false, now_ns);
@@ -121,5 +124,5 @@ pub fn execute_place(
         0.0,
         FaultKind::None,
     );
-    Ok(())
+    retract
 }

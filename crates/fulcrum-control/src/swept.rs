@@ -28,6 +28,9 @@ pub struct HeldVolume {
     pub radius_m: f32,
     pub half_z_m: f32,
     pub grip_cmd_width_m: f64,
+    /// Jaw width at or below which the fingers hold nothing: an empty gripper closes to
+    /// `grip_cmd_width_m`, a held rigid object stalls the jaws at its own width. `0` = unchecked.
+    pub empty_jaw_m: f64,
     pub offset_ee_local: [f32; 3],
     /// Held object orientation in the end-effector frame `[w, x, y, z]`, kept synced as the wrist turns.
     pub quat_ee_local: [f32; 4],
@@ -40,6 +43,7 @@ impl Default for HeldVolume {
             radius_m: 0.0,
             half_z_m: 0.0,
             grip_cmd_width_m: 0.0,
+            empty_jaw_m: 0.0,
             offset_ee_local: [0.0; 3],
             quat_ee_local: [1.0, 0.0, 0.0, 0.0],
         }

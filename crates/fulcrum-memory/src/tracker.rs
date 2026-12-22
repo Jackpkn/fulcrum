@@ -408,6 +408,175 @@ fn find_global_signature_match(
     Some((idx, (dx * dx + dy * dy + dz * dz).sqrt()))
 }
 
+/// C-ABI input descriptor for a tracked object slot during Python-bridge tag reconciliation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct TagStateC {
+    pub centroid: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub visual_sig: [f32; 8],
+    pub is_container: u32,
+    pub region_anchor: u32,
+}
+
+/// C-ABI input descriptor for a live 3D RGB-D foreground cluster during tag reconciliation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ReconcileClusterC {
+    pub centroid: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub mean_rgb: [f32; 3],
+    pub rgb_std: f32,
+    pub has_rgb: u32,
+}
+
+/// Compute Fulcrum's 8-float topple-invariant 3D shape + RGB + contrast signature over C-ABI.
+///
+/// # Safety
+/// `half_extents` must point to 3 finite `f32`s and `out_sig` must point to 8 writable `f32`s.
+/// When `has_rgb != 0`, `mean_rgb` must point to 3 readable `f32`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_compute_visual_sig(
+    half_extents: *const f32,
+    has_rgb: u32,
+    mean_rgb: *const f32,
+    has_rgb_std: u32,
+    rgb_std: f32,
+    out_sig: *mut f32,
+) {
+    if half_extents.is_null() || out_sig.is_null() {
+        return;
+    }
+    let he = unsafe { core::slice::from_raw_parts(half_extents, 3) };
+    let rgb = if has_rgb != 0 && !mean_rgb.is_null() {
+        let s = unsafe { core::slice::from_raw_parts(mean_rgb, 3) };
+        Some([s[0], s[1], s[2]])
+    } else {
+        None
+    };
+    let std_opt = if has_rgb_std != 0 {
+        Some(rgb_std)
+    } else {
+        None
+    };
+    let sig = compute_visual_signature_with_contrast([0.0; 3], [he[0], he[1], he[2]], rgb, std_opt);
+    let out = unsafe { core::slice::from_raw_parts_mut(out_sig, 8) };
+    out.copy_from_slice(&sig);
+}
+
+/// Reconcile `n_tags` tracked slots against `n_clusters` live RGB-D clusters (Pass 1 local +
+/// Pass 2 unique global re-ID for movable non-container objects), writing cluster index `0..n_clusters-1`
+/// or `-1` into `out_matched_idx[t]`.
+///
+/// # Safety
+/// All non-empty slices must point to valid initialized buffers of the specified lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fulcrum_reconcile_tags(
+    tags: *const TagStateC,
+    n_tags: usize,
+    clusters: *const ReconcileClusterC,
+    n_clusters: usize,
+    out_matched_idx: *mut i32,
+) {
+    if n_tags == 0 || out_matched_idx.is_null() {
+        return;
+    }
+    let out = unsafe { core::slice::from_raw_parts_mut(out_matched_idx, n_tags) };
+    out.fill(-1);
+    if tags.is_null() || clusters.is_null() || n_clusters == 0 {
+        return;
+    }
+    let tag_slice = unsafe { core::slice::from_raw_parts(tags, n_tags) };
+    let cl_slice = unsafe { core::slice::from_raw_parts(clusters, n_clusters) };
+
+    let cl_sigs: Vec<[f32; 8]> = cl_slice
+        .iter()
+        .map(|c| {
+            let rgb = if c.has_rgb != 0 {
+                Some(c.mean_rgb)
+            } else {
+                None
+            };
+            compute_visual_signature_with_contrast(c.centroid, c.half_extents, rgb, Some(c.rgb_std))
+        })
+        .collect();
+
+    let mut used = vec![false; n_clusters];
+    let mut unmatched: Vec<usize> = Vec::new();
+
+    // Pass 1: Local spatial + visual-signature re-lock (< 10 cm; tighter + shape-bounded for region anchors).
+    for (ti, t) in tag_slice.iter().enumerate() {
+        let is_region = t.region_anchor != 0;
+        let ref_max_xy = t.half_extents[0].max(t.half_extents[1]).max(0.01);
+        let max_d = if is_region { 0.06 } else { 0.10 };
+        let mut best: Option<(usize, f32)> = None;
+        for (ci, c) in cl_slice.iter().enumerate() {
+            if used[ci] {
+                continue;
+            }
+            let dx = c.centroid[0] - t.centroid[0];
+            let dy = c.centroid[1] - t.centroid[1];
+            let dz = c.centroid[2] - t.centroid[2];
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            if d >= max_d {
+                continue;
+            }
+            if is_region {
+                let c_max_xy = c.half_extents[0].max(c.half_extents[1]).max(0.01);
+                if c_max_xy > 1.8 * ref_max_xy || c_max_xy < 0.45 * ref_max_xy {
+                    continue;
+                }
+            }
+            let sig_err = signature_l2(&t.visual_sig, &cl_sigs[ci]);
+            if sig_err > 0.065 {
+                continue;
+            }
+            let score = d + 0.8 * sig_err;
+            if best.is_none_or(|(_, bs)| score < bs) {
+                best = Some((ci, score));
+            }
+        }
+        if let Some((ci, _)) = best {
+            used[ci] = true;
+            out[ti] = ci as i32;
+        } else {
+            unmatched.push(ti);
+        }
+    }
+
+    // Pass 2: Workspace-wide global re-ID strictly for movable non-container objects.
+    for ti in unmatched {
+        let t = &tag_slice[ti];
+        if t.region_anchor != 0 || t.is_container != 0 {
+            continue;
+        }
+        let mut best_ci: Option<usize> = None;
+        let mut best_err = f32::MAX;
+        let mut second_err = f32::MAX;
+        for ci in 0..n_clusters {
+            if used[ci] {
+                continue;
+            }
+            let err = signature_l2(&t.visual_sig, &cl_sigs[ci]);
+            if err < best_err {
+                second_err = best_err;
+                best_err = err;
+                best_ci = Some(ci);
+            } else if err < second_err {
+                second_err = err;
+            }
+        }
+        if let Some(ci) = best_ci {
+            if best_err <= 0.036
+                && !(second_err < f32::MAX && second_err < (best_err * 1.35).max(best_err + 0.008))
+            {
+                used[ci] = true;
+                out[ti] = ci as i32;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

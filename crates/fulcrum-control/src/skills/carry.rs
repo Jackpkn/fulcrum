@@ -187,6 +187,7 @@ pub fn execute_carry(
             radius_m: src_slot.half_extents[0].max(src_slot.half_extents[1]),
             half_z_m: src_slot.half_extents[2],
             grip_cmd_width_m: gp.grasp_width,
+            empty_jaw_m: 0.0,
             offset_ee_local: [off.x as f32, off.y as f32, off.z as f32],
             quat_ee_local: [1.0, 0.0, 0.0, 0.0],
         };
@@ -232,23 +233,37 @@ pub fn execute_carry(
     let max_attempts = 2usize;
     let mut last_fault = SafetyFault::invalid_target(source_key);
     for _ in 0..max_attempts {
-        if ctx.held.map(|h| h.key) != Some(source_key) {
-            execute_pick(ctx, backend, source_key, grasp_mode)?;
-        }
-        // Re-read the live destination right before placing (tracks moving trays/plates).
-        ctx.sync_held_slot_pose(backend);
-        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-        let live = resolve_destination(
-            ctx,
-            &src_slot,
-            dest_target,
-            dest_xyz,
-            backend.state().timestamp_ns,
-        )?;
-        execute_place(ctx, backend, live.goal, &extra_contact)?;
+        let picked = if ctx.held.map(|h| h.key) != Some(source_key) {
+            execute_pick(ctx, backend, source_key, grasp_mode)
+        } else {
+            Ok(())
+        };
+        let transported = picked.and_then(|()| {
+            // Re-read the live destination right before placing (tracks moving trays/plates).
+            ctx.sync_held_slot_pose(backend);
+            backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+            let live = resolve_destination(
+                ctx,
+                &src_slot,
+                dest_target,
+                dest_xyz,
+                backend.state().timestamp_ns,
+            )?;
+            execute_place(ctx, backend, live.goal, &extra_contact).map(|()| live)
+        });
+        let live = match transported {
+            Ok(live) => live,
+            // Bounded recovery: the payload slipped or was taken; re-acquire it where it now is.
+            Err(f) if matches!(f.kind, FaultKind::SlipDetected | FaultKind::GripperEmpty) => {
+                ctx.abandon_payload(backend);
+                last_fault = f;
+                continue;
+            }
+            Err(f) => return Err(f),
+        };
 
         backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-        let after = *ctx.mem.objects.require_tracked(
+        let after = *ctx.mem.objects.require_observed(
             source_key,
             backend.state().timestamp_ns,
             ctx.cfg.spatial.tracking_max_age_ns,

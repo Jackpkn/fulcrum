@@ -30,7 +30,83 @@ pub fn object_grasp_yaw_rad(quat_world: [f32; 4], half_extents: [f32; 3]) -> f64
     yaw
 }
 
+/// Pick with bounded recovery: when an attempt fails on contact/stall/miss AND perception shows
+/// the target moved meanwhile (someone nudged it), back off, re-observe and re-plan once. Faults
+/// with a static target are returned immediately, so real obstructions still fail fast.
 pub fn execute_pick(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+) -> Result<(), SafetyFault> {
+    let now_ns = backend.state().timestamp_ns;
+    let before = ctx
+        .mem
+        .objects
+        .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?
+        .pos_world;
+    let t_fail = std::time::Instant::now();
+    let fault = match pick_once(ctx, backend, target_key, requested_mode) {
+        Err(f) if ctx.held.is_none() && disturbance_recoverable(f.kind) => f,
+        done => return done,
+    };
+    // Re-perceive BEFORE retreating so any moved target voxels are re-associated with `target_key`
+    // (making them an allowed contact object instead of a strict `Unlabeled` blocker during retreat).
+    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    // Back off; a cancel during the retreat wins, any other retreat problem reports the original.
+    match ctx.retreat_up(backend, &[target_key]) {
+        Err(f) if f.kind == FaultKind::Cancelled => return Err(f),
+        Err(_) => return Err(fault),
+        Ok(()) => {}
+    }
+    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    let now_ns = backend.state().timestamp_ns;
+    let Ok(after) = ctx
+        .mem
+        .objects
+        .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)
+        .map(|s| s.pos_world)
+    else {
+        return Err(fault);
+    };
+    let moved_m = (0..3)
+        .map(|i| (after[i] - before[i]).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    if moved_m <= 1.25 * ctx.cfg.spatial.voxel_size_m {
+        return Err(fault);
+    }
+    // Keep the first failure visible to the episode log even if the retry succeeds (it may be
+    // the arm's own shove rather than a human): the report counts `retry:*` stages.
+    ctx.mem.deltas.push(
+        now_ns,
+        DeltaEventKind::SafetyFaultRaised,
+        target_key,
+        ObjectKey::EMPTY,
+        after,
+        moved_m,
+        fault.kind,
+    );
+    ctx.trace.push_stage(
+        &format!("retry:{:?}", fault.kind),
+        t_fail.elapsed().as_micros() as u64,
+        0,
+    );
+    pick_once(ctx, backend, target_key, requested_mode)
+}
+
+fn disturbance_recoverable(kind: FaultKind) -> bool {
+    matches!(
+        kind,
+        FaultKind::MotionStalled
+            | FaultKind::SweptCollision
+            | FaultKind::ForceLimitExceeded
+            | FaultKind::GripperEmpty
+            | FaultKind::SlipDetected
+    )
+}
+
+fn pick_once(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,
@@ -223,19 +299,21 @@ pub fn execute_pick_with_rot(
     );
 
     let post_jaw = backend.state().jaw_width_m;
-    let min_jaw_ok = if use_rim_grasp {
-        ctx.cfg.safety.slip_jaw_collapse_m * 0.5
+    // Empty jaws reach `close_w`; an object stalls them measurably wider. The measured held width
+    // is latched as the reference, and the slip threshold is the max-margin midpoint between the
+    // two (gripper-agnostic: no assumption that the jaw reading equals the object width).
+    let jaw_noise_m = ctx.cfg.safety.slip_jaw_collapse_m;
+    let (holds_object, empty_jaw_m) = if use_rim_grasp {
+        (post_jaw >= jaw_noise_m * 0.5, jaw_noise_m * 0.5)
     } else {
-        ctx.cfg.safety.slip_jaw_collapse_m
+        (post_jaw > close_w + jaw_noise_m, 0.5 * (close_w + post_jaw))
     };
-    if post_jaw < min_jaw_ok {
-        ctx.mem.skills.record_slip(
-            target_key.class_hash,
-            ctx.cfg.safety.default_force_limit_n as f32,
-            ctx.cfg.spatial.safety_clearance_m,
-        );
-        let fault = SafetyFault::slip_detected(post_jaw as f32, 0.0);
-        ctx.enter_safe_hold(backend, fault);
+    if !holds_object {
+        let mut fault = SafetyFault::simple(FaultKind::GripperEmpty);
+        fault.subject = target_key;
+        fault.metric_a = post_jaw as f32;
+        fault.metric_b = empty_jaw_m as f32;
+        ctx.settle_gripper(backend, open_w, 35, 100, false);
         return Err(fault);
     }
 
@@ -261,6 +339,7 @@ pub fn execute_pick_with_rot(
         radius_m: obj_rad,
         half_z_m: live_slot.half_extents[2],
         grip_cmd_width_m: close_w,
+        empty_jaw_m,
         offset_ee_local: [local_off.x as f32, local_off.y as f32, local_off.z as f32],
         quat_ee_local: [
             q_rel.w as f32,
@@ -276,16 +355,15 @@ pub fn execute_pick_with_rot(
 
     let t_lift = std::time::Instant::now();
     let sim_lift = backend.state().timestamp_ns;
-    let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, live_top_z + approach_clear);
+    // Lift high enough above BOTH the object top and the clamped grasp height so thin objects
+    // (`saucer`, `plate`) cleanly clear their support by >= 55 mm.
+    let lift_z = (live_top_z + approach_clear).max(live_grasp.z + approach_clear.max(0.055));
+    let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, lift_z);
     let (lift_path, _) =
         match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
             Ok(p) => p,
             Err(fault) => {
-                ctx.settle_gripper(backend, open_w, 35, 100, false);
-                ctx.held = None;
-                ctx.mem
-                    .objects
-                    .set_held(target_key, false, backend.state().timestamp_ns);
+                ctx.abandon_payload(backend);
                 return Err(fault);
             }
         };
@@ -298,17 +376,30 @@ pub fn execute_pick_with_rot(
         false,
         ctx.cfg.safety.default_force_limit_n,
     ) {
+        ctx.abandon_payload(backend);
         if fault.kind == FaultKind::SlipDetected {
-            ctx.held = None;
-            ctx.mem
-                .objects
-                .set_held(target_key, false, backend.state().timestamp_ns);
             ctx.mem.skills.record_slip(
                 target_key.class_hash,
                 ctx.cfg.safety.default_force_limit_n as f32,
                 ctx.cfg.spatial.safety_clearance_m,
             );
         }
+        return Err(fault);
+    }
+    // Honest post-lift grasp verification: if jaws collapsed after lift completed, never report
+    // silent success.
+    let post_lift_jaw = backend.state().jaw_width_m;
+    if empty_jaw_m > 0.0 && post_lift_jaw <= empty_jaw_m {
+        ctx.abandon_payload(backend);
+        ctx.mem.skills.record_slip(
+            target_key.class_hash,
+            ctx.cfg.safety.default_force_limit_n as f32,
+            ctx.cfg.spatial.safety_clearance_m,
+        );
+        let mut fault = SafetyFault::simple(FaultKind::SlipDetected);
+        fault.subject = target_key;
+        fault.metric_a = post_lift_jaw as f32;
+        fault.metric_b = empty_jaw_m as f32;
         return Err(fault);
     }
     ctx.trace.push_stage(
@@ -378,15 +469,34 @@ pub fn plan_grasp_pose(
     } else {
         0.65 * ctx.cfg.robot.gripper_finger_length_m
     };
-    let table_floor_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    // The fingertips must clear whatever the object rests on. Fingers may graze the table, but an
+    // object underneath (stacked) is an obstacle, so it gets the full certified clearance.
+    let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
+    let bottom_z = slot.pos_world[2] as f64 - slot.half_extents[2] as f64;
+    let on_object = bottom_z > table_z + ctx.cfg.spatial.voxel_size_m as f64;
+    let table_floor_z = table_z.max(bottom_z);
     let top_z = slot.pos_world[2] as f64 + slot.half_extents[2] as f64;
-    let min_safe_ee_z = (table_floor_z
+    let support_clear_z = table_floor_z
         + ctx.cfg.robot.gripper_tip_overhang_m
-        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64)
-        .min(
+        + 1.5 * ctx.cfg.spatial.safety_clearance_m as f64;
+    let min_safe_ee_z = if on_object {
+        // Clearance is certified from capsule surfaces against quantized strict voxels of the
+        // supporting object, so include finger radius + voxel quantization + PD tracking cushion.
+        let finger_radius = ctx
+            .cfg
+            .robot
+            .link_capsules
+            .iter()
+            .filter(|c| c.is_finger != 0)
+            .map(|c| c.radius_m as f64)
+            .fold(0.0, f64::max);
+        support_clear_z + finger_radius + 0.75 * ctx.cfg.spatial.voxel_size_m as f64 + 0.004
+    } else {
+        support_clear_z.min(
             (top_z - 0.35 * slot.half_extents[2] as f64)
                 .max(table_floor_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005),
-        );
+        )
+    };
     let approach_clear =
         (skill.approach_clearance_m as f64).max(ctx.cfg.robot.gripper_finger_length_m * 0.9);
 

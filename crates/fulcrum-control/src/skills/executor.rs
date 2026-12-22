@@ -205,7 +205,6 @@ impl<'a> SkillContext<'a> {
         }
         let scope = ObstacleScope::contact(contact);
         let dt = self.cfg.robot.control_dt_s;
-        let holding = self.held.is_some();
         let blend_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 2.5).max(0.022);
         let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.0045);
         let tau_pos_s = motion_cfg.fabric_kd_pos / motion_cfg.fabric_kp_pos;
@@ -243,6 +242,11 @@ impl<'a> SkillContext<'a> {
             let mut last_contact_force_n = 0.0f64;
 
             for step in 0..hard_tick_cap {
+                if self.shm.is_some_and(|b| b.is_cancelled(self.cmd_id)) {
+                    let fault = SafetyFault::simple(FaultKind::Cancelled);
+                    self.enter_safe_hold(backend, fault);
+                    return Err(fault);
+                }
                 let moving_target = live_track_key.is_some() && tracked_vel.norm() > 0.015;
                 let perceive_stride = if moving_target { 16 } else { 64 };
                 global_tick += 1;
@@ -380,8 +384,8 @@ impl<'a> SkillContext<'a> {
 
                 match self.observer.evaluate_reflex(
                     f_ext,
-                    st_next.jaw_width_m,
-                    holding,
+                    st.jaw_width_m,
+                    self.held.map(|h| h.empty_jaw_m),
                     expect_touchdown,
                     force_limit_n,
                     &self.cfg.safety,

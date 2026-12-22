@@ -62,6 +62,9 @@ impl ManipulationKernel {
     ) -> CommandReceipt {
         let t0 = Instant::now();
         let sim_start_ns = backend.state().timestamp_ns;
+        if let Some(bus) = shm {
+            bus.set_active_cmd(cmd.cmd_id);
+        }
         self.verifier.reset_counters();
         backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
         if let Some(bus) = shm {
@@ -75,6 +78,7 @@ impl ManipulationKernel {
             verifier: &mut self.verifier,
             observer: &mut self.observer,
             shm,
+            cmd_id: cmd.cmd_id,
             held: self.held,
             peak_force_n: 0.0,
             min_clearance_m: f32::MAX,
@@ -90,7 +94,9 @@ impl ManipulationKernel {
             _ => GraspMode::TopPinch,
         };
 
+        let cancelled_in_queue = shm.is_some_and(|b| b.is_cancelled(cmd.cmd_id));
         let outcome: Result<bool, SafetyFault> = match cmd.op {
+            _ if cancelled_in_queue => Err(SafetyFault::simple(FaultKind::Cancelled)),
             x if x == CommandOp::TagObject as u32 => {
                 let len = cmd
                     .label
@@ -342,7 +348,8 @@ impl ManipulationKernel {
         if let Some(bus) = shm {
             self.mem.publish_to_shm(bus);
             bus.publish_trace(&trace);
-            let _ = bus.push_receipt(receipt);
+            bus.publish_receipt(receipt);
+            bus.set_active_cmd(0);
         }
         receipt
     }

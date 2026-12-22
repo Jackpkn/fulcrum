@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from agent.providers import VLMProvider
+from real2sim.vision.providers import VLMProvider
 from real2sim.interfaces import SceneExtractor
 from real2sim.models import (
     ArticulationSpec,

@@ -19,8 +19,14 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SHM_MAGIC: u64 = 0x4655_4C43_5255_4D31; // "FULCRUM1"
-pub const SHM_VERSION: u32 = 4;
+pub const SHM_VERSION: u32 = 5;
 pub const CMD_RING_CAP: usize = 32;
+/// Receipts kept readable by command id (non-consuming, so any number of clients can wait).
+pub const RECEIPT_HISTORY_CAP: usize = 64;
+/// Concurrent per-command cancel requests remembered (older requests are overwritten).
+pub const CANCEL_SLOTS: usize = 32;
+/// How long a polling client waits for a consistent snapshot before reporting a stalled writer.
+pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -54,6 +60,13 @@ pub struct TraceRingSnapshot {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct ReceiptHistorySnapshot {
+    pub write_seq: u64,
+    pub receipts: [CommandReceipt; RECEIPT_HISTORY_CAP],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct ClusterTableSnapshot {
     pub count: u32,
     pub _pad: u32,
@@ -74,7 +87,18 @@ pub struct BlackboardLayout {
     pub traces: SeqLock<TraceRingSnapshot>,
     pub clusters: SeqLock<ClusterTableSnapshot>,
     pub commands: SpscRing<CommandPacket, CMD_RING_CAP>,
-    pub receipts: SpscRing<CommandReceipt, CMD_RING_CAP>,
+    pub receipts: SeqLock<ReceiptHistorySnapshot>,
+    /// Global command-id allocator shared by every client process.
+    pub next_cmd_id: AtomicU64,
+    /// Producer lock (holder pid, `0` = free) making the SPSC command ring safe for multiple
+    /// submitting clients; a lock left by a crashed client is reclaimed.
+    pub push_lock: AtomicU64,
+    /// Command the kernel is executing right now (`0` = idle).
+    pub active_cmd_id: AtomicU64,
+    /// Every command with an id below this watermark is cancelled (emergency stop).
+    pub cancel_below: AtomicU64,
+    pub cancel_ids: [AtomicU64; CANCEL_SLOTS],
+    pub cancel_seq: AtomicU64,
 }
 
 /// Owned memory-mapped handle to a Fulcrum shared-memory Blackboard.
@@ -257,9 +281,48 @@ impl ShmBus {
         self.layout().clusters.read()
     }
 
+    /// Allocate a command id unique across all client processes attached to this bus.
     #[inline]
+    pub fn alloc_cmd_id(&self) -> u64 {
+        self.layout().next_cmd_id.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Run `f` holding the cross-process producer lock. Waits up to ~50 ms; a lock whose holder
+    /// process no longer exists is reclaimed so one crashed client cannot wedge the bus.
+    fn with_push_lock<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let lock = &self.layout().push_lock;
+        let me = u64::from(std::process::id());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        loop {
+            match lock.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed) {
+                Ok(_) => {
+                    let out = f();
+                    lock.store(0, Ordering::Release);
+                    return Some(out);
+                }
+                Err(holder) if holder != me && !process_alive(holder) => {
+                    let _ = lock.compare_exchange(holder, 0, Ordering::AcqRel, Ordering::Relaxed);
+                }
+                Err(_) if std::time::Instant::now() >= deadline => return None,
+                Err(_) => std::thread::yield_now(),
+            }
+        }
+    }
+
+    /// Push a packet whose `cmd_id` the caller already set (single-producer tools and tests).
     pub fn push_command(&self, cmd: CommandPacket) -> bool {
-        self.layout().commands.try_push(cmd)
+        self.with_push_lock(|| self.layout().commands.try_push(cmd))
+            .unwrap_or(false)
+    }
+
+    /// Assign a fresh id and enqueue atomically, so ring order always equals id order.
+    /// `None` if the ring is full or the bus is contended for too long.
+    pub fn submit_command(&self, mut cmd: CommandPacket) -> Option<u64> {
+        self.with_push_lock(|| {
+            cmd.cmd_id = self.alloc_cmd_id();
+            self.layout().commands.try_push(cmd).then_some(cmd.cmd_id)
+        })
+        .flatten()
     }
 
     #[inline]
@@ -267,15 +330,96 @@ impl ShmBus {
         self.layout().commands.try_pop()
     }
 
-    #[inline]
-    pub fn push_receipt(&self, receipt: CommandReceipt) -> bool {
-        self.layout().receipts.try_push(receipt)
+    /// Kernel side: record a finished command's receipt in the readable history.
+    pub fn publish_receipt(&self, receipt: CommandReceipt) {
+        let mut snap = self.layout().receipts.read();
+        let slot = (snap.write_seq as usize) % RECEIPT_HISTORY_CAP;
+        snap.receipts[slot] = receipt;
+        snap.write_seq = snap.write_seq.wrapping_add(1);
+        self.layout().receipts.write(&snap);
+    }
+
+    /// Client side: the receipt for `cmd_id` if finished (`Ok(None)` while pending);
+    /// `Err` if the writer stalled mid-update (daemon crashed).
+    pub fn find_receipt(&self, cmd_id: u64) -> Result<Option<CommandReceipt>, BusStalled> {
+        let snap = self
+            .layout()
+            .receipts
+            .try_read(STALL_TIMEOUT)
+            .ok_or(BusStalled)?;
+        Ok(snap
+            .receipts
+            .iter()
+            .find(|r| r.cmd_id == cmd_id && cmd_id != 0)
+            .copied())
+    }
+
+    /// Highest command id with a published receipt (commands execute in FIFO order).
+    pub fn latest_receipt_id(&self) -> Result<u64, BusStalled> {
+        let snap = self
+            .layout()
+            .receipts
+            .try_read(STALL_TIMEOUT)
+            .ok_or(BusStalled)?;
+        Ok(snap.receipts.iter().map(|r| r.cmd_id).max().unwrap_or(0))
     }
 
     #[inline]
-    pub fn pop_receipt(&self) -> Option<CommandReceipt> {
-        self.layout().receipts.try_pop()
+    pub fn set_active_cmd(&self, cmd_id: u64) {
+        self.layout().active_cmd_id.store(cmd_id, Ordering::Release);
     }
+
+    #[inline]
+    pub fn active_cmd(&self) -> u64 {
+        self.layout().active_cmd_id.load(Ordering::Acquire)
+    }
+
+    /// Ask the kernel to stop `cmd_id` (queued or running) at its next control check.
+    pub fn request_cancel(&self, cmd_id: u64) {
+        let l = self.layout();
+        let slot = (l.cancel_seq.fetch_add(1, Ordering::AcqRel) as usize) % CANCEL_SLOTS;
+        l.cancel_ids[slot].store(cmd_id, Ordering::Release);
+    }
+
+    /// Cancel every command issued before `cmd_id` (emergency stop issues itself, then this).
+    pub fn cancel_all_before(&self, cmd_id: u64) {
+        self.layout()
+            .cancel_below
+            .fetch_max(cmd_id, Ordering::AcqRel);
+    }
+
+    pub fn is_cancelled(&self, cmd_id: u64) -> bool {
+        let l = self.layout();
+        cmd_id != 0
+            && (cmd_id < l.cancel_below.load(Ordering::Acquire)
+                || l.cancel_ids
+                    .iter()
+                    .any(|c| c.load(Ordering::Acquire) == cmd_id))
+    }
+}
+
+/// The kernel stopped mid-publication (crashed while writing shared memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusStalled;
+
+impl std::fmt::Display for BusStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Fulcrum bus stalled mid-update (daemon crashed?); restart fulcrum_daemon"
+        )
+    }
+}
+
+impl std::error::Error for BusStalled {}
+
+fn process_alive(pid: u64) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // Signal 0 only checks existence; EPERM still means the process exists.
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 impl Drop for ShmBus {

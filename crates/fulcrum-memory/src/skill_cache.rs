@@ -117,6 +117,18 @@ impl SkillCache {
         }
     }
 
+    /// Learned entries, for persisting across daemon restarts.
+    pub fn entries(&self) -> &[SkillEntry] {
+        &self.entries[..self.count]
+    }
+
+    /// Replace the cache with previously persisted entries (extra entries beyond capacity are dropped).
+    pub fn restore(&mut self, entries: &[SkillEntry]) {
+        let n = entries.len().min(MAX_SKILL_ENTRIES);
+        self.entries[..n].copy_from_slice(&entries[..n]);
+        self.count = n;
+    }
+
     pub fn snapshot(&self) -> SkillTableSnapshot {
         SkillTableSnapshot {
             count: self.count as u32,

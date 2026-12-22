@@ -18,7 +18,8 @@ fn config() -> SafetyConfig {
 fn expected_touch_does_not_mask_disturbances() {
     let cfg = config();
     let obs = MomentumObserver::new(4, &cfg);
-    let check = |x, z, jaw| obs.evaluate_reflex(Vector3::new(x, 0., z), jaw, true, true, 20., &cfg);
+    let check =
+        |x, z, jaw| obs.evaluate_reflex(Vector3::new(x, 0., z), jaw, Some(0.002), true, 20., &cfg);
     assert_eq!(check(0., 4., 0.03), Ok(ContactReflex::Touchdown));
     assert_eq!(
         check(25., 4., 0.03).unwrap_err().kind,
@@ -33,11 +34,11 @@ fn bad_measurement_is_never_clear() {
     let obs = MomentumObserver::new(4, &cfg);
     for bad in [f64::NAN, f64::INFINITY] {
         assert!(
-            obs.evaluate_reflex(Vector3::repeat(bad), 0.02, false, false, 20., &cfg)
+            obs.evaluate_reflex(Vector3::repeat(bad), 0.02, None, false, 20., &cfg)
                 .is_err()
         );
         assert!(
-            obs.evaluate_reflex(Vector3::zeros(), bad, true, false, 20., &cfg)
+            obs.evaluate_reflex(Vector3::zeros(), bad, Some(0.002), false, 20., &cfg)
                 .is_err()
         );
     }

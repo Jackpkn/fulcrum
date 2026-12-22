@@ -1,6 +1,7 @@
 pub mod affordance;
 pub mod delta_log;
 pub mod esdf;
+pub mod motion;
 pub mod perception;
 pub mod registry;
 pub mod segment;

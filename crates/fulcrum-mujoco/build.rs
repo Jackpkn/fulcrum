@@ -57,15 +57,18 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=csrc/mj_bridge.c");
+    println!("cargo:rerun-if-changed=csrc/mj_viewer.c");
     println!("cargo:rerun-if-env-changed=MUJOCO_DIR");
 
     cc::Build::new()
         .file("csrc/mj_bridge.c")
+        .file("csrc/mj_viewer.c")
         .include(&include_dir)
         .flag_if_supported("-O3")
         .flag_if_supported("-Wno-unused-parameter")
         .compile("fulcrum_mj_bridge");
 
+    println!("cargo:out_dir={}", out_dir.display());
     println!("cargo:rustc-link-search=native={}", mujoco_dir.display());
     println!("cargo:rustc-link-lib=dylib={lib_name}");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", mujoco_dir.display());

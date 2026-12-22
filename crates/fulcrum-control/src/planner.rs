@@ -44,13 +44,14 @@ impl GlobalPlanner {
         self.ompl_budget = budget;
     }
 
-    /// Damped-least-squares IK from a single seed with null-space joint-centering.
-    fn dls_from_seed(
+    /// Damped-least-squares IK from a single seed with configurable null-space joint-centering gain.
+    fn dls_from_seed_with_null(
         backend: &dyn RobotBackend,
         seed: &[f64],
         q_mid: &[f64],
         query: &IkQuery,
         max_iters: usize,
+        null_gain: f64,
     ) -> Option<Vec<f64>> {
         let spec = backend.spec();
         let dof = spec.dof;
@@ -75,9 +76,13 @@ impl GlobalPlanner {
                 + nalgebra::DMatrix::<f64>::identity(6, 6) * (lambda * lambda);
             let inv = jjt.try_inverse()?;
             let j_pinv = j_full.transpose() * inv;
-            let n_proj = nalgebra::DMatrix::<f64>::identity(dof, dof) - &j_pinv * &j_full;
-            let dq_null = nalgebra::DVector::from_iterator(dof, (0..dof).map(|i| q_mid[i] - q[i]));
-            let mut dq = &j_pinv * err6 + n_proj * dq_null * 0.05;
+            let mut dq = &j_pinv * err6;
+            if null_gain > 0.0 {
+                let n_proj = nalgebra::DMatrix::<f64>::identity(dof, dof) - &j_pinv * &j_full;
+                let dq_null =
+                    nalgebra::DVector::from_iterator(dof, (0..dof).map(|i| q_mid[i] - q[i]));
+                dq += n_proj * dq_null * null_gain;
+            }
             // Trust region: never step farther than the largest joint range fraction of one radian.
             let step = dq.amax();
             if step > 1.0 {
@@ -88,6 +93,35 @@ impl GlobalPlanner {
             }
         }
         None
+    }
+
+    fn dls_from_seed(
+        backend: &dyn RobotBackend,
+        seed: &[f64],
+        q_mid: &[f64],
+        query: &IkQuery,
+        max_iters: usize,
+    ) -> Option<Vec<f64>> {
+        Self::dls_from_seed_with_null(backend, seed, q_mid, query, max_iters, 0.05)
+    }
+
+    /// Minimal-joint-motion DLS IK (`null_gain = 0`) from the current configuration, used when
+    /// retreating straight out of tight obstacle proximity without nullspace elbow drift.
+    pub fn solve_minimal_motion_config(
+        &self,
+        backend: &dyn RobotBackend,
+        q_seed: &[f64],
+        target_pos: nalgebra::Vector3<f64>,
+        target_rot: nalgebra::Matrix3<f64>,
+    ) -> Result<Vec<f64>, SafetyFault> {
+        let query = IkQuery {
+            target_pos,
+            target_rot,
+            pos_tol_m: 0.001,
+            rot_tol_rad: 0.015,
+        };
+        Self::dls_from_seed_with_null(backend, q_seed, q_seed, &query, 160, 0.0)
+            .ok_or_else(|| unreachable_fault(&query))
     }
 
     fn seeds(&self, backend: &dyn RobotBackend, q_seed: &[f64], restarts: usize) -> Vec<Vec<f64>> {

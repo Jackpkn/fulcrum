@@ -108,6 +108,31 @@ pub fn table_noise_sigma_m(cloud: &PointCloudSoA, table_z: f32) -> f32 {
     (1.4826 * dev[dev.len() / 2]).clamp(0.0005, 0.02)
 }
 
+/// Yaw in `[0, pi/2)` minimizing the XY bounding-rectangle area of `pts` (coarse 3° sweep, then
+/// 0.25° refinement). A rectangle's area is periodic in a quarter turn, so this range is complete.
+fn min_area_rect_yaw(pts: &[[f32; 3]], mx: f64, my: f64) -> f64 {
+    let area = |yaw: f64| {
+        let (s, c) = yaw.sin_cos();
+        let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        for p in pts {
+            let (dx, dy) = (p[0] as f64 - mx, p[1] as f64 - my);
+            let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
+            (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
+        }
+        (u1 - u0) * (v1 - v0)
+    };
+    let best_in = |lo: f64, step: f64, n: usize| {
+        (0..n)
+            .map(|i| lo + step * i as f64)
+            .min_by(|a, b| area(*a).total_cmp(&area(*b)))
+            .unwrap_or(0.0)
+    };
+    let coarse_step = 3f64.to_radians();
+    let coarse = best_in(0.0, coarse_step, 30);
+    let fine_step = 0.25f64.to_radians();
+    best_in(coarse - coarse_step, fine_step, 25)
+}
+
 /// Fit an oriented 3D bounding box (centroid, 2D PCA yaw quaternion, half-extents) to `pts`.
 /// Applies physically grounded tabletop completion down to `table_z` when single-view depth
 /// only sees an object's top/side surfaces.
@@ -141,10 +166,14 @@ pub fn fit_oriented_cluster(pts: &[[f32; 3]], table_z: f32) -> Option<ObservedCl
         cyy += dy * dy;
     }
     let diff = cxx - cyy;
-    let yaw = if (diff * diff + 4.0 * cxy * cxy).sqrt() > 1e-6 * n {
+    let spread = (diff * diff + 4.0 * cxy * cxy).sqrt();
+    let trace = cxx + cyy;
+    // PCA yaw is only defined for an elongated footprint; for near-isotropic ones (squares,
+    // cylinders) it fits sensor noise, so fall back to the minimum-area bounding rectangle.
+    let yaw = if trace > 1e-12 && spread > 0.25 * trace {
         0.5 * (2.0 * cxy).atan2(diff)
     } else {
-        0.0
+        min_area_rect_yaw(pts, mx, my)
     };
     let (sy, cy) = yaw.sin_cos();
 
@@ -1098,7 +1127,6 @@ pub fn extract_foreground_clusters_rgb(
 }
 
 /// Complete multi-view RGB-D perception pipeline: fuses calibrated depth frames, subtracts live
-/// robot arm capsules, estimates `table_z`, and returns foreground 3D clusters + clean point cloud.
 pub fn perceive_from_depth_frames(
     frames: &[(&[f32], Option<&[u8]>, DepthCameraSpec)],
     robot_caps: &CapsuleSetSoA,

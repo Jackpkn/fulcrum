@@ -8,6 +8,7 @@ members = [
     "crates/fulcrum-control",
     "crates/fulcrum-mujoco",
     "crates/fulcrum-real2sim",
+    "crates/fulcrum-mcp",
 ]
 
 [workspace.package]

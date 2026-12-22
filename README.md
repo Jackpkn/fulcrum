@@ -1,113 +1,171 @@
-# Fulcrum
+<div align="center">
 
-Fulcrum lets a general-purpose vision-language model direct a robot without training a new robotics policy. The model chooses a strategy while a local Rust and C engine uses RGB-D observations to plan motion, check clearance and verify progress. The robot can keep moving while the model plans the next step.
+<h1>Fulcrum</h1>
 
-## Manipulation demos
+<p><strong>A zero-training robot harness and 1,000 Hz Rust control engine for pretrained VLMs and coding agents.</strong></p>
 
-These are selected successful runs in simulation. Click an accelerated preview to open the full recording with both the external and wrist camera views.
+<p>
+  <img src="https://img.shields.io/badge/Control_Loop-1%2C000_Hz_Rust-3fb950?style=flat-square" alt="1,000 Hz Rust">
+  <img src="https://img.shields.io/badge/MCP-26_Native_Tools-58a6ff?style=flat-square" alt="26 Native MCP Tools">
+  <img src="https://img.shields.io/badge/Model_Weights-Frozen_(Zero_Training)-a371f7?style=flat-square" alt="Zero Model Training">
+  <img src="https://img.shields.io/badge/Swept_Math-C11_%2B_ARM64_NEON-f0883e?style=flat-square" alt="SIMD C11 and ARM64 NEON">
+</p>
 
-| **Open a bottle with two arms** | **Stack plates and load fruit** |
-| :--- | :--- |
-| [![One arm holds the bottle while the other removes the cap](assets/demos/bottle.gif)](assets/demos/bottle.mp4) | [![A gripper stacks red plates and transfers a banana and an orange](assets/demos/stack.gif)](assets/demos/stack.mp4) |
-| One arm steadies the bottle while the other turns the cap through several wrist rotations, lifts it off and sets it on the table. [Full video · 1:13](assets/demos/bottle.mp4) | The gripper nests one plate inside another, then handles a curved banana and a rolling orange. [Full video · 0:56](assets/demos/stack.mp4) |
-| **Clear a blocked drawer** | **Sort two mugs onto separate plates** |
-| [![Robot moves a bowl out of the way and pulls open the bottom drawer](assets/demos/drawer.gif)](assets/demos/drawer.mp4) | [![Robot places the white mug on the left plate and the two-tone mug on the right](assets/demos/mugs.gif)](assets/demos/mugs.mp4) |
-| The robot clears the space in front of the cabinet before pulling the bottom drawer open. [Full video · 0:32](assets/demos/drawer.mp4) | The robot places the white mug on the left and the yellow-and-white mug on the right. It plans the second transfer during the first. [Full video · 0:32](assets/demos/mugs.mp4) |
+<p>
+  <img src="assets/diagrams/hero_overview.svg" alt="Fulcrum Architecture Overview" width="100%">
+</p>
 
-**LIBERO results** · Fulcrum completed 69 of 100 first attempts on new layouts of previously encountered tasks. The contact audit flagged no unintended contact in 37 of those successes, including the drawer and mug runs (068 and 091). The bottle and plate demos are separate experiments.
+<p>
+  Connect any frozen vision-language model (Claude Code, Antigravity, Cursor, Gemini, or GPT) over MCP.<br>
+  The AI decides <em>what</em> happens next; Fulcrum runs 3D vision, whole-arm motion planning, disturbance tracking, and 1 ms safety brakes locally.
+</p>
 
-[All 100 results](docs/validation/libero100/adaptive/scores.csv) · [Architecture](docs/architecture/fulcrum.md) · [Current experiment](docs/architecture/current.md) · [Validation](docs/validation/control.md)
+<p>
+  <a href="#demos">Demos</a> ·
+  <a href="#capabilities">Capabilities</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#memory-and-safety">Memory &amp; safety</a> ·
+  <a href="#quickstart">Quickstart</a>
+</p>
 
-## How It Works
+</div>
 
-### 1. How asynchronous task handling works ([agent/async_orchestrator.py](agent/async_orchestrator.py))
+---
 
-Calling a VLM takes several seconds while the robot runs at 1,000 Hz. Stopping after every single step wastes both time and tokens, while blindly queuing future moves fails if the world shifts. Fulcrum handles this with an event-driven loop:
+<h2 id="demos">Demos</h2>
 
-- **Overlap thinking and moving:** Turn 0 runs synchronously so initial object tags and the first skill queue exist. After that, the main thread runs queued skills continuously while a background planner thread calls the VLM on a fresh snapshot to prepare upcoming steps.
-- **Reconcile late VLM replies (`reconcile_delayed_plan`):** When a background VLM reply arrives seconds later, Fulcrum drops ops already finished since that snapshot, skips the currently running op (only preempting it once if it has run for at least 3.0s), and removes incompatible head ops such as a `pick` or `carry` while the gripper already holds something, or a bare `place` when the gripper is empty.
-- **World-state plan stamps ([agent/plan_versioning.py](agent/plan_versioning.py)):** Every plan is stamped with the pose, held state, and container of every object it references. Changes made by the robot's own completed actions are folded back into the stamp (`rebaselined`). Before running each op, if a referenced object drifted beyond `pose_tolerance_m`, changed container, or lost tracking, the stale rest of the plan is thrown away (`STALE_PLAN`) and a replan starts.
-- **Goal ledger checks (`evaluate_goal_ledger`):** Tracks requested goal relations and keeps accumulating them so late replies cannot shrink the goal. It blocks premature `done` responses while goal relations remain unmet, prevents moving an object whose goal is already verified, and refuses relabeling finished objects unless their step faulted.
-- **Instant fault interrupt:** If a 1 kHz safety fault fires during execution, pending queued ops are flushed immediately and the planner wakes up right away with the fault context.
+All runs below execute directly from calibrated perception, native skills, and Rust motor control without fine-tuning model weights. Click any card for the full-speed MP4 video.
 
-### 2. How RSI works: pretraining, consolidation, and post-training (`agent/rsi/`)
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="videos/open_bottle/two_arm_success.mp4">
+        <img src="assets/demos/two_arm_bottle.gif" alt="Dual-arm bottle unscrewing" width="100%">
+      </a>
+      <br>
+      <sub><b>Dual-arm bottle opening</b> · Left arm holds preload against spin while the right arm ratchets the cap clear (<a href="videos/open_bottle/two_arm_success.mp4">MP4</a>)</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="videos/fulcrum_libero_long_10of10_reel.mp4">
+        <img src="assets/demos/libero_long.gif" alt="LIBERO-Long 10-task benchmark reel" width="100%">
+      </a>
+      <br>
+      <sub><b>LIBERO-Long 10-task reel</b> · Pure RGB-D object discovery, rim and cavity checks, and safe sequencing (<a href="videos/fulcrum_libero_long_10of10_reel.mp4">MP4</a>)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="videos/ycb_real_plate_stack_banana_orange_1x.mp4">
+        <img src="assets/demos/ycb_stack.gif" alt="Scanned YCB plate stack, banana grasp, rolling orange" width="100%">
+      </a>
+      <br>
+      <sub><b>Irregular YCB objects</b> · Concentric ceramic plates, curved banana waist grasp, and zero-drop orange transfer (<a href="videos/ycb_real_plate_stack_banana_orange_1x.mp4">MP4</a>)</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="videos/fulcrum_panda_rgbd_benchmark.mp4">
+        <img src="assets/demos/rgbd_arena.gif" alt="Open-world RGB-D tabletop benchmark" width="100%">
+      </a>
+      <br>
+      <sub><b>Open-world RGB-D arena</b> · Unknown cluster discovery, wide crate push, rotated drawer pull, pour, and wrist-aligned pick (<a href="videos/fulcrum_panda_rgbd_benchmark.mp4">MP4</a>)</sub>
+    </td>
+  </tr>
+</table>
 
-Instead of collecting huge datasets or fine-tuning neural network weights, Fulcrum mirrors a three-stage improvement cycle over frozen pretrained models:
+<details>
+<summary>Watch full-length MP4 players inline</summary>
 
-- **Stage 1 (Pretrained base):** Start with any frozen VLM and base primitives (`tag_object`, `pick`, `place`, `carry`, `stack`). Unconsolidated `v0` behavior takes extra VLM turns and is fragile when object cluster IDs or clutter change across random seeds.
-- **Stage 2 (Consolidation):** Repeated multi-step patterns are consolidated into single verified, self-checking composite tools (`CompositeSkillRegistry` in [agent/rsi/code_rsi.py](agent/rsi/code_rsi.py)) and per-class force/grasp priors (`SkillCache` in `crates/fulcrum-memory`). For example, [agent/rsi/ycb_microbench.py](agent/rsi/ycb_microbench.py) consolidates raw multi-call YCB packing (`v0`) into one affordance-grounded skill (`v1`) that binds thin plates, curved banana spines, and rolling spheres cleanly before stacking and carrying.
-- **Stage 3 (Trace-driven post-training):** [agent/rsi/microbench.py](agent/rsi/microbench.py) runs skills across randomized seeds and reads Rust shared-memory execution traces (`CommandTrace`: failing stage, colliding link, peak force, 1 kHz jitter). Candidate prompt rules ([agent/rsi/loop.py](agent/rsi/loop.py)) and AST-sandboxed composite code (`validate_skill_code_ast`, which blocks imports, OS/network calls, unbounded loops, and safety bypasses) are generated from those failure traces.
-- **Strict statistical retention ([agent/rsi/acceptance.py](agent/rsi/acceptance.py)):** A new candidate replaces the incumbent only if it breaks zero regression cases and either its held-out Wilson lower confidence bound beats the incumbent rate (`cand_low >= inc_rate` with `cand_rate > inc_rate`) or it matches accuracy (`cand_low >= inc_low`) with strictly lower execution cost.
+Two-arm bottle opening:
+<video src="videos/open_bottle/two_arm_success.mp4" controls muted playsinline width="100%"></video>
 
-### 3. How the smart memory layer works
+LIBERO-Long 10-task reel:
+<video src="videos/fulcrum_libero_long_10of10_reel.mp4" controls muted playsinline width="100%"></video>
 
-Memory is split into fast physical memory in Rust (`crates/fulcrum-memory`) and compact long-horizon memory in Python ([agent/episodic_memory.py](agent/episodic_memory.py)):
+Scanned YCB manipulation:
+<video src="videos/ycb_real_plate_stack_banana_orange_1x.mp4" controls muted playsinline width="100%"></video>
 
-- **Shape and color disturbance tracking (`LiveDisturbanceTracker`):** Every tagged object keeps a size-sorted 3D shape plus brightness-free color-spread signature (`sort3_extents_desc` and `perception.rs`). If a human pushes, rotates, or knocks an object onto its side, Rust re-locks onto it automatically without calling the VLM again. Tolerances come directly from camera depth-sample spacing (`range / focal_length`), tracked extents, and gripper geometry rather than magic constants. If an object truly disappears past `tracking_max_age_ns`, it transitions to `TrackingLost` so the arm never grabs thin air.
-- **3D voxel obstacle and shadow memory (`SparseEsdf` and `VisibilityGrid`):** Tracks which 3D grid cubes belong to which object (so fingers can touch a target while avoiding neighbors) and treats occluded space behind clutter or inside shelves as off-limits until another camera looks inside and carves it free. Even when a tagged object is temporarily blocked from view (`Occluded`), its last known box stays stamped in the voxel map so the arm does not collide with hidden objects.
-- **Grip and event memory (`SkillCache` and `EpisodicDeltaLog`):** Stores working grip forces, grasp offsets, and slip/jam counts per object class, plus a ring buffer of physical events sent to shared memory.
-- **Closed-container permanence (`EpisodicMemoryGraph`):** When an object is placed `INSIDE` a drawer or container and the door closes, depth cameras stop seeing it. Instead of losing the object or feeding long image history to the VLM, Fulcrum keeps a `STORED_INSIDE` record (`initial_pos`, `initial_container`, `pickup_count`, and transition ledger) in roughly 80 prompt tokens, promotes it back to `VISIBLE` when reopened, and can infer sorting rules from before/after demos.
+Open-world pure RGB-D tabletop benchmark:
+<video src="videos/fulcrum_panda_rgbd_benchmark.mp4" controls muted playsinline width="100%"></video>
 
-### 4. MCP communication, 1 kHz safety, and two-arm skills
+</details>
 
-- **MCP over shared memory ([agent/mcp_server.py](agent/mcp_server.py), [agent/bimanual_mcp.py](agent/bimanual_mcp.py), [agent/libero_mcp.py](agent/libero_mcp.py)):** Exposes `capture_view`, `observe_world`, `tag_object`, single-arm skills, dual-arm bimanual skills, `get_trace`, and `emergency_stop`. Processes talk through lock-free POSIX shared memory (`crates/fulcrum-shm`).
-- **Whole-arm planning and 1 kHz shield (`crates/fulcrum-control`):** Checks reachability and blockers before moving (`UnreachablePose`, `BlockedBy`, optional auto-clear), plans collision-free paths across all arm links and held payloads (`planner.rs` and `swept.rs`), runs operational-space torque control (`fabric.rs`), checks every millisecond that the arm can still brake to a stop safely (`shield.rs`), and estimates external forces from joint motion (`observer.rs`) to feel contact, drawer end stops, and slip.
-- **Two-arm bottle opening (`unscrew.rs` and [agent/platforms/two_arm_grasp.py](agent/platforms/two_arm_grasp.py)):** One arm holds the bottle steady with enough preload to keep it from spinning while the second arm pinches the cap, turns in wrist-joint ratchet cycles, and lifts the cap free.
+<h2 id="capabilities">Capabilities</h2>
 
-## Getting Started
+| Capability | How Fulcrum handles it |
+| --- | --- |
+| **Dual-arm coordination** | Runs `bimanual_parallel`, `bimanual_handoff`, and `bimanual_coupled_carry` with cross-arm swept guards |
+| **Long-horizon skills** | Discovers objects from multi-view depth, verifies rim or cavity grasps, and tracks step progress across sequences |
+| **Irregular geometry** | Handles thin plates, curved fruit, and rolling objects cleanly using shape-aware alignment |
+| **Asynchronous execution** | Overlaps VLM planning with 1 kHz arm control (`submit`, `status`, `cancel`) and reconciles delayed steps against live state |
+| **Human disturbance recovery** | Re-acquires bumped, slid, rotated, or toppled objects using 3D size and color signatures without waking the AI |
+| **Sensorless contact & slip** | Estimates external forces from joint motion (`observer.rs`) to catch touchdown, drawer end stops, and slip with no F/T sensor |
+| **Honest safety stops** | Refuses infeasible targets before applying torque, or brakes in 1 ms with typed faults (`BlockedBy`, `UnreachablePose`, `TrackingLost`, `GripperEmpty`, `UnstableStack`, `SweptCollision`, `Cancelled`) |
 
-### 1. Build and test the Rust engine
+<h2 id="how-it-works">How it works</h2>
+
+<h3 id="rsi">1. Harness RSI: Pretrain, consolidate, and post-train</h3>
+
+<p>
+  <img src="assets/diagrams/rsi_cycle.svg" alt="Fulcrum Three-Stage Harness RSI" width="100%">
+</p>
+
+Instead of retraining model weights, Fulcrum improves robot reliability in three stages around any frozen VLM:
+
+1. **Pretrain across tasks:** Builds one shared strategy and reusable tool set (`observe_world`, `capture_view`, `tag_object`, `pick`, `place`, `stack`, `flip`, `push`, `pour`, `pull_articulated`, `press`, `insert`), extracting lessons from execution traces and gating changes against regressions.
+2. **Consolidate into self-checking native tools:** Packages repeated multi-step chains into compact native MCP tools like `carry(object, destination)` ([carry.rs](crates/fulcrum-control/src/skills/carry.rs)). Before moving, `carry` runs collision-free inverse kinematics dry runs at grasp and hover poses, executes tracked pick-and-place, verifies the 3D result, and retries once locally if needed. Successful grip forces and clearances persist per object class in `SkillCache` (`~/.fulcrum/skills.json`).
+3. **Post-train for target setups:** Keeps model weights and consolidated tools fixed while adapting task strategy using ranked failure clusters (`fulcrum_daemon --report` / `get_harness_report`) and the ratcheted disturbance stress suite (`disturbance_matrix`).
+
+<h3 id="async">2. Asynchronous reasoning and control (<a href="crates/fulcrum-mcp/src/jobs.rs">jobs.rs</a>)</h3>
+
+<p>
+  <img src="assets/diagrams/async_architecture.svg" alt="Fulcrum Asynchronous Reasoning and Control" width="100%">
+</p>
+
+Slow model thinking should never freeze a physical robot arm, and delayed plans should never undo progress that already happened while the model was thinking:
+
+- **Decoupled rates over shared memory:** A 0.1–2 Hz VLM planner submits skills via `submit` and receives a `job_id` immediately, while 60–200 Hz `WorldMemory` tracks objects over POSIX shared memory and the 1,000 Hz controller moves the arm continuously.
+- **Live delayed-plan reconciliation:** Right before every step in `run_plan` (both async `submit` jobs and `execute_plan`), Fulcrum reads live shared memory and skips any step whose goal already holds (for example, skipping `pick` if already holding the target, or skipping `carry` and `stack` when already seated).
+- **One-tick cancellation & stall safety:** `cancel` halts the active move in 1 ms via the kernel cancel flag and flushes remaining steps; `emergency_stop` cuts ahead of the queue, and atomic command IDs + SeqLock checks raise `BusStalled` if a daemon stops cleanly.
+
+<h2 id="memory-and-safety">Memory and safety</h2>
+
+| Layer | Component | What it does |
+| --- | --- | --- |
+| **Memory** (`crates/fulcrum-memory`) | `LiveDisturbanceTracker` | Matches tagged objects by size-sorted 3D extents + RGB signature (`visual_sig`) so moved or toppled objects re-lock automatically |
+| **Memory** (`crates/fulcrum-memory`) | `SparseEsdf` + `VisibilityGrid` | Tracks per-object voxel ownership and blocks un-observed blind spots until a second camera view clears them |
+| **Memory** (`crates/fulcrum-memory`) | `SkillCache` + `EpisodicDeltaLog` | Persists per-class grip force/clearance priors across restarts and streams recent scene deltas to `observe_world` |
+| **Control** (`crates/fulcrum-control`) | `planner.rs` + `swept.rs` | Plans multi-link RRT-Connect paths around clutter with C11 and ARM64 NEON (`crates/fulcrum-simd`) swept collision checks |
+| **Control** (`crates/fulcrum-control`) | `fabric.rs` + `shield.rs` + `observer.rs` | Drives 1,000 Hz joint torques, checks 1 ms collision-free brake margins every tick, and detects contact, jams, and slip without an F/T sensor |
+
+<h2 id="quickstart">Quickstart</h2>
 
 ```bash
-cargo build --release
+# 1. Build and verify the Rust workspace
+cargo build --release --workspace
 cargo test --release --workspace -- --test-threads=4
-```
 
-### 2. Run the Python test suite
-
-```bash
-PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m pytest agent/tests -v
-```
-
-### 3. Start the 1 kHz robot daemon
-
-```bash
+# 2. Start the 1,000 Hz daemon
 ./target/release/fulcrum_daemon \
   --robot panda \
   --scene benchmark \
   --realtime-scale 0.5 \
   --shm-path /tmp/fulcrum_bus.shm \
   --export-xml /tmp/fulcrum_scene.xml
-```
 
-Flags: `--robot panda | ur6 | capsule`, `--scene benchmark | arena | stack | flip | blocker`, `--perception rgbd | oracle`, `--start-untagged`, `--randomize-seed <N>`.
-
-Watch live at 60 FPS on macOS:
-
-```bash
-PYTHONPATH=. .venv/bin/mjpython -m agent.live_viewer \
-  --shm-path /tmp/fulcrum_bus.shm --xml-path /tmp/fulcrum_scene.xml
-```
-
-### 4. Connect an MCP client
-
-Print or install the MCP config for `claude`, `antigravity`, or `cursor`:
-
-```bash
+# 3. Print or write MCP client config (claude, antigravity, or cursor)
 python3 scripts/install_mcp.py --client claude
 python3 scripts/install_mcp.py --client antigravity --write
 ```
 
-### 5. Run the LIBERO benchmark
+<details>
+<summary>Daemon flags and trace reporting</summary>
 
-```bash
-PYTHONPATH=.:third_party/LIBERO .venv/bin/python -m agent.benchmark_runner \
-  --suite libero_10 \
-  --tasks 0,1,4,5 \
-  --init-states 1,2,3 \
-  --modes async \
-  --workers 2 \
-  --via-mcp \
-  --backend claude-cli \
-  --out-dir benchmarks
-```
+- `--robot panda | ur6 | capsule`
+- `--scene benchmark | arena | stack | flip | blocker`
+- `--perception rgbd | oracle` (`rgbd` uses calibrated depth raycasting with zero ground-truth peeking)
+- `--start-untagged` and `--randomize-seed <N>`
+- `--trace-log <path>` (default `/tmp/fulcrum_trace.jsonl`)
+- `--skill-memory <path>` (default `~/.fulcrum/skills.json`, pass `""` to disable)
+- `--report` print ranked failure clusters `(skill, fault, link, stage)` from `--trace-log` and exit
+- `cargo test --release -p fulcrum-mujoco --test disturbance_matrix -- --nocapture` run the disturbance ratchet benchmark
+
+</details>

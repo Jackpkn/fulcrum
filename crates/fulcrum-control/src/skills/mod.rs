@@ -123,6 +123,8 @@ pub struct SkillContext<'a> {
     pub verifier: &'a mut SweptVerifier,
     pub observer: &'a mut MomentumObserver,
     pub shm: Option<&'a ShmBus>,
+    /// Command being executed; motions abort with `Cancelled` when a client cancels it.
+    pub cmd_id: u64,
     pub held: Option<HeldVolume>,
     pub peak_force_n: f32,
     pub min_clearance_m: f32,
@@ -233,6 +235,82 @@ impl<'a> SkillContext<'a> {
             backend.step_torque(&tau, jaw);
         }
         self.publish_telemetry(backend, ControllerMode::SafeHold, Vector3::zeros(), fault);
+    }
+
+    /// Back straight up (jaws open) far enough that the fingers clear anything they were touching,
+    /// so perception sees the workspace unoccluded and a fresh plan can start from free space.
+    pub fn retreat_up(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        contact: &[ObjectKey],
+    ) -> Result<(), SafetyFault> {
+        let q_start = backend.state().q;
+        let fk = backend.forward_kinematics(&q_start);
+        let base_lift = self.cfg.robot.gripper_finger_length_m
+            + 4.0 * self.cfg.spatial.safety_clearance_m as f64;
+        let table_z = self.mem.esdf.table_z().unwrap_or(0.0) as f64;
+        let min_clear_z = table_z + 2.0 * self.cfg.robot.wrist_length_m.max(0.105);
+        let open_w = self.cfg.robot.gripper_max_width_m;
+        let goal_z = (fk.ee_pos.z + base_lift).max(min_clear_z);
+        let lift = (goal_z - fk.ee_pos.z).max(base_lift);
+        let goal = Vector3::new(fk.ee_pos.x, fk.ee_pos.y, fk.ee_pos.z + lift);
+        if let Ok((path, _)) =
+            self.plan_verified_to_pose(backend, goal, fk.ee_rot, ObjectKey::EMPTY, contact)
+        {
+            if self
+                .execute_verified_path(
+                    backend,
+                    &path,
+                    open_w,
+                    contact,
+                    None,
+                    false,
+                    self.cfg.safety.default_force_limit_n,
+                )
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        // Fallback for tight halo intrusion: chain fine pure-vertical DLS steps (`null_gain = 0`)
+        // from the current live state so joint-space chord bowing never dips closer while lifting.
+        let q_start = backend.state().q;
+        let fk = backend.forward_kinematics(&q_start);
+        let steps = 5usize;
+        let mut q_prev = q_start.clone();
+        let mut chain = Vec::with_capacity(steps + 1);
+        chain.push(q_start);
+        for s in 1..=steps {
+            let sub = fk.ee_pos + Vector3::new(0.0, 0.0, lift * (s as f64 / steps as f64));
+            let q_next = self
+                .planner
+                .solve_minimal_motion_config(backend, &q_prev, sub, fk.ee_rot)?;
+            q_prev = q_next.clone();
+            chain.push(q_next);
+        }
+        let scope = crate::swept::ObstacleScope::contact(contact);
+        self.verifier
+            .verify_path(backend, self.mem, &chain, scope, self.held)?;
+        self.execute_verified_path(
+            backend,
+            &chain,
+            open_w,
+            contact,
+            None,
+            false,
+            self.cfg.safety.default_force_limit_n,
+        )
+        .map(|_| ())
+    }
+
+    /// Open the jaws and forget the payload (failed lift plan, slip, snatch). Its pose stays
+    /// unconfirmed until perception re-acquires it, so a retry re-grasps where it really is.
+    pub fn abandon_payload(&mut self, backend: &mut dyn RobotBackend) {
+        let Some(held) = self.held.take() else { return };
+        self.mem
+            .objects
+            .set_held(held.key, false, backend.state().timestamp_ns);
+        self.settle_gripper(backend, self.cfg.robot.gripper_max_width_m, 35, 100, false);
     }
 
     /// Attribute unowned measured voxels inside the attached payload volume to the payload.

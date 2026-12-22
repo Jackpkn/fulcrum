@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from agent.providers import ClaudeCliProvider, VLMProvider, create_provider, load_env_file
+from real2sim.vision.providers import ClaudeCliProvider, VLMProvider, create_provider, load_env_file
 from real2sim.interfaces import AssetRetriever, BoxDetector, PixelSegmenter
 from real2sim.pipeline import Real2SimPipeline
 from real2sim.render import MujocoSnapshotRenderer

@@ -1,9 +1,7 @@
 //! C-ABI exports of `fulcrum-control` for Python/C agents (loaded via `ctypes`).
 //! Matrices are row-major `[f64; 9]`, points are packed `[x, y, z]` triples.
 
-use crate::motion::{
-    MotionTiming, TimedTrajectory, blend_corners, estimate_payload_mass_kg, payload_duration_scale,
-};
+use crate::motion::{MotionTiming, TimedTrajectory, blend_corners};
 use nalgebra::{Matrix3, Vector3};
 
 /// Plan a smooth timed motion through `n_points` waypoints and write one sample per control step.
@@ -64,21 +62,6 @@ pub unsafe extern "C" fn fulcrum_plan_motion(
         rot[9 * k..9 * k + 9].copy_from_slice(s.rot.transpose().as_slice()); // column-major -> row-major
     }
     steps as i32
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fulcrum_payload_duration_scale(payload_mass_kg: f64, ref_mass_kg: f64) -> f64 {
-    payload_duration_scale(payload_mass_kg, ref_mass_kg)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn fulcrum_estimate_payload_mass_kg(
-    hx: f64,
-    hy: f64,
-    hz: f64,
-    is_thin_plate: bool,
-) -> f64 {
-    estimate_payload_mass_kg([hx, hy, hz], is_thin_plate)
 }
 
 /// Corner-blend `n_points` waypoints into `out_points` (capacity `max_out` points).

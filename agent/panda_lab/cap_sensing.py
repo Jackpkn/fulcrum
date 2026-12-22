@@ -2,9 +2,21 @@
 
 import ctypes as ct
 from functools import lru_cache
+from pathlib import Path
+import sys
 import cv2
 import numpy as np
-from agent.platforms.skill_runner import _lib
+
+
+@lru_cache(maxsize=1)
+def _lib() -> ct.CDLL:
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    root = Path(__file__).resolve().parents[2]
+    for profile in ("release", "debug"):
+        cand = root / "target" / profile / f"libfulcrum_control.{ext}"
+        if cand.is_file():
+            return ct.CDLL(str(cand))
+    raise FileNotFoundError(f"Missing libfulcrum_control.{ext}; build with `cargo build --release`")
 
 
 def detect_cap(depth, height, focal):

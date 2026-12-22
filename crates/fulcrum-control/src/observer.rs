@@ -110,7 +110,7 @@ impl MomentumObserver {
         &self,
         f_ext: Vector3<f64>,
         jaw_width_m: f64,
-        holding: bool,
+        empty_jaw_m: Option<f64>,
         expect_touchdown: bool,
         force_limit_n: f64,
         safety: &SafetyConfig,
@@ -136,8 +136,8 @@ impl MomentumObserver {
                 axis,
             ));
         }
-        if holding {
-            if jaw_width_m < safety.slip_jaw_collapse_m {
+        if let Some(empty_jaw_m) = empty_jaw_m {
+            if jaw_width_m <= empty_jaw_m.max(safety.slip_jaw_collapse_m) {
                 return Err(SafetyFault::slip_detected(jaw_width_m as f32, 0.0));
             }
             if self.nominal_payload_n > 0.4 {
