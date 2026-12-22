@@ -4,7 +4,7 @@
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
 use crate::swept::HeldVolume;
-use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, SafetyFault};
+use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::Vector3;
 
 /// Extract world-Z yaw angle from `[w, x, y, z]` quaternion, folded into `[-pi/2, +pi/2]`
@@ -354,6 +354,10 @@ pub fn execute_pick_with_rot(
         .set_held(target_key, true, backend.state().timestamp_ns);
     ctx.claim_payload_voxels(backend);
 
+    // The payload still touches whatever it rests on, so that object is a contact until it is clear.
+    let lift_contact: Vec<ObjectKey> = std::iter::once(target_key)
+        .chain(support_of(ctx.mem.objects.active_slots(), &live_slot))
+        .collect();
     let t_lift = std::time::Instant::now();
     let sim_lift = backend.state().timestamp_ns;
     // Lift high enough above BOTH the object top and the clamped grasp height so thin objects
@@ -361,7 +365,7 @@ pub fn execute_pick_with_rot(
     let lift_z = (live_top_z + approach_clear).max(live_grasp.z + approach_clear.max(0.055));
     let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, lift_z);
     let (lift_path, _) =
-        match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &excluded) {
+        match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &lift_contact) {
             Ok(p) => p,
             Err(fault) => {
                 ctx.abandon_payload(backend);
@@ -372,7 +376,7 @@ pub fn execute_pick_with_rot(
         backend,
         &lift_path,
         close_w,
-        &excluded,
+        &lift_contact,
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
@@ -425,6 +429,23 @@ pub fn execute_pick_with_rot(
         FaultKind::None,
     );
     Ok(())
+}
+
+/// Largest height error (m) between an object's underside and the top it rests on.
+const SUPPORT_GAP_M: f32 = 0.015;
+
+/// The known object that `slot` rests on, if it is not on the table.
+fn support_of(slots: &[ObjectSlot], slot: &ObjectSlot) -> Option<ObjectKey> {
+    let bottom = slot.pos_world[2] - slot.half_extents[2];
+    slots
+        .iter()
+        .filter(|s| s.key != slot.key)
+        .find(|s| {
+            let top = s.pos_world[2] + s.half_extents[2];
+            let d = (s.pos_world[0] - slot.pos_world[0]).hypot(s.pos_world[1] - slot.pos_world[1]);
+            (top - bottom).abs() < SUPPORT_GAP_M && d < s.half_extents[0].hypot(s.half_extents[1])
+        })
+        .map(|s| s.key)
 }
 
 /// Geometry of one planned grasp (shared by `pick` and feasibility dry-runs such as `carry`).

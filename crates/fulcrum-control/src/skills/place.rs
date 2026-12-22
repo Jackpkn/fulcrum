@@ -2,8 +2,77 @@
 
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
+use crate::swept::HeldVolume;
 use fulcrum_types::{DeltaEventKind, FaultKind, ObjectKey, SafetyFault};
 use nalgebra::Vector3;
+
+/// Hand height at which the payload passes over every known object near the straight line from the
+/// hand to `goal`, or `None` if nothing is in the way.
+fn clear_transit_z(
+    ctx: &SkillContext<'_>,
+    held: &HeldVolume,
+    start: Vector3<f64>,
+    goal: Vector3<f64>,
+    ignore: &[ObjectKey],
+) -> Option<f64> {
+    let clearance = ctx.cfg.spatial.safety_clearance_m as f64;
+    let line = (goal - start).xy();
+    let len2 = line.norm_squared().max(1e-9);
+    let tallest = ctx
+        .mem
+        .objects
+        .active_slots()
+        .iter()
+        .filter(|s| !ignore.contains(&s.key))
+        .filter(|s| {
+            let p = Vector3::new(s.pos_world[0] as f64, s.pos_world[1] as f64, 0.0);
+            let t = ((p - start).xy().dot(&line) / len2).clamp(0.0, 1.0);
+            let gap = ((p - start).xy() - line * t).norm();
+            let reach = (s.half_extents[0].hypot(s.half_extents[1]) + held.radius_m) as f64;
+            gap < reach + 4.0 * clearance
+        })
+        .map(|s| (s.pos_world[2] + s.half_extents[2]) as f64)
+        .fold(f64::MIN, f64::max);
+    // The payload hangs below the hand by its grasp offset (tool z points down) plus half its height.
+    let hang = held.offset_ee_local[2] as f64 + held.half_z_m as f64;
+    (tallest > f64::MIN).then(|| tallest + hang + 6.0 * clearance)
+}
+
+/// Raise the payload over everything on the way and bring it above `goal` at that height.
+/// Best effort: if a leg cannot be planned the caller's direct verified path is still used.
+fn cross_over(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    held: &HeldVolume,
+    goal: Vector3<f64>,
+    rot: nalgebra::Matrix3<f64>,
+    ignore: &[ObjectKey],
+) -> Result<(), SafetyFault> {
+    let fk = backend.forward_kinematics(&backend.state().q);
+    let Some(z) = clear_transit_z(ctx, held, fk.ee_pos, goal, ignore) else {
+        return Ok(());
+    };
+    if z <= fk.ee_pos.z.min(goal.z) {
+        return Ok(());
+    }
+    let up = Vector3::new(fk.ee_pos.x, fk.ee_pos.y, z.max(fk.ee_pos.z));
+    let over = Vector3::new(goal.x, goal.y, z.max(goal.z));
+    for (pos, r) in [(up, fk.ee_rot), (over, rot)] {
+        let Ok((path, _)) = ctx.plan_verified_to_pose(backend, pos, r, held.key, &[]) else {
+            return Ok(());
+        };
+        ctx.execute_verified_path(
+            backend,
+            &path,
+            held.grip_cmd_width_m,
+            &[],
+            None,
+            false,
+            ctx.cfg.safety.default_force_limit_n,
+        )?;
+    }
+    Ok(())
+}
 
 pub fn execute_place(
     ctx: &mut SkillContext<'_>,
@@ -49,6 +118,7 @@ pub fn execute_place(
     // 1. Swept-verified transit to hover above placement spot.
     let t_tr = std::time::Instant::now();
     let sim_tr = backend.state().timestamp_ns;
+    cross_over(ctx, backend, &held, hover_vec, rot, &excluded)?;
     let (hover_path, _) = ctx.plan_verified_to_pose(backend, hover_vec, rot, held.key, &[])?;
     ctx.execute_verified_path(
         backend,

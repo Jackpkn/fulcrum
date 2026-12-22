@@ -8,6 +8,10 @@ use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{ObjectKey, ObjectSlot, SpatialConfig};
 use std::collections::HashMap;
 
+/// Lowest sliding or rolling resistance assumed for an object nobody is holding.
+const MIN_FRICTION: f32 = 0.05;
+const GRAVITY: f32 = 9.81;
+
 #[derive(Clone, Copy, Debug)]
 pub struct VoxelEntry {
     pub center: [f32; 3],
@@ -239,7 +243,8 @@ impl SparseEsdf {
     }
 
     /// Extra clearance margin (m) derived from an object's live tracking uncertainty:
-    ///   - kinematic drift `|v| * dt_stale` since the last direct observation,
+    ///   - kinematic drift `|v| * dt_stale` since the last direct observation, up to where friction
+    ///     stops the object,
     ///   - 3-sigma measurement inflation `3 * sigma * (1/conf - 1)` when `confidence < 1`,
     ///   - one voxel of occlusion uncertainty while `Occluded` or `MovedUnconfirmed`.
     /// Returns `0.0` for a fresh, stationary, high-confidence visible object.
@@ -249,7 +254,8 @@ impl SparseEsdf {
             + slot.vel_world[1] * slot.vel_world[1]
             + slot.vel_world[2] * slot.vel_world[2])
             .sqrt();
-        let drift = speed * dt_s;
+        // Friction stops a free object after `v^2 / (2 mu g)`, however long it stays hidden.
+        let drift = (speed * dt_s).min(speed * speed / (2.0 * MIN_FRICTION * GRAVITY));
         let conf = slot.confidence.clamp(0.1, 1.0);
         let sigma_extra = 3.0 * cfg.tracking_sigma_m * (1.0 / conf - 1.0);
         let occ_extra = if slot.visibility == fulcrum_types::VisibilityState::Occluded as u8

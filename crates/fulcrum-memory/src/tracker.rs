@@ -150,7 +150,6 @@ impl LiveDisturbanceTracker {
         deltas: &mut EpisodicDeltaLog,
         cfg: &SpatialConfig,
         now_ns: u64,
-        table_z: Option<f32>,
     ) -> Vec<(ObjectKey, [f32; 3])> {
         let mut relocated = Vec::new();
         let pad = cfg.voxel_size_m;
@@ -161,34 +160,21 @@ impl LiveDisturbanceTracker {
             .map(|c| compute_visual_signature(c.centroid, c.half_extents, c.mean_rgb))
             .collect();
 
+        // Pass 0: held payloads claim everything seen at their known place in the hand before any
+        // free object can mistake it for itself. Their pose stays the one from joint positions.
+        let known = registry.active_slots().to_vec();
+        for slot in registry.active_slots_mut() {
+            if slot.visibility == VisibilityState::HeldByGripper as u8 {
+                slot.last_seen_ns = now_ns;
+                partial::claim_held(slot, &known, clusters, &mut used_cluster);
+            }
+        }
+
         // Pass 1: Verify stationary slots directly in their cached OBBs via NEON SIMD.
         let mut missing_indices = Vec::new();
         for i in 0..n_slots {
             let slot = &mut registry.active_slots_mut()[i];
             if slot.visibility == VisibilityState::HeldByGripper as u8 {
-                slot.last_seen_ns = now_ns;
-                let max_he = slot.half_extents[0].max(slot.half_extents[1]);
-                let gate_xy = max_he + 0.025;
-                let gate_z = slot.half_extents[2] + 0.030;
-                if let Some((ci, _)) = find_best_cluster(
-                    slot.pos_world,
-                    slot.half_extents,
-                    &slot.visual_sig,
-                    clusters,
-                    &cluster_sigs,
-                    &used_cluster,
-                    gate_xy.max(gate_z),
-                ) {
-                    let cc = clusters[ci].centroid;
-                    let dxy = (cc[0] - slot.pos_world[0]).hypot(cc[1] - slot.pos_world[1]);
-                    let dz = (cc[2] - slot.pos_world[2]).abs();
-                    // Only claim clusters physically overlapping the held 3D pose; never steal
-                    // a stationary twin/base sitting underneath on the table and never overwrite
-                    // FK-synced `pos_world`/`quat_world` from a partial finger-occluded cluster.
-                    if dxy <= gate_xy && dz <= gate_z {
-                        used_cluster[ci] = true;
-                    }
-                }
                 continue;
             }
             let rot = quat_to_world_to_local_rows(slot.quat_world);
@@ -197,7 +183,7 @@ impl LiveDisturbanceTracker {
                 slot.half_extents[1] + pad,
                 slot.half_extents[2] + pad,
             ];
-            let (cnt, centroid) = count_points_in_obb(cloud, slot.pos_world, rot, padded);
+            let (cnt, _) = count_points_in_obb(cloud, slot.pos_world, rot, padded);
             if cnt >= self.min_obb_points {
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-3);
                 let prev = slot.pos_world;
@@ -212,14 +198,24 @@ impl LiveDisturbanceTracker {
                         .min(0.14)
                         .max(cfg.tracker_assoc_radius_m),
                 ) {
-                    used_cluster[ci] = true;
                     let c = clusters[ci];
-                    let shrunk = c.half_extents[0].min(c.half_extents[1])
-                        < 0.70 * slot.half_extents[0].min(slot.half_extents[1]);
-                    let inside_prev = (c.centroid[0] - prev[0]).abs()
-                        <= slot.half_extents[0] + 0.008
-                        && (c.centroid[1] - prev[1]).abs() <= slot.half_extents[1] + 0.008;
-                    if !(shrunk && inside_prev) {
+                    if partial::holds_another(slot, &c, &known) {
+                        // Merged with a neighbour: neither its centre nor its size is this object's.
+                        slot.vel_world = [0.0; 3];
+                    } else if !partial::is_full_view(slot, &c) {
+                        // Points still fill the old place, so a far fragment is something else.
+                        let pos = partial::covering_position(slot, &c, cloud);
+                        let jump = (pos[0] - prev[0]).hypot(pos[1] - prev[1]);
+                        used_cluster[ci] = jump < slot.half_extents[0].max(slot.half_extents[1]);
+                        // A correction below the depth resolution is noise, not motion.
+                        if used_cluster[ci] && jump > cfg.voxel_size_m {
+                            slot.vel_world = smooth_velocity(slot.vel_world, prev, pos, dt_s);
+                            slot.pos_world = pos;
+                        } else {
+                            slot.vel_world = [0.0; 3];
+                        }
+                    } else {
+                        used_cluster[ci] = true;
                         slot.vel_world = smooth_velocity(slot.vel_world, prev, c.centroid, dt_s);
                         slot.pos_world = c.centroid;
                         if (c.half_extents[2] - slot.half_extents[2]).abs()
@@ -246,21 +242,11 @@ impl LiveDisturbanceTracker {
                             );
                             relocated.push((slot.key, c.centroid));
                         }
-                    } else {
-                        slot.vel_world = [0.0; 3];
                     }
                 } else {
-                    let next_pos = [
-                        0.7 * centroid[0] + 0.3 * prev[0],
-                        0.7 * centroid[1] + 0.3 * prev[1],
-                        if let Some(tz) = table_z {
-                            (0.7 * centroid[2] + 0.3 * prev[2]).max(tz + slot.half_extents[2] * 0.5)
-                        } else {
-                            0.7 * centroid[2] + 0.3 * prev[2]
-                        },
-                    ];
-                    slot.vel_world = smooth_velocity(slot.vel_world, prev, next_pos, dt_s);
-                    slot.pos_world = next_pos;
+                    // Part of the object is still where it was; the rest is hidden or merged. The
+                    // centre of the visible points is not the object's centre, so keep the pose.
+                    slot.vel_world = [0.0; 3];
                 }
                 slot.last_seen_ns = now_ns;
                 slot.confidence = (slot.confidence + 0.1).min(1.0);
@@ -295,6 +281,8 @@ impl LiveDisturbanceTracker {
                 )
             });
 
+            // Nothing is left at the old place, so only a complete view can name a new one.
+            let matched = matched.filter(|&(ci, _)| partial::is_full_view(slot, &clusters[ci]));
             if let Some((ci, dist)) = matched {
                 used_cluster[ci] = true;
                 let c = clusters[ci];
@@ -623,6 +611,7 @@ mod tests {
 // Cluster re-lock for adapters that track labelled objects as per-frame RGB-D clusters (LIBERO).
 // ---------------------------------------------------------------------------------------------
 
+pub(crate) mod partial;
 mod support;
 
 /// Tag flags for [`TagObservation::flags`].

@@ -44,7 +44,10 @@ where
 {
     match op(ctx, backend) {
         Ok(()) => Ok(false),
-        Err(fault) if allow_auto_clear && fault.kind == FaultKind::BlockedBy => {
+        // With a full hand nothing can be moved aside, so the caller gets the real reason.
+        Err(fault)
+            if allow_auto_clear && fault.kind == FaultKind::BlockedBy && ctx.held.is_none() =>
+        {
             park_blocker_aside(ctx, backend, fault.blocker, fault.vec_a)?;
             op(ctx, backend)?;
             Ok(true)

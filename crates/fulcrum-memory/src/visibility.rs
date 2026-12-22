@@ -90,7 +90,9 @@ impl VisibilityGrid {
         let carve_pad = half_diag + 2.0 * noise_sigma_m;
         let surf_tol = half_diag + 3.0 * noise_sigma_m + step;
         let table_z = esdf.table_z().unwrap_or(self.ws_min[2]);
-        let min_z = table_z + 0.5 * step;
+        // The layer touching the table is indistinguishable from the table even in full view, so
+        // its shadow says nothing.
+        let min_z = table_z + step;
         let until = now_ns.saturating_add(self.horizon_ns);
 
         let mut free_this_tick: HashSet<(i32, i32, i32)> =

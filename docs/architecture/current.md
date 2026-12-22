@@ -1,5 +1,43 @@
 # Current experiment
 
+## Ten-step task with a person interfering · branch physics/long-task
+
+Ten steps on six objects (stack, carry, push, unstack) while a simulated person moves one object
+5-9 cm at up to two random moments. Simulated Panda, depth perception, ground truth used only for scoring.
+The plan is fixed and no VLM is involved. Run `TASK_SEEDS=201-220 cargo test --release
+-p fulcrum-mujoco --test long_task -- --ignored --nocapture`.
+
+| Unseen seeds 201-220 | Finished correctly | Mean steps | Said done, but wrong |
+|---|---:|---:|---:|
+| Before, run once | 0/20 | 1.0 | 0 |
+| Before, check and repair | 0/20 | 0.0 | 0 |
+| Now, run once | 7/20 | 8.6 | 6 |
+| Now, check and repair | 12/20 | 7.8 | 0 |
+
+"Before" is 6a6c8ec plus only the task runner and this test. Seeds 1-10 were used for debugging
+(9/10 at the end). Mean steps falls with repair because it can stop on an undone early step.
+
+Observed failure: every run died by step 2. Mostly this was belief, not grasping. When the arm hid
+part of an object, its estimated center slid 1-5 cm and the hand followed. Changes:
+
+- `tracker/partial.rs`: an incomplete view moves the known box only as far as its points require.
+  Only a complete view sets a new pose.
+- `known_bodies.rs`: a depth blob is split into known objects stacked or pushed together.
+- `place.rs` lifts the payload over known objects on the way. `pick.rs` allows contact with the
+  object underneath during the first lift only.
+- Safety margins changed: drift of a hidden object is capped by friction, and the shadow layer
+  touching the table (one voxel) is no longer an obstacle. Safety certification tests still pass.
+- `task.rs`: the camera must confirm each step, and undone results are restored.
+
+Regressions: zoo 14/18 and disturbance 24/32 unchanged, push 18/20 at goal and heading 11/20 as on
+the parent branch. `mcp_flip_180_and_blocker_refusal_auto_clear` still fails, as before.
+
+Open: 8/20 still fail. Two patterns repeat. Holding an object, a rejected placement is retried
+unchanged (202, 204, 214), and the last placement is refused as blocked (212, 217). Object sizes
+come from the first view, so an object tagged half hidden stays too small. One plan, one arm and
+rigid objects only. Next: when a placement is refused, back off or choose another approach instead
+of repeating it, then score on new seeds (301+), since 201-220 have now been seen.
+
 ## Pushing with a hidden load · branch physics/push-dynamics
 
 Observed failure: `push` drove a straight line through the geometric center, so a bar with its

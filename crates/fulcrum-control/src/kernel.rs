@@ -52,6 +52,36 @@ impl ManipulationKernel {
         })
     }
 
+    /// Lift the open hand clear of whatever it touches, so the next decision starts in free space.
+    /// A held object is kept: letting go is a decision for the caller.
+    pub fn retreat(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        touching: ObjectKey,
+    ) -> Result<(), SafetyFault> {
+        if self.held.is_some() {
+            return Ok(());
+        }
+        let sim_start_ns = backend.state().timestamp_ns;
+        backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
+        let mut ctx = SkillContext {
+            cfg: &self.cfg,
+            mem: &mut self.mem,
+            planner: &mut self.planner,
+            verifier: &mut self.verifier,
+            observer: &mut self.observer,
+            shm: None,
+            cmd_id: 0,
+            held: None,
+            pushed: None,
+            peak_force_n: 0.0,
+            min_clearance_m: f32::MAX,
+            cloud_scratch: &mut self.cloud_scratch,
+            trace: TraceRecorder::with_capacity(sim_start_ns),
+        };
+        ctx.retreat_up(backend, &[touching])
+    }
+
     /// Execute one zero-copy `CommandPacket` synchronously against `backend` and return a strict
     /// `CommandReceipt` (zero silent fallbacks).
     pub fn execute_command(

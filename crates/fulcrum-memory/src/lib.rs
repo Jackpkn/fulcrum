@@ -2,6 +2,7 @@ pub mod affordance;
 pub mod delta_log;
 pub mod denoise;
 pub mod esdf;
+pub mod known_bodies;
 pub mod motion;
 pub mod perception;
 pub mod registry;
@@ -88,6 +89,8 @@ impl WorldMemory {
         shm: Option<&ShmBus>,
     ) -> Vec<(ObjectKey, [f32; 3])> {
         self.last_tick_ns = now_ns;
+        let observed =
+            &known_bodies::separate_known_bodies(observed, self.objects.active_slots(), cloud)[..];
         let relocated = self.tracker.update(
             cloud,
             observed,
@@ -95,7 +98,6 @@ impl WorldMemory {
             &mut self.deltas,
             &self.cfg,
             now_ns,
-            self.esdf.table_z(),
         );
         self.sync_clusters(observed);
         self.esdf
