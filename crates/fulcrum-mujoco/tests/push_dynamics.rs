@@ -78,6 +78,9 @@ fn run(case: Case) -> Row {
     let mut kernel = ManipulationKernel::new(cfg, 7).expect("kernel");
     let key = common::tag_nearest(&mut kernel, &mut mj, "load", case.start);
     let yaw0 = yaw_of(body(&mj).1);
+    if let Ok(path) = std::env::var("PUSH_RECORD") {
+        mj.record_to(path.as_ref()).expect("recording");
+    }
     let rec = kernel.execute_command(
         &mut mj,
         CommandPacket {

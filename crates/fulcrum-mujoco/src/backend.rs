@@ -17,6 +17,7 @@ use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec};
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
 use std::ffi::{CStr, CString};
+use std::io::Write;
 use std::os::raw::c_char;
 use std::path::Path;
 
@@ -302,12 +303,19 @@ pub enum PerceptionMode {
     DepthRaycast,
 }
 
+/// Pose log for offline rendering; see `MujocoBackend::record_to`.
+struct Recorder {
+    out: std::io::BufWriter<std::fs::File>,
+    steps: u64,
+}
+
 pub struct MujocoBackend {
     ptr: *mut FulcrumMj,
     spec: RobotSpec,
     xml: String,
     realtime_scale: f64,
     pace_steps: u64,
+    recorder: Option<Recorder>,
     perception_mode: PerceptionMode,
     depth_noise_m: f32,
     has_particles: bool,
@@ -539,6 +547,7 @@ impl MujocoBackend {
             xml,
             realtime_scale: 0.0,
             pace_steps: 0,
+            recorder: None,
             perception_mode: PerceptionMode::SimOracle,
             depth_noise_m: 0.0,
             has_particles: false,
@@ -573,6 +582,39 @@ impl MujocoBackend {
 
     pub fn model_xml(&self) -> &str {
         &self.xml
+    }
+
+    /// Write the arm and object poses to `path` (JSON lines, 30 per simulated second) so a run can
+    /// be rendered afterwards. The first line is the scene XML.
+    pub fn record_to(&mut self, path: &Path) -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+        writeln!(out, "{}", serde_json::json!({ "xml": self.model_xml() }))?;
+        self.recorder = Some(Recorder { out, steps: 0 });
+        Ok(())
+    }
+
+    fn record_frame(&mut self) {
+        let Some(mut rec) = self.recorder.take() else {
+            return;
+        };
+        let every = (1.0 / (30.0 * self.spec.control_dt_s)).round() as u64;
+        rec.steps += 1;
+        let written = if rec.steps % every.max(1) == 0 {
+            let st = self.state();
+            let objects: Vec<_> = self
+                .inspect_scene_bodies()
+                .iter()
+                .map(|b| serde_json::json!({"name": b.name_str(), "pos": b.center, "quat": b.quat}))
+                .collect();
+            let frame = serde_json::json!({"q": st.q, "jaw": st.jaw_width_m, "objects": objects});
+            writeln!(rec.out, "{frame}")
+        } else {
+            Ok(())
+        };
+        match written {
+            Ok(()) => self.recorder = Some(rec),
+            Err(e) => eprintln!("recording stopped: {e}"),
+        }
     }
 
     pub fn set_realtime_scale(&mut self, scale: f64) {
@@ -853,6 +895,7 @@ impl RobotBackend for MujocoBackend {
         unsafe {
             fulcrum_mj_step_torque(self.ptr, tbuf.as_ptr(), gripper_width_m);
         }
+        self.record_frame();
         if self.realtime_scale > 0.0 {
             self.pace_steps += 1;
             if self.pace_steps % 4 == 0 {
