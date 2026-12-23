@@ -1,5 +1,47 @@
 # Current experiment
 
+## LIBERO: confirm a placement and carry on · f816979
+
+Failure: an object inside a container, or touching its support, is one cluster with it, so the robot could
+not confirm any of 13 container placements in the 30-task run and dropped the rest of the plan. Owner: the
+placement check in the skill layer. Measured on new tasks, old and new code on the same saved decisions.
+
+| 24 new tasks, one attempt each | 279ddf6 | f816979 |
+|---|---:|---:|
+| Several steps (15) | 1 | **7** |
+| One step (9) | 7 | 7 |
+| All | 8/24 | **14/24** |
+| Unintended contacts | 35 | 57 |
+
+Seed 20261225, unused layouts, but some task types were seen before. Decisions were written from the first
+image and hashed before any run. Saved decisions replayed, not a live closed loop. The draw rule counted
+three "yellow and white mug" tasks as multi-step; the table has them under one step. Contacts rise because
+the arm now performs the later steps; most are in stacking and drawer tasks. In `docs/validation/libero_carry_on/`.
+
+- `scene_change.py`, `arrival`: compares depth before the pick and after the release. The object must have
+  left its place and appeared on the target, nowhere else. If it appeared nowhere, it counts only when it was
+  held until released between the target's walls, and the target (not the arm) hides that spot. Two looks agree.
+- `Unmoved`: an object whose own pixels persist, or slid up to 2 cm, keeps a known pose when a neighbour
+  merges with it. It can be a target or be pushed; it cannot be grasped.
+- No placement reported as confirmed was wrong in these runs. A mug left in front of the microwave (14), and
+  a bowl and a milk carton that missed in the 30-task set (13, 20), stayed unconfirmed.
+- A review found false confirmations in the first version (object behind a tall bin, view blocked by the arm,
+  target knocked away, item too thin to notice). Each is now a test.
+- The video encoder could deadlock the process (fork from a thread while BLAS was running). Fixed.
+
+Misses left: pan, moka pot and milk grasps (1, 13, 20, 22), handle label lost after opening a drawer
+(9, 15), drawer pushing (17), bowl path refused (12), microwave (14), and butter in a closed drawer whose
+goal held but not at the end (6).
+
+Limits: one fixed camera that does not move; an object dropped where the camera cannot see and released
+between the walls is inferred, not seen; an item under about 7 mm thick cannot be judged.
+
+Regressions: 30-task debug set 14 to 17, no task lost; six saved plans 6/6; control, memory, types and simd
+tests pass. Five Python tests and one setup error fail as before on 279ddf6, and so do the shared-memory
+daemon tests. Panda workcell, zoo and push benchmarks were not rerun; their executor was not changed.
+
+Next: grasp selection for pans, pots and tall cartons, then keep a handle's label while pulling it.
+
 ## LIBERO: 30 random fresh tasks · 580770b
 
 Wide check after the two-arm work, one arm. Tasks and layouts drawn at random (seed 20261224) from all five

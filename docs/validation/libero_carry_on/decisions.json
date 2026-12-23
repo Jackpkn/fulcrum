@@ -1,0 +1,1515 @@
+{
+ "seed": 20261225,
+ "rule": "first 18 multi-step and 6 single-step tasks of a shuffled list of all 130; unused layouts",
+ "old": "279ddf6",
+ "new": "f816979",
+ "decisions_sha256": "eadf7cd8a6a3386aa74831196fdc28d1d3620ec6991bb08159bbac2100dacc28",
+ "decisions": [
+  {
+   "tags": [
+    {
+     "box_uv": [
+      87,
+      188,
+      148,
+      235
+     ],
+     "label": "left",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      176,
+      189,
+      238,
+      235
+     ],
+     "label": "right",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      281,
+      176,
+      383,
+      321
+     ],
+     "label": "tray",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "left",
+      "target_label": "tray",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "right",
+      "target_label": "tray",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      314,
+      168,
+      331,
+      199
+     ],
+     "label": "knob",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      154,
+      228,
+      340,
+      311
+     ],
+     "label": "pan",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      307,
+      216,
+      371,
+      258
+     ],
+     "label": "burner",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "twist",
+     "args": {
+      "label": "knob",
+      "angle_rad": 1.57
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "pan",
+      "target_label": "burner",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "pan",
+     "relation": "ON",
+     "target": "burner"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      64,
+      164,
+      138,
+      236
+     ],
+     "label": "mug",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      230,
+      225,
+      262,
+      267
+     ],
+     "label": "pudding",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      156,
+      284,
+      252,
+      358
+     ],
+     "label": "plate",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "pudding",
+      "target_label": "plate",
+      "relation": "right_of",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "mug",
+      "target_label": "plate",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "mug",
+     "relation": "ON",
+     "target": "plate"
+    },
+    {
+     "subject": "pudding",
+     "relation": "right_of",
+     "target": "plate"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      223,
+      188,
+      307,
+      262
+     ],
+     "label": "mug",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      335,
+      225,
+      383,
+      279
+     ],
+     "label": "right_plate",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "mug",
+      "target_label": "right_plate",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "mug",
+     "relation": "ON",
+     "target": "right_plate"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      145,
+      238,
+      219,
+      305
+     ],
+     "label": "mug",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      33,
+      127,
+      229,
+      222
+     ],
+     "label": "caddy",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "mug",
+      "target_label": "caddy",
+      "relation": "right_of",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "mug",
+     "relation": "right_of",
+     "target": "caddy"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      163,
+      211,
+      235,
+      276
+     ],
+     "label": "mug",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      43,
+      170,
+      109,
+      231
+     ],
+     "label": "white_mug",
+     "is_container": false
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "mug",
+      "target_label": "white_mug",
+      "relation": "in_front_of",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "mug",
+     "relation": "in_front_of",
+     "target": "white_mug"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      273,
+      233,
+      297,
+      264
+     ],
+     "label": "butter",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      72,
+      148,
+      146,
+      208
+     ],
+     "label": "drawer",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      149,
+      173,
+      169,
+      209
+     ],
+     "label": "drawer_handle",
+     "is_container": false
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "butter",
+      "target_label": "drawer",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "push",
+     "args": {
+      "label": "drawer_handle",
+      "target_xyz": [
+       0.024,
+       -0.204,
+       1.098
+      ],
+      "approach_dir": [
+       0,
+       -1,
+       0
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      214,
+      236,
+      240,
+      274
+     ],
+     "label": "pudding",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      72,
+      148,
+      143,
+      206
+     ],
+     "label": "drawer",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      149,
+      172,
+      165,
+      209
+     ],
+     "label": "drawer_handle",
+     "is_container": false
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "pudding",
+      "target_label": "drawer",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "push",
+     "args": {
+      "label": "drawer_handle",
+      "target_xyz": [
+       0.024,
+       -0.21,
+       1.098
+      ],
+      "approach_dir": [
+       0,
+       -1,
+       0
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      264,
+      213,
+      286,
+      242
+     ],
+     "label": "butter",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      78,
+      145,
+      152,
+      204
+     ],
+     "label": "drawer",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      159,
+      168,
+      175,
+      204
+     ],
+     "label": "drawer_handle",
+     "is_container": false
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "butter",
+      "target_label": "drawer",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "push",
+     "args": {
+      "label": "drawer_handle",
+      "target_xyz": [
+       0.009,
+       -0.2,
+       1.097
+      ],
+      "approach_dir": [
+       0,
+       -1,
+       0
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      101,
+      181,
+      125,
+      219
+     ],
+     "label": "top_handle",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      163,
+      198,
+      215,
+      240
+     ],
+     "label": "bowl",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "pull_articulated",
+     "args": {
+      "handle_label": "top_handle",
+      "pull_axis_hint": [
+       0,
+       1,
+       0
+      ],
+      "distance_m": 0.16
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "bowl",
+      "target_label": "top_handle",
+      "relation": "left_of",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      27,
+      287,
+      69,
+      336
+     ],
+     "label": "cheese",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      220,
+      257,
+      248,
+      298
+     ],
+     "label": "butter",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      298,
+      171,
+      383,
+      295
+     ],
+     "label": "basket",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "butter",
+      "target_label": "basket",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "cheese",
+      "target_label": "basket",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "cheese",
+     "relation": "INSIDE",
+     "target": "basket"
+    },
+    {
+     "subject": "butter",
+     "relation": "INSIDE",
+     "target": "basket"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      72,
+      171,
+      148,
+      246
+     ],
+     "label": "white_mug",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      211,
+      178,
+      293,
+      250
+     ],
+     "label": "yellow_mug",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      0,
+      234,
+      54,
+      287
+     ],
+     "label": "left_plate",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      339,
+      231,
+      383,
+      283
+     ],
+     "label": "right_plate",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "white_mug",
+      "target_label": "left_plate",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "yellow_mug",
+      "target_label": "right_plate",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "white_mug",
+     "relation": "ON",
+     "target": "left_plate"
+    },
+    {
+     "subject": "yellow_mug",
+     "relation": "ON",
+     "target": "right_plate"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      138,
+      233,
+      196,
+      281
+     ],
+     "label": "bowl",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      231,
+      197,
+      316,
+      276
+     ],
+     "label": "drawer",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      210,
+      225,
+      228,
+      262
+     ],
+     "label": "drawer_handle",
+     "is_container": false
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "bowl",
+      "target_label": "drawer",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "push",
+     "args": {
+      "label": "drawer_handle",
+      "target_xyz": [
+       0.009,
+       0.205,
+       0.956
+      ],
+      "approach_dir": [
+       0,
+       1,
+       0
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      269,
+      168,
+      284,
+      202
+     ],
+     "label": "knob",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      148,
+      224,
+      230,
+      302
+     ],
+     "label": "moka",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      256,
+      214,
+      320,
+      258
+     ],
+     "label": "burner",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "twist",
+     "args": {
+      "label": "knob",
+      "angle_rad": 1.57
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "moka",
+      "target_label": "burner",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "moka",
+     "relation": "ON",
+     "target": "burner"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      152,
+      202,
+      222,
+      266
+     ],
+     "label": "mug",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      313,
+      192,
+      331,
+      238
+     ],
+     "label": "microwave_inside",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      198,
+      122,
+      214,
+      190
+     ],
+     "label": "door",
+     "is_container": false
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "mug",
+      "target_label": "microwave_inside",
+      "approach_dir": [
+       0,
+       1,
+       0
+      ]
+     }
+    },
+    {
+     "skill": "push",
+     "args": {
+      "label": "door",
+      "target_xyz": [
+       0.0,
+       0.09,
+       1.0
+      ],
+      "approach_dir": [
+       1,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "skill": "push",
+     "args": {
+      "label": "door",
+      "target_xyz": [
+       0.1,
+       0.27,
+       1.0
+      ],
+      "approach_dir": [
+       0,
+       1,
+       0
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      69,
+      174,
+      94,
+      210
+     ],
+     "label": "top_handle",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      173,
+      222,
+      228,
+      268
+     ],
+     "label": "bowl",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "pull_articulated",
+     "args": {
+      "handle_label": "top_handle",
+      "pull_axis_hint": [
+       0,
+       1,
+       0
+      ],
+      "distance_m": 0.16
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "bowl",
+      "target_label": "top_handle",
+      "relation": "left_of",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      66,
+      192,
+      129,
+      240
+     ],
+     "label": "left",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      183,
+      187,
+      244,
+      234
+     ],
+     "label": "right",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      283,
+      176,
+      383,
+      322
+     ],
+     "label": "tray",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "right",
+      "target_label": "tray",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    },
+    {
+     "skill": "carry",
+     "args": {
+      "label": "left",
+      "target_label": "tray",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      211,
+      223,
+      227,
+      260
+     ],
+     "label": "low_handle",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      290,
+      167,
+      313,
+      203
+     ],
+     "label": "top_handle",
+     "is_container": false
+    }
+   ],
+   "plan": [
+    {
+     "skill": "push",
+     "args": {
+      "label": "low_handle",
+      "target_xyz": [
+       0.009,
+       0.205,
+       0.956
+      ],
+      "approach_dir": [
+       0,
+       1,
+       0
+      ]
+     }
+    },
+    {
+     "skill": "pull_articulated",
+     "args": {
+      "handle_label": "top_handle",
+      "pull_axis_hint": [
+       0,
+       -1,
+       0
+      ],
+      "distance_m": 0.16
+     }
+    }
+   ],
+   "goal": [],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      127,
+      122,
+      158,
+      193
+     ],
+     "label": "dressing",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      290,
+      179,
+      383,
+      330
+     ],
+     "label": "tray",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "dressing",
+      "target_label": "tray",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "dressing",
+     "relation": "INSIDE",
+     "target": "tray"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      69,
+      196,
+      132,
+      244
+     ],
+     "label": "bowl",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      287,
+      179,
+      383,
+      330
+     ],
+     "label": "tray",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "bowl",
+      "target_label": "tray",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "bowl",
+     "relation": "INSIDE",
+     "target": "tray"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      35,
+      194,
+      133,
+      264
+     ],
+     "label": "pan",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      250,
+      208,
+      312,
+      252
+     ],
+     "label": "burner",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "pan",
+      "target_label": "burner",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "pan",
+     "relation": "ON",
+     "target": "burner"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      271,
+      213,
+      327,
+      258
+     ],
+     "label": "bowl",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      5,
+      136,
+      60,
+      212
+     ],
+     "label": "cabinet_top",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "bowl",
+      "target_label": "cabinet_top",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "bowl",
+     "relation": "ON",
+     "target": "cabinet_top"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      82,
+      150,
+      110,
+      204
+     ],
+     "label": "milk",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      263,
+      157,
+      352,
+      242
+     ],
+     "label": "basket",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "milk",
+      "target_label": "basket",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "milk",
+     "relation": "INSIDE",
+     "target": "basket"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  {
+   "tags": [
+    {
+     "box_uv": [
+      144,
+      231,
+      201,
+      278
+     ],
+     "label": "bowl",
+     "is_container": true
+    },
+    {
+     "box_uv": [
+      48,
+      208,
+      112,
+      253
+     ],
+     "label": "plate",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "carry",
+     "args": {
+      "label": "bowl",
+      "target_label": "plate",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "bowl",
+     "relation": "ON",
+     "target": "plate"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  }
+ ]
+}

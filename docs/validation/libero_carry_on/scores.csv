@@ -1,0 +1,25 @@
+index,suite,task_id,init_state_idx,goal,steps,old_success,new_success,old_any_step,new_any_step,old_contacts,new_contacts,why_new_failed
+0,libero_90,64,25,stack the right bowl on the left bowl and place them in the tray,several,0,1,0,1,2,7,
+1,libero_90,45,40,turn on the stove and put the frying pan on it,several,0,0,0,0,0,1,pan grasp closed on nothing
+2,libero_10,6,35,put the white mug on the plate and put the chocolate pudding to the right of the plate,several,0,1,0,1,0,0,
+3,libero_90,68,32,put the yellow and white mug on the right plate,one,1,1,1,1,0,0,
+4,libero_90,76,45,pick up the yellow and white mug and place it to the right of the caddy,one,1,1,1,1,0,0,
+5,libero_90,34,33,put the yellow and white mug to the front of the white mug,one,1,1,1,1,0,0,
+6,libero_90,4,36,put the butter at the front in the top drawer of the cabinet and close it,several,0,0,0,1,4,6,"butter in, drawer closed, goal held but not at the end"
+7,libero_90,5,24,put the chocolate pudding in the top drawer of the cabinet and close it,several,0,1,0,1,3,5,
+8,libero_90,3,36,put the butter at the back in the top drawer of the cabinet and close it,several,0,1,0,1,4,6,
+9,libero_goal,3,36,open the top drawer and put the bowl inside,several,0,0,0,0,0,0,handle label lost after the drawer opened
+10,libero_10,1,23,put both the cream cheese box and the butter in the basket,several,0,1,0,1,3,8,
+11,libero_10,4,47,put the white mug on the left plate and put the yellow and white mug on the right plate,several,1,1,1,1,7,7,
+12,libero_10,3,40,put the black bowl in the bottom drawer of the cabinet and close it,several,0,0,0,0,0,0,bowl path refused near the bottle or drawer
+13,libero_10,2,44,turn on the stove and put the moka pot on it,several,0,0,0,0,0,0,moka pot knocked over by the grasp
+14,libero_10,9,33,put the yellow and white mug in the microwave and close it,several,0,0,0,0,1,1,"mug left in front of the microwave, correctly unconfirmed"
+15,libero_90,8,17,open the top drawer of the cabinet and put the bowl in it,several,0,0,0,0,0,0,handle label lost after the drawer opened
+16,libero_90,63,21,stack the left bowl on the right bowl and place them in the tray,several,0,1,0,1,2,7,
+17,libero_90,23,36,close the bottom drawer of the cabinet and open the top drawer,several,0,0,0,0,1,1,push on the drawer diverged
+18,libero_90,62,18,pick up the salad dressing and put it in the tray,one,1,1,1,1,2,2,
+19,libero_90,60,32,pick up the black bowl on the left and put it in the tray,one,1,1,1,1,2,2,
+20,libero_90,18,30,put the frying pan on the stove,one,0,0,0,0,0,0,pan grasp diverged
+21,libero_90,15,22,put the middle black bowl on top of the cabinet,one,1,1,1,1,2,2,
+22,libero_object,7,16,pick up the milk and place it in the basket,one,0,0,0,0,1,1,milk knocked over
+23,libero_90,30,15,put the black bowl on the plate,one,1,1,1,1,1,1,
