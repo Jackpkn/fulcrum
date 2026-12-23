@@ -43,7 +43,14 @@ pub(crate) fn may_be_hidden(
         let off = rotate_vec_by_quat(slot.quat_world, [x, y, 0.0]);
         let p = [0, 1, 2].map(|k| slot.pos_world[k] + off[k]);
         frames.iter().any(|(depth, cam)| {
-            camera_sees_through(p, depth, cam, PROBE_HALF_M, PROBE_HALF_M + 3.0 * sigma_m)
+            camera_sees_through(
+                p,
+                depth,
+                cam,
+                PROBE_HALF_M,
+                PROBE_HALF_M + 3.0 * sigma_m,
+                None,
+            )
         })
     })
 }
@@ -125,6 +132,7 @@ impl VisibilityGrid {
         // The layer touching the table is indistinguishable from the table even in full view, so
         // its shadow says nothing.
         let min_z = table_z + step;
+        let table = esdf.table_z().map(|z| (z, 3.0 * noise_sigma_m));
         let until = now_ns.saturating_add(self.horizon_ns);
 
         let mut free_this_tick: HashSet<(i32, i32, i32)> =
@@ -178,7 +186,7 @@ impl VisibilityGrid {
                     let center = esdf.cell_center_of(cell);
 
                     if frames.iter().any(|&(d_other, c_other)| {
-                        camera_sees_through(center, d_other, &c_other, half_diag, carve_pad)
+                        camera_sees_through(center, d_other, &c_other, half_diag, carve_pad, table)
                     }) {
                         self.known_free_until
                             .entry(cell)
@@ -310,12 +318,16 @@ fn surface_visible_to_camera(
 
 /// True when every pixel in the projected footprint of voxel `p` measures a valid depth strictly
 /// beyond `depth + pad`, proving `cam` sees empty air through `p`.
+///
+/// Just above the table no reading can be that much deeper. There a reading that lies on the `table`
+/// `(height, tolerance)`, no nearer than the cell itself, is as good: its ray met nothing on the way.
 fn camera_sees_through(
     p: [f32; 3],
     depth_m: &[f32],
     cam: &DepthCameraSpec,
     half_diag: f32,
     pad: f32,
+    table: Option<(f32, f32)>,
 ) -> bool {
     let Some((u, v, depth)) = project_point(p, cam) else {
         return false;
@@ -341,12 +353,25 @@ fn camera_sees_through(
         let row = vv as usize * w;
         for uu in u_lo..=u_hi {
             let m = depth_m[row + uu as usize];
-            if !(m.is_finite() && m > 0.0) || depth + pad >= m {
+            let on_table = || {
+                m >= depth - half_diag
+                    && table.is_some_and(|(z, tol)| (height_at(uu, vv, m, cam) - z).abs() <= tol)
+            };
+            if !(m.is_finite() && m > 0.0) || depth + pad >= m && !on_table() {
                 return false;
             }
         }
     }
     true
+}
+
+/// World height of the surface that pixel `(u, v)` measures at depth `m`.
+fn height_at(u: i64, v: i64, m: f32, cam: &DepthCameraSpec) -> f32 {
+    let y_sign = if cam.z_sign < 0.0 { -1.0 } else { 1.0 };
+    let xc = (u as f32 - cam.cx) / cam.fx * m;
+    let yc = y_sign * (v as f32 - cam.cy) / cam.fy * m;
+    let r = cam.cam_rot;
+    cam.cam_pos[2] + r[6] * xc + r[7] * yc + r[8] * cam.z_sign * m
 }
 
 /// Valid depth measured on the ray through `p`, and the depth of `p` itself.
@@ -598,5 +623,59 @@ mod tests {
             hidden_at(&mut vis, &arm_in_front, &arm, 5 * later),
             "too old"
         );
+    }
+
+    /// Depth of a table at z = 0 with a 3 cm wide block of height `tall` at `x`, seen from 45 degrees.
+    fn table_view(x: f32, tall: f32) -> (Vec<f32>, DepthCameraSpec) {
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        let cam = DepthCameraSpec {
+            cam_rot: [0.0, r, -r, 1.0, 0.0, 0.0, 0.0, -r, -r],
+            cam_pos: [0.6, 0.0, 0.6],
+            ..overhead_cam(96, 96, 1.0)
+        };
+        let mut depth = vec![0.0f32; 96 * 96];
+        for v in 0..96 {
+            for u in 0..96 {
+                let c = [(u as f32 - cam.cx) / cam.fx, (v as f32 - cam.cy) / cam.fy];
+                let ray = [0, 1, 2].map(|k| {
+                    cam.cam_rot[3 * k] * c[0]
+                        + cam.cam_rot[3 * k + 1] * c[1]
+                        + cam.cam_rot[3 * k + 2]
+                });
+                let mut d = -cam.cam_pos[2] / ray[2];
+                let (lo, hi) = ([x - 0.015, -0.015, 0.0], [x + 0.015, 0.015, tall]);
+                let (mut near, mut far) = (0.0f32, f32::INFINITY);
+                for k in 0..3 {
+                    let (a, b) = (
+                        (lo[k] - cam.cam_pos[k]) / ray[k],
+                        (hi[k] - cam.cam_pos[k]) / ray[k],
+                    );
+                    near = near.max(a.min(b));
+                    far = far.min(a.max(b));
+                }
+                if tall > 0.0 && near < far {
+                    d = d.min(near);
+                }
+                depth[(v * 96 + u) as usize] = d;
+            }
+        }
+        (depth, cam)
+    }
+
+    #[test]
+    fn a_reading_on_the_table_shows_the_lowest_layer_is_empty() {
+        const PAD: f32 = 0.018; // deeper than the table lies behind the lowest layer
+        let low = [0.0, 0.0, 0.012];
+        let free = |x: f32, tall: f32| {
+            let (depth, cam) = table_view(x, tall);
+            camera_sees_through(low, &depth, &cam, 0.007, PAD, Some((0.0, 0.006)))
+        };
+        assert!(free(0.0, 0.0), "bare table");
+        for tall in [0.009, 0.012, 0.03] {
+            assert!(!free(0.0, tall), "a {tall} m tall thing lies there");
+        }
+        assert!(!free(0.03, 0.05), "something in front hides it");
+        let (depth, cam) = table_view(0.0, 0.0);
+        assert!(!camera_sees_through(low, &depth, &cam, 0.007, PAD, None));
     }
 }
