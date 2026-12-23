@@ -80,6 +80,25 @@ pub fn execute_place(
     target_pos: [f32; 3],
     extra_excluded: &[ObjectKey],
 ) -> Result<(), SafetyFault> {
+    let open = ctx.cfg.robot.gripper_max_width_m;
+    let let_go = LetGo { yaw: 0.0, open };
+    execute_place_turned(ctx, backend, target_pos, let_go, extra_excluded)
+}
+
+/// How the hand lets go: its turn about the vertical (rad) and how far it opens (m).
+#[derive(Clone, Copy, Debug)]
+pub struct LetGo {
+    pub yaw: f64,
+    pub open: f64,
+}
+
+pub fn execute_place_turned(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_pos: [f32; 3],
+    let_go: LetGo,
+    extra_excluded: &[ObjectKey],
+) -> Result<(), SafetyFault> {
     let held = ctx
         .held
         .ok_or_else(|| SafetyFault::simple(FaultKind::GripperEmpty))?;
@@ -97,7 +116,8 @@ pub fn execute_place(
     let mut excluded = vec![held.key];
     excluded.extend_from_slice(extra_excluded);
 
-    let rot = SkillContext::top_down_rot();
+    let rot =
+        crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), let_go.yaw);
     let ee_offset_world = rot * off_local;
     let hover_h = (held.half_z_m * 2.0 + ctx.cfg.spatial.safety_clearance_m * 4.0)
         .max(ctx.cfg.robot.gripper_finger_length_m as f32) as f64;
@@ -155,7 +175,7 @@ pub fn execute_place(
     );
 
     // 3. Open fingers cleanly (early-exit settle) and update System 2 memory.
-    let open_w = ctx.cfg.robot.gripper_max_width_m;
+    let open_w = let_go.open;
     ctx.settle_gripper(backend, open_w, 35, 120, false);
 
     ctx.held = None;

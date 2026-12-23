@@ -468,7 +468,7 @@ fn densify_joint_path(
 }
 
 /// True once synchronized braking can cancel the remaining joint velocity within one tick.
-fn shield_stop_complete(
+pub(crate) fn shield_stop_complete(
     spec: &fulcrum_types::RobotSpec,
     m: &nalgebra::DMatrix<f64>,
     h: &nalgebra::DVector<f64>,
@@ -478,7 +478,7 @@ fn shield_stop_complete(
         .is_some_and(|c| c * spec.control_dt_s >= 1.0)
 }
 
-fn valid_feedback(st: &crate::backend::ArmState, dof: usize) -> bool {
+pub(crate) fn valid_feedback(st: &crate::backend::ArmState, dof: usize) -> bool {
     st.q.len() == dof
         && st.qdot.len() == dof
         && st.jaw_width_m.is_finite()
@@ -486,7 +486,7 @@ fn valid_feedback(st: &crate::backend::ArmState, dof: usize) -> bool {
 }
 
 // Synchronous step backend. A full missing interval invalidates integration.
-fn fresh_step(before: u64, after: u64, dt: f64) -> bool {
+pub(crate) fn fresh_step(before: u64, after: u64, dt: f64) -> bool {
     after > before && ((after - before) as f64) < 2.0e9 * dt
 }
 

@@ -106,6 +106,8 @@ impl World {
         }
         mj.set_perception_mode(PerceptionMode::DepthRaycast);
         mj.set_depth_sensor(realism.sensor.clone());
+        mj.set_camera_image(realism.camera);
+        mj.set_eyes(realism.eyes.clone())?;
         let mut world = Self {
             mj,
             motors: realism.motors.clone(),
@@ -183,6 +185,17 @@ impl World {
     /// Simulator access for tests and films, never for a solver.
     pub fn truth(&mut self) -> &mut MujocoBackend {
         &mut self.mj
+    }
+
+    /// True centre and half size of every loose object on the table (for the eye test).
+    pub fn loose_things(&self) -> Vec<([f64; 3], [f64; 3])> {
+        self.mj
+            .inspect_scene_bodies()
+            .iter()
+            .filter(|o| self.settled.iter().any(|(n, _)| body(n) == o.name_str()))
+            .map(|o| (o.center.map(f64::from), o.half_extents.map(f64::from)))
+            .filter(|(at, _)| at[0] > 0.0)
+            .collect()
     }
 
     pub fn judge(&self) -> Verdict {

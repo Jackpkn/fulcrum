@@ -146,7 +146,17 @@ impl<'a> TaskRunner<'a> {
                     return Check::Unknown;
                 };
                 let top = b.pos_world[2] + b.half_extents[2];
-                near(b.pos_world, b.half_extents[0].min(b.half_extents[1])) && o.pos_world[2] > top
+                let [bx, by, _] = b.half_extents;
+                if step.op == CommandOp::Insert {
+                    // The skill measured the depth. A thing in its receptacle hides it, and both may be seen as one
+                    // body, so from here on only a thing that has clearly left counts as undone.
+                    near(
+                        b.pos_world,
+                        bx.max(by) + o.half_extents[0].min(o.half_extents[1]),
+                    )
+                } else {
+                    near(b.pos_world, bx.min(by)) && o.pos_world[2] > top
+                }
             }
             Goal::In(container) => {
                 let Some(b) = objects.get(container) else {
@@ -296,6 +306,8 @@ impl<'a> TaskRunner<'a> {
             let confirmed = match self.policy {
                 Policy::Once => true,
                 // An unseen result is accepted only if the skill itself reported success.
+                // Whether a tip is really inside only the skill can tell; from above it looks the same.
+                Policy::CheckAndRepair if steps[current].op == CommandOp::Insert => result.is_ok(),
                 Policy::CheckAndRepair => match self.check(backend, &steps[current]) {
                     Check::Holds => true,
                     Check::Unknown => result.is_ok(),

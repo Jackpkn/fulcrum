@@ -1,8 +1,10 @@
 //! How the simulated cameras are read: with their errors, and late if the sensor says so.
 
 use crate::backend::MujocoBackend;
-use crate::depth_sensor::Capture;
+use crate::depth_sensor::{Capture, colour_picture};
 use fulcrum_control::RobotBackend;
+use fulcrum_memory::DepthPerceptionConfig;
+use fulcrum_memory::eyes::{Picture, Scope, Seen};
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec};
 
 type Frame = (Vec<f32>, DepthCameraSpec);
@@ -12,25 +14,39 @@ const FINGERS_M: f32 = 0.125;
 
 impl MujocoBackend {
     /// What camera number `index` reports now. Pixels nearer than `blind_m` are empty.
-    fn sense(&self, cam: &str, (w, h): (i32, i32), index: usize, blind_m: f32) -> Option<Frame> {
-        let mut alpha = if self.sensor.clear_loss > 0.0 {
-            vec![1.0; (w * h) as usize]
+    fn sense(
+        &self,
+        cam: &str,
+        (w, h): (i32, i32),
+        index: usize,
+        blind_m: f32,
+        colour: bool,
+    ) -> Option<(Frame, Vec<u8>)> {
+        let mut rgba = if colour || self.sensor.clear_loss > 0.0 {
+            vec![1.0; 4 * (w * h) as usize]
         } else {
             Vec::new()
         };
-        let (mut depth, mut spec) = self.raycast(cam, w, h, &mut alpha)?;
+        let (mut depth, mut spec) = self.raycast(cam, w, h, &mut rgba)?;
         for d in depth.iter_mut().filter(|d| **d < blind_m) {
             *d = 0.0;
         }
         let now = self.state().timestamp_ns;
+        let alpha: Vec<f32> = rgba.chunks_exact(4).map(|c| c[3]).collect();
         self.sensor
             .corrupt(&mut depth, &alpha, &mut spec, index, now);
-        Some((depth, spec))
+        let picture = if colour {
+            colour_picture(&rgba, self.sensor.seed ^ now ^ ((index as u64 + 1) << 32))
+        } else {
+            Vec::new()
+        };
+        Some(((depth, spec), picture))
     }
 
     pub(crate) fn sense_wrist(&self) -> Option<Frame> {
         let index = self.list_fixed_cameras().len();
-        self.sense("wrist_cam", (64, 48), index, FINGERS_M)
+        self.sense("wrist_cam", (64, 48), index, FINGERS_M, false)
+            .map(|s| s.0)
     }
 
     /// Pictures of all fixed cameras and the arm's shape at this moment.
@@ -38,17 +54,22 @@ impl MujocoBackend {
         let st = self.state();
         let mut robot = CapsuleSetSoA::default();
         self.forward_kinematics_capsules(&st.q, &mut robot);
-        let frames = self
+        let image = self.camera;
+        let (frames, mut colours): (Vec<Frame>, Vec<Vec<u8>>) = self
             .list_fixed_cameras()
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| self.sense(c, (96, 72), i, 0.0))
-            .collect();
+            .filter_map(|(i, c)| self.sense(c, (image.width, image.height), i, 0.0, image.colour))
+            .unzip();
+        if !image.colour {
+            colours.clear();
+        }
         Capture {
             taken_ns: st.timestamp_ns,
             frames,
             robot,
             wrist: None,
+            colours,
         }
     }
 
@@ -65,6 +86,44 @@ impl MujocoBackend {
             Some(c) => c.clone(),
             None => self.capture(),
         }
+    }
+
+    /// What the learned eyes see in the fixed cameras' pictures; `None` without eyes or colour.
+    /// The same pictures are looked at only once.
+    pub(crate) fn look(
+        &self,
+        frames: &[Frame],
+        colours: &[Vec<u8>],
+        robot: &CapsuleSetSoA,
+        table_z: f32,
+        cfg: &DepthPerceptionConfig,
+        taken_ns: u64,
+    ) -> Option<Vec<Seen>> {
+        let eyes = self.eyes.as_ref().filter(|_| !colours.is_empty())?;
+        let mut last = self.last_look.lock().expect("no looker panics");
+        if last.0 != taken_ns {
+            let pictures: Vec<Picture> = frames
+                .iter()
+                .zip(colours)
+                .map(|((depth, cam), rgb)| Picture {
+                    depth,
+                    rgb,
+                    cam: *cam,
+                })
+                .collect();
+            let scope = Scope {
+                min: cfg.ws_min,
+                max: cfg.ws_max,
+                table_z,
+                robot,
+                robot_pad_m: cfg.robot_pad_m,
+            };
+            let seen = eyes
+                .look(&pictures, &scope)
+                .expect("camera size was checked when it was set");
+            *last = (taken_ns, seen);
+        }
+        Some(last.1.clone())
     }
 
     /// Late cameras keep taking pictures while the robot moves.

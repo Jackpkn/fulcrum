@@ -4,9 +4,12 @@ use crate::baseline::{Report, Solver};
 use crate::realism::Realism;
 use crate::task::Task;
 use crate::world::{Verdict, World};
+use fulcrum_memory::eyes::Eyes;
+use fulcrum_mujoco::CameraImage;
 use serde::Serialize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -38,11 +41,28 @@ impl Cell {
     }
 }
 
+impl Job<'_> {
+    pub fn realism(&self) -> Realism {
+        let base = if self.cell.messy {
+            Realism::messy(self.seed)
+        } else {
+            Realism::default()
+        };
+        Realism {
+            camera: self.camera,
+            eyes: self.eyes.cloned(),
+            ..base
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Job<'a> {
     pub task: &'a dyn Task,
     pub cell: Cell,
     pub seed: u64,
+    pub camera: CameraImage,
+    pub eyes: Option<&'a Arc<Eyes>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,11 +102,7 @@ fn attempt(
     record: Option<&PathBuf>,
 ) -> Result<(Verdict, Report), String> {
     let episode = job.task.build(job.seed, job.cell.disturbed);
-    let realism = if job.cell.messy {
-        Realism::messy(job.seed)
-    } else {
-        Realism::default()
-    };
+    let realism = job.realism();
     let mut world = World::new(&episode, &realism, job.seed)?;
     let stem = record.map(|d| {
         d.join(format!(

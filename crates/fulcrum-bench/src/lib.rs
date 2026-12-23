@@ -6,6 +6,7 @@
 
 pub mod baseline;
 pub mod events;
+pub mod eyes;
 pub mod fixtures;
 pub mod goal;
 pub mod realism;

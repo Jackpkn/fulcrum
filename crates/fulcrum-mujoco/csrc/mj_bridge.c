@@ -1113,6 +1113,25 @@ int fulcrum_mj_count_beads_in_region(
  * Writes metric Z-depth (`out_depth[h * w]`) in camera frame (-Z forward, +Y up) and exact
  * camera intrinsics/extrinsics for C11/NEON unprojection (`fulcrum_unproject_depth_mask_robot_f32`).
  */
+/* Surface colour under one lamp and soft room light, and opacity. geom < -1 is cloth number -2-geom. */
+static void shade_pixel(const mjModel* m, int geom, const mjtNum n[3], float out[4]) {
+    static const double lamp[3] = {0.36, 0.24, 0.90};
+    const float* c = NULL;
+    if (geom >= 0) {
+        /* As in MuJoCo's own pictures, a colour given to the geom itself wins over its material. */
+        c = m->geom_rgba + 4 * geom;
+        const int plain = c[0] == 0.5f && c[1] == 0.5f && c[2] == 0.5f && c[3] == 1.0f;
+        if (plain && m->geom_matid[geom] >= 0) c = m->mat_rgba + 4 * m->geom_matid[geom];
+    } else if (geom < -1) {
+        c = m->flex_rgba + 4 * (-2 - geom);
+    }
+    double facing = n[0] * lamp[0] + n[1] * lamp[1] + n[2] * lamp[2];
+    if (geom < -1) facing = fabs(facing);
+    const double light = 0.45 + 0.55 * (facing > 0.0 ? facing : 0.0);
+    for (int k = 0; k < 3; ++k) out[k] = c ? (float)(c[k] * light) : 0.0f;
+    out[3] = c ? c[3] : 1.0f;
+}
+
 int fulcrum_mj_render_depth_raycast(
     const FulcrumMj* ctx,
     const char* cam_name,
@@ -1125,7 +1144,7 @@ int fulcrum_mj_render_depth_raycast(
     float* out_cy,
     float out_cam_pos[3],
     float out_cam_rot[9],
-    float* out_alpha
+    float* out_rgba
 ) {
     if (!ctx || !cam_name || !out_depth || width <= 0 || height <= 0) return -1;
     int cid = mj_name2id(ctx->m, mjOBJ_CAMERA, cam_name);
@@ -1143,12 +1162,14 @@ int fulcrum_mj_render_depth_raycast(
     mjtNum* vecs = (mjtNum*)malloc((size_t)(3 * nray) * sizeof(mjtNum));
     mjtNum* dists = (mjtNum*)malloc((size_t)nray * sizeof(mjtNum));
     float* cos_z = (float*)malloc((size_t)nray * sizeof(float));
-    int* geoms = out_alpha ? (int*)malloc((size_t)nray * sizeof(int)) : NULL;
-    if (!vecs || !dists || !cos_z || (out_alpha && !geoms)) {
+    int* geoms = out_rgba ? (int*)malloc((size_t)nray * sizeof(int)) : NULL;
+    mjtNum* normals = out_rgba ? (mjtNum*)calloc((size_t)(3 * nray), sizeof(mjtNum)) : NULL;
+    if (!vecs || !dists || !cos_z || (out_rgba && (!geoms || !normals))) {
         free(vecs);
         free(dists);
         free(cos_z);
         free(geoms);
+        free(normals);
         return -3;
     }
 
@@ -1173,14 +1194,18 @@ int fulcrum_mj_render_depth_raycast(
     // Exclude the body the camera is mounted on (so e.g. `wrist_cam` never self-occludes on `hand`).
     const mjtByte geomgroup[6] = {1, 1, 0, 1, 0, 0};
     int bodyexclude = (ctx->m->cam_bodyid[cid] > 0) ? ctx->m->cam_bodyid[cid] : -1;
-    mj_multiRay(ctx->m, ctx->d, cpos, vecs, geomgroup, 1, bodyexclude, geoms, dists, NULL, nray, 2.5);
+    mj_multiRay(ctx->m, ctx->d, cpos, vecs, geomgroup, 1, bodyexclude, geoms, dists, normals, nray, 2.5);
     // The ray caster above does not know cloth.
     for (int f = 0; f < ctx->m->nflex; ++f) {
         for (int i = 0; i < nray; ++i) {
-            mjtNum r = mj_rayFlex(ctx->m, ctx->d, 0, 0, 0, 1, 0, f, cpos, vecs + 3 * i, NULL, NULL);
+            mjtNum hit[3] = {0, 0, 1};
+            mjtNum r = mj_rayFlex(ctx->m, ctx->d, 0, 0, 0, 1, 0, f, cpos, vecs + 3 * i, NULL, normals ? hit : NULL);
             if (r < 0 || (dists[i] >= 0 && r >= dists[i])) continue;
             dists[i] = r;
-            if (geoms) geoms[i] = -1;
+            if (geoms) {
+                geoms[i] = -2 - f;
+                for (int k = 0; k < 3; ++k) normals[3 * i + k] = hit[k];
+            }
         }
     }
 
@@ -1190,14 +1215,14 @@ int fulcrum_mj_render_depth_raycast(
         } else {
             out_depth[i] = 0.0f;
         }
-        // Opacity of the surface: real depth cameras fail on see-through things.
-        if (out_alpha) out_alpha[i] = geoms[i] >= 0 ? ctx->m->geom_rgba[4 * geoms[i] + 3] : 1.0f;
+        if (out_rgba) shade_pixel(ctx->m, geoms[i], normals + 3 * i, out_rgba + 4 * i);
     }
 
     free(vecs);
     free(dists);
     free(cos_z);
     free(geoms);
+    free(normals);
 
     if (out_fx) *out_fx = (float)fx;
     if (out_fy) *out_fy = (float)fy;

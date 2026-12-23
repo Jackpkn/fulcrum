@@ -4,7 +4,7 @@
 //! collision capsules (including mesh AABBs for wrist upper housing & wide palm), and
 //! wrist/finger dimensions directly from `mjModel` — zero hardcoded robot parameters.
 
-use crate::depth_sensor::{CameraStream, Capture, DepthSensor};
+use crate::depth_sensor::{CameraImage, CameraStream, Capture, DepthSensor};
 use crate::helper::{
     Helper, HelperAudit, HelperSetup, SecondArm, park_second_arm, with_second_panda,
 };
@@ -14,9 +14,10 @@ use crate::scene::{
 };
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
+use fulcrum_memory::eyes::{Eyes, Seen};
 use fulcrum_memory::{
     DepthPerceptionConfig, ObjectRegistry, ObservedCluster, VisibilityGrid, WorldMemory,
-    perceive_from_depth_frames, rotate_vec_by_quat,
+    perceive_from_rgbd_frames, rotate_vec_by_quat,
 };
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{
@@ -27,6 +28,7 @@ use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::c_char;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 const MAX_CHAIN_BODIES: usize = 16;
 
@@ -290,7 +292,7 @@ unsafe extern "C" {
         out_cy: *mut f32,
         out_cam_pos: *mut f32,
         out_cam_rot: *mut f32,
-        out_alpha: *mut f32,
+        out_rgba: *mut f32,
     ) -> i32;
     fn fulcrum_mj_body_pose(ctx: *const FulcrumMj, body: *const c_char, out: *mut f64) -> i32;
     fn fulcrum_mj_set_friction(ctx: *mut FulcrumMj, body: *const c_char, mu: f64) -> i32;
@@ -341,6 +343,10 @@ pub struct MujocoBackend {
     perception_mode: PerceptionMode,
     pub(crate) sensor: DepthSensor,
     pub(crate) stream: CameraStream,
+    pub(crate) camera: CameraImage,
+    pub(crate) eyes: Option<Arc<Eyes>>,
+    /// What the eyes saw in the newest pictures and when those were taken.
+    pub(crate) last_look: Mutex<(u64, Vec<Seen>)>,
     has_particles: bool,
     /// Only these world cameras are used, when set (e.g. to test a workcell with a single camera).
     cameras: Option<Vec<String>>,
@@ -742,6 +748,9 @@ impl MujocoBackend {
             perception_mode: PerceptionMode::SimOracle,
             sensor: DepthSensor::default(),
             stream: CameraStream::default(),
+            camera: CameraImage::default(),
+            eyes: None,
+            last_look: Mutex::new((u64::MAX, Vec::new())),
             has_particles: false,
             cameras: None,
             helper: None,
@@ -833,6 +842,32 @@ impl MujocoBackend {
         self.stream = CameraStream::default();
     }
 
+    /// Size of the fixed cameras' pictures and whether they have colour.
+    /// Give the size before the eyes.
+    pub fn set_camera_image(&mut self, camera: CameraImage) {
+        self.camera = camera;
+        self.eyes = None;
+        self.stream = CameraStream::default();
+    }
+
+    /// Let the learned eyes say which pixels belong together. They need colour pictures.
+    pub fn set_eyes(&mut self, eyes: Option<Arc<Eyes>>) -> Result<(), String> {
+        let CameraImage {
+            width,
+            height,
+            colour,
+        } = self.camera;
+        if let Some(e) = &eyes
+            && !(colour && e.accepts(width as usize, height as usize))
+        {
+            return Err(format!(
+                "the eyes cannot use {width}x{height} pictures (colour: {colour})"
+            ));
+        }
+        self.eyes = eyes;
+        Ok(())
+    }
+
     pub fn perception_mode(&self) -> PerceptionMode {
         self.perception_mode
     }
@@ -848,17 +883,17 @@ impl MujocoBackend {
         self.raycast(cam_name, width, height, &mut [])
     }
 
-    /// `alpha`, unless empty, receives the opacity of the surface behind each pixel.
+    /// `rgba`, unless empty, receives four values per pixel: the lit surface colour and its opacity.
     pub(crate) fn raycast(
         &self,
         cam_name: &str,
         width: i32,
         height: i32,
-        alpha: &mut [f32],
+        rgba: &mut [f32],
     ) -> Option<(Vec<f32>, DepthCameraSpec)> {
         let cname = CString::new(cam_name).ok()?;
         let mut depth = vec![0.0f32; (width.max(1) * height.max(1)) as usize];
-        assert!(alpha.is_empty() || alpha.len() == depth.len());
+        assert!(rgba.is_empty() || rgba.len() == 4 * depth.len());
         let (mut fx, mut fy, mut cx, mut cy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let mut cam_pos = [0.0f32; 3];
         let mut cam_rot = [0.0f32; 9];
@@ -875,10 +910,10 @@ impl MujocoBackend {
                 &mut cy,
                 cam_pos.as_mut_ptr(),
                 cam_rot.as_mut_ptr(),
-                if alpha.is_empty() {
+                if rgba.is_empty() {
                     std::ptr::null_mut()
                 } else {
-                    alpha.as_mut_ptr()
+                    rgba.as_mut_ptr()
                 },
             )
         };
@@ -961,6 +996,48 @@ impl MujocoBackend {
     pub fn count_beads_in_region(&self, cx: f64, cy: f64, radius_m: f64, max_z: f64) -> i32 {
         unsafe { fulcrum_mj_count_beads_in_region(self.ptr, cx, cy, radius_m, max_z) }
     }
+}
+
+type ColourFrame<'a> = (
+    &'a [f32],
+    Option<&'a [u8]>,
+    Option<&'a [u8]>,
+    DepthCameraSpec,
+);
+
+/// Depth frames with the colour pictures that exist (fixed cameras come first).
+fn with_colour<'a>(
+    frames: &'a [(Vec<f32>, DepthCameraSpec)],
+    colours: &'a [Vec<u8>],
+) -> Vec<ColourFrame<'a>> {
+    frames
+        .iter()
+        .enumerate()
+        .map(|(i, (d, c))| (d.as_slice(), None, colours.get(i).map(Vec::as_slice), *c))
+        .collect()
+}
+
+/// Depth clusters where a known object is but the eyes saw nothing, such as one that only the wrist camera shows.
+fn unseen_known(
+    clusters: &[ObservedCluster],
+    seen: &[Seen],
+    known: &[fulcrum_types::ObjectSlot],
+) -> Vec<ObservedCluster> {
+    let over = |c: &ObservedCluster, at: [f32; 3]| {
+        (c.centroid[0] - at[0]).hypot(c.centroid[1] - at[1])
+            < c.half_extents[0].max(c.half_extents[1])
+    };
+    let is_known = |c: &&ObservedCluster| known.iter().any(|s| over(c, s.pos_world));
+    let is_seen = |c: &&ObservedCluster| {
+        seen.iter()
+            .any(|s| over(c, s.cluster.centroid) || over(&s.cluster, c.centroid))
+    };
+    clusters
+        .iter()
+        .filter(is_known)
+        .filter(|c| !is_seen(c))
+        .copied()
+        .collect()
 }
 
 impl Drop for MujocoBackend {
@@ -1142,6 +1219,7 @@ impl RobotBackend for MujocoBackend {
                     frames: mut owned_frames,
                     robot: mut robot_caps,
                     mut wrist,
+                    colours,
                 } = self.newest_capture();
                 let fixed_views = owned_frames.len();
                 if let Some(h) = &self.helper {
@@ -1188,12 +1266,11 @@ impl RobotBackend for MujocoBackend {
                     table_margin_m: 0.008,
                     min_cluster_pts: 8,
                 };
-                let mut refs: Vec<(&[f32], Option<&[u8]>, DepthCameraSpec)> = owned_frames
-                    .iter()
-                    .map(|(d, c)| (d.as_slice(), None, *c))
-                    .collect();
+                // The learned eyes read the colours themselves; the older colour rules would only add guesses.
+                let rule_colours: &[Vec<u8>] = if self.eyes.is_some() { &[] } else { &colours };
+                let mut refs = with_colour(&owned_frames, rule_colours);
                 let (mut table_z, mut clusters) =
-                    perceive_from_depth_frames(&refs, &robot_caps, &cfg, cloud_scratch);
+                    perceive_from_rgbd_frames(&refs, &robot_caps, &cfg, cloud_scratch);
 
                 // Active eye-in-hand fallback: if a previously-tracked object sits inside an
                 // un-held active slot that was missed/occluded by the overhead fixed cameras
@@ -1210,15 +1287,30 @@ impl RobotBackend for MujocoBackend {
                 if needs_wrist {
                     if let Some(frame) = wrist.take().or_else(|| self.sense_wrist()) {
                         owned_frames.push(frame);
-                        refs = owned_frames
-                            .iter()
-                            .map(|(d, c)| (d.as_slice(), None, *c))
-                            .collect();
+                        refs = with_colour(&owned_frames, rule_colours);
                         let (tz2, cl2) =
-                            perceive_from_depth_frames(&refs, &robot_caps, &cfg, cloud_scratch);
+                            perceive_from_rgbd_frames(&refs, &robot_caps, &cfg, cloud_scratch);
                         table_z = tz2;
                         clusters = cl2;
                     }
+                }
+                if let Some(seen) = self.look(
+                    &owned_frames,
+                    &colours,
+                    &robot_caps,
+                    table_z,
+                    &cfg,
+                    taken_ns,
+                ) {
+                    // Things lower than the table margin were cut from the cloud: put them back.
+                    let low = table_z + cfg.table_margin_m;
+                    for p in seen.iter().flat_map(|s| &s.points).filter(|p| p[2] < low) {
+                        cloud_scratch.push(*p);
+                    }
+                    let known = mem.objects.active_slots();
+                    let missed = unseen_known(&clusters, &seen, known);
+                    clusters = seen.iter().map(|s| s.cluster).chain(missed).collect();
+                    mem.seen = seen;
                 }
                 mem.esdf.set_table_z(table_z);
                 mem.note_views(&owned_frames);

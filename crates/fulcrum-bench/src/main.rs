@@ -3,10 +3,13 @@
 use clap::Parser;
 use fulcrum_bench::baseline::Baseline;
 use fulcrum_bench::runner::{Cell, Job, Settings, run, table};
-use fulcrum_bench::tasks;
+use fulcrum_bench::{eyes, tasks};
+use fulcrum_memory::eyes::Eyes;
+use fulcrum_mujoco::CameraImage;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Parser)]
 #[command(about = "Score the robot on realistic tasks")]
@@ -21,8 +24,20 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     cells: Vec<String>,
     /// Write one JSON line per run.
+    #[arg(long, required_unless_present = "eyes")]
+    out: Option<PathBuf>,
+    /// Only look once at each scene and count the things that are seen correctly.
     #[arg(long)]
-    out: PathBuf,
+    eyes: bool,
+    /// Size of the fixed cameras' pictures.
+    #[arg(long, default_value = "96x72")]
+    camera: String,
+    /// Weights of the learned eyes; they need --colour.
+    #[arg(long, requires = "colour")]
+    eyes_from: Option<PathBuf>,
+    /// The fixed cameras also see colour.
+    #[arg(long)]
+    colour: bool,
     /// Save every run in this folder so it can be filmed.
     #[arg(long)]
     record: Option<PathBuf>,
@@ -34,6 +49,40 @@ fn seeds(text: &str) -> Result<std::ops::RangeInclusive<u64>, String> {
     let (a, b) = text.split_once('-').unwrap_or((text, text));
     let number = |s: &str| s.parse::<u64>().map_err(|e| format!("seed {s:?}: {e}"));
     Ok(number(a)?..=number(b)?)
+}
+
+fn camera(args: &Args) -> Result<CameraImage, String> {
+    let side = |s: &str| {
+        s.parse::<i32>()
+            .ok()
+            .filter(|n| (16..=1280).contains(n) && n % 8 == 0)
+    };
+    let (w, h) = args.camera.split_once('x').unwrap_or_default();
+    let (Some(width), Some(height)) = (side(w), side(h)) else {
+        return Err(format!("camera {:?} is not like 320x240", args.camera));
+    };
+    Ok(CameraImage {
+        width,
+        height,
+        colour: args.colour,
+    })
+}
+
+/// Share of things seen correctly, per task and condition.
+fn eye_test(jobs: &[Job<'_>]) -> Result<(), String> {
+    let mut sums: BTreeMap<(&str, &str), (usize, usize, f64, usize)> = BTreeMap::new();
+    for job in jobs {
+        let e = eyes::test(*job)?;
+        let s = sums.entry((job.task.name(), job.cell.label())).or_default();
+        *s = (s.0 + e.seen, s.1 + e.things, s.2 + e.look_ms, s.3 + 1);
+    }
+    for ((task, cell), (seen, things, ms, n)) in sums {
+        println!(
+            "{task:<18}{cell:<16}{seen:>4}/{things:<4} {:>6.0} ms",
+            ms / n as f64
+        );
+    }
+    Ok(())
 }
 
 fn unknown(wanted: &[String], known: &[&str]) -> Result<(), String> {
@@ -52,6 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     unknown(&args.cells, &Cell::ALL.map(Cell::label))?;
     let chosen = |list: &[String], name: &str| list.is_empty() || list.iter().any(|l| l == name);
+    let camera = camera(&args)?;
+    let learned = args.eyes_from.as_deref().map(Eyes::load).transpose()?;
+    let learned = learned.map(Arc::new);
     let mut jobs = Vec::new();
     for seed in seeds(&args.seeds)? {
         for task in all.iter().filter(|t| chosen(&args.tasks, t.name())) {
@@ -60,14 +112,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|c| chosen(&args.cells, c.label()))
             {
                 let task = task.as_ref();
-                jobs.push(Job { task, cell, seed });
+                jobs.push(Job {
+                    task,
+                    cell,
+                    seed,
+                    camera,
+                    eyes: learned.as_ref(),
+                });
             }
         }
+    }
+    if args.eyes {
+        return Ok(eye_test(&jobs)?);
     }
     if let Some(dir) = &args.record {
         std::fs::create_dir_all(dir)?;
     }
-    let out = Mutex::new(std::fs::File::create_new(&args.out)?);
+    let out = Mutex::new(std::fs::File::create_new(args.out.ok_or("no --out")?)?);
     let set = Settings {
         workers: args.workers,
         record: args.record,

@@ -13,14 +13,19 @@
 
 use crate::backend::RobotBackend;
 use crate::planner::IkQuery;
-use crate::skills::pick::{clear_grasp, execute_pick, object_grasp_yaw_rad, plan_grasp_pose};
-use crate::skills::place::execute_place;
+use crate::skills::free_place::{LET_GO_M, is_between_walls, place_in};
+use crate::skills::grasp_choice::choose_grasp;
+use crate::skills::pick::{execute_pick, object_grasp_yaw_rad};
+use crate::skills::place::{LetGo, execute_place_turned};
 use crate::skills::rearrange::require_free_way;
 use crate::skills::{SkillContext, rotate_around_axis};
 use crate::swept::{HeldVolume, ObstacleScope, ObstacleSet};
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::Vector3;
 use std::time::Instant;
+
+/// Fault code: the container has no free place for the thing.
+const NO_ROOM: u32 = 12;
 
 /// What the destination is, with the tolerances its semantics imply.
 #[derive(Clone, Copy, Debug)]
@@ -30,11 +35,16 @@ struct Destination {
     xy_tol_m: f32,
     /// Allowed band for the object's bottom height `[lo, hi]` (m).
     bottom_band: [f32; 2],
+    let_go: LetGo,
+    /// The open container it goes into.
+    into: Option<ObjectSlot>,
 }
 
+/// `held` is the thing in the hand and the width of the part between the fingers, once known.
 fn resolve_destination(
     ctx: &SkillContext<'_>,
     src: &ObjectSlot,
+    held: Option<(&HeldVolume, f64)>,
     dest_target: ObjectKey,
     dest_xyz: [f32; 3],
     now_ns: u64,
@@ -43,6 +53,10 @@ fn resolve_destination(
     // Height resolution of perception: one voxel plus 3-sigma noise.
     let z_res = spatial.voxel_size_m + 3.0 * spatial.tracking_sigma_m;
     let src_hz = src.half_extents[2];
+    let let_go = LetGo {
+        yaw: 0.0,
+        open: ctx.cfg.robot.gripper_max_width_m,
+    };
     if dest_target.is_empty() {
         let support = dest_xyz[2] - src_hz;
         let table_z = ctx.mem.esdf.table_z().unwrap_or(support);
@@ -54,6 +68,8 @@ fn resolve_destination(
             // A released object settles onto a support surface (table or requested elevation),
             // never floating in mid-air if `dest_xyz[2]` specifies a release height above the table.
             bottom_band: [table_z.min(support) - z_res, support.max(table_z) + z_res],
+            let_go,
+            into: None,
         });
     }
     let dst = *ctx
@@ -67,10 +83,26 @@ fn resolve_destination(
         // Drop cleanly inside the container slightly above its floor.
         let z_place =
             (dst.pos_world[2] - dst.half_extents[2] * 0.35 + src_hz).max(dst.pos_world[2]);
+        let (mut at, mut let_go) = ([dst.pos_world[0], dst.pos_world[1]], let_go);
+        if let Some((held, width)) = held {
+            let place = place_in(ctx, &dst, held, width)
+                .ok_or_else(|| SafetyFault::unreachable(NO_ROOM, dst.pos_world))?;
+            at = place.at;
+            let_go = LetGo {
+                yaw: place.yaw.into(),
+                open: (width + LET_GO_M).min(let_go.open),
+            };
+        }
         Ok(Destination {
-            goal: [dst.pos_world[0], dst.pos_world[1], z_place],
+            goal: [at[0], at[1], z_place],
             xy_tol_m: d_min_half,
-            bottom_band: [d_bottom - z_res, d_top],
+            // Higher than this it stands on the walls.
+            bottom_band: [
+                d_bottom - z_res,
+                dst.pos_world[2] + 0.9 * dst.half_extents[2],
+            ],
+            let_go,
+            into: Some(dst),
         })
     } else {
         // Stack centered atop the support: the center of mass must stay inside the support face
@@ -79,6 +111,8 @@ fn resolve_destination(
             goal: [dst.pos_world[0], dst.pos_world[1], d_top + src_hz + 0.002],
             xy_tol_m: d_min_half * (1.0 - ctx.cfg.safety.stack_com_margin_ratio as f32),
             bottom_band: [d_top - z_res, d_top + z_res],
+            let_go,
+            into: None,
         })
     }
 }
@@ -114,7 +148,11 @@ fn verify_placement(
         f.vec_a = after.pos_world;
         f
     };
-    if err_xy > dest.xy_tol_m {
+    let misses = match &dest.into {
+        Some(container) => !is_between_walls(after, container),
+        None => err_xy > dest.xy_tol_m,
+    };
+    if misses {
         return Err(fail(1, err_xy, dest.xy_tol_m));
     }
     if bottom < dest.bottom_band[0] || bottom > dest.bottom_band[1] {
@@ -148,7 +186,7 @@ pub fn execute_carry(
         sim_dry,
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
-    let dest = resolve_destination(ctx, &src_slot, dest_target, dest_xyz, sim_dry)?;
+    let dest = resolve_destination(ctx, &src_slot, None, dest_target, dest_xyz, sim_dry)?;
 
     // Stage 1: collision-aware dual-endpoint feasibility dry-run (zero torque on refusal).
     if ctx.held.is_none() {
@@ -158,12 +196,7 @@ pub fn execute_carry(
         let q_now = backend.state().q;
         let yaw = object_grasp_yaw_rad(src_slot.quat_world, src_slot.half_extents);
         let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
-        let mut gp = plan_grasp_pose(ctx, &src_slot, source_key, grasp_mode, rot)?;
-        if !gp.use_rim_grasp {
-            let (rot, side) = clear_grasp(ctx, backend, &src_slot, gp.base_rot, gp.grasp_pos);
-            gp.base_rot = rot;
-            gp.grasp_pos += side;
-        }
+        let gp = choose_grasp(ctx, backend, &src_slot, grasp_mode, rot, true)?.pose;
         let pos_tol = ctx.cfg.spatial.safety_clearance_m as f64 * 0.5;
         let grasp_obs =
             ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[source_key]), None);
@@ -214,7 +247,16 @@ pub fn execute_carry(
                 q_rel.k as f32,
             ],
         };
-        let place_rot = SkillContext::top_down_rot();
+        let dest = resolve_destination(
+            ctx,
+            &src_slot,
+            Some((&payload, gp.grasp_width)),
+            dest_target,
+            dest_xyz,
+            sim_dry,
+        )?;
+        let place_rot =
+            rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), dest.let_go.yaw);
         let goal = Vector3::new(
             dest.goal[0] as f64,
             dest.goal[1] as f64,
@@ -265,14 +307,17 @@ pub fn execute_carry(
             // Re-read the live destination right before placing (tracks moving trays/plates).
             ctx.sync_held_slot_pose(backend);
             backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+            let held = ctx.held.expect("just picked");
             let live = resolve_destination(
                 ctx,
                 &src_slot,
+                Some((&held, backend.state().jaw_width_m)),
                 dest_target,
                 dest_xyz,
                 backend.state().timestamp_ns,
             )?;
-            execute_place(ctx, backend, live.goal, &extra_contact).map(|()| live)
+            execute_place_turned(ctx, backend, live.goal, live.let_go, &extra_contact)
+                .map(|()| live)
         });
         let live = match transported {
             Ok(live) => live,

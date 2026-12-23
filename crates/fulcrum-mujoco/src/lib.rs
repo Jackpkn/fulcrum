@@ -8,7 +8,7 @@ mod sensing;
 pub mod viewer;
 
 pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
-pub use depth_sensor::DepthSensor;
+pub use depth_sensor::{CameraImage, DepthSensor};
 pub use helper::{HelperAudit, HelperSetup, SecondArm};
 pub use scene::{
     ObjectShape, RobotPreset, SceneObjectSpec, SceneParts, build_workcell_xml,

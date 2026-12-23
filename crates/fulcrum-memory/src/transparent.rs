@@ -148,6 +148,43 @@ fn table_rgb_baseline(
     Some((med, (1.4826 * devs[devs.len() / 2]).clamp(0.015, 0.25)))
 }
 
+/// Share of the seen pixels round a hole that must show the table.
+const TABLE_RING_SHARE: f32 = 0.8;
+
+/// Glass on a table is surrounded by table. A hole in the picture of something opaque, such as the robot's own
+/// hand, is surrounded by that thing and is only a missing measurement.
+fn is_ringed_by_table(
+    hole: &[usize],
+    in_hole: impl Fn(usize) -> bool,
+    depth_m: &[f32],
+    cam: &DepthCameraSpec,
+    table_z: f32,
+) -> bool {
+    const REACH: isize = 3;
+    const TABLE_TOL_M: f32 = 0.015;
+    let (w, h) = (cam.width as isize, cam.height as isize);
+    let axis = [cam.cam_rot[2], cam.cam_rot[5], cam.cam_rot[8]];
+    let mut ring: Vec<usize> = hole
+        .iter()
+        .flat_map(|&i| {
+            let (u, v) = (i as isize % w, i as isize / w);
+            [(-REACH, 0), (REACH, 0), (0, -REACH), (0, REACH)].map(|(a, b)| (u + a, v + b))
+        })
+        .filter(|(u, v)| (0..w).contains(u) && (0..h).contains(v))
+        .map(|(u, v)| (v * w + u) as usize)
+        .filter(|&i| !in_hole(i) && depth_m[i].is_finite() && depth_m[i] > 0.04)
+        .collect();
+    ring.sort_unstable();
+    ring.dedup();
+    let on_table = ring.iter().filter(|&&i| {
+        let (orig, dir) = pixel_ray_world(i % w as usize, i / w as usize, cam);
+        let cos: f32 = (0..3).map(|k| dir[k] * axis[k]).sum();
+        let z = orig[2] + dir[2] * depth_m[i] / cos.abs().max(0.1);
+        (z - table_z).abs() < TABLE_TOL_M
+    });
+    on_table.count() as f32 >= TABLE_RING_SHARE * ring.len() as f32
+}
+
 /// Discover transparent or specular objects whose depth pixels dropped out (`d <= 0.04` / `NaN`)
 /// or refracted below the table plane, appending protective surface points into `cloud_out` so
 /// `SparseEsdf` protects them during collision checking.
@@ -234,8 +271,10 @@ pub fn recover_transparent_from_rgbd(
         visited[start] = true;
         queue.push_back(start);
         let mut pts = Vec::new();
+        let mut hole = Vec::new();
         let mut rgb_sum = [0.0f32; 3];
         while let Some(idx) = queue.pop_front() {
+            hole.push(idx);
             if let Some((pw, c)) = candidate_pts[idx] {
                 pts.push(pw);
                 rgb_sum[0] += c[0];
@@ -262,6 +301,10 @@ pub fn recover_transparent_from_rgbd(
             }
         }
         if pts.len() < min_px {
+            continue;
+        }
+        let in_hole = |i: usize| candidate_pts[i].is_some();
+        if !is_ringed_by_table(&hole, in_hole, depth_m, cam, table_z) {
             continue;
         }
         let Some(mut cl) = fit_oriented_cluster(&pts, table_z) else {
@@ -299,4 +342,51 @@ pub fn recover_transparent_from_rgbd(
         recovered.push(cl);
     }
     recovered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIDE: usize = 40;
+
+    /// A camera one metre above the table, looking straight down.
+    fn camera() -> DepthCameraSpec {
+        DepthCameraSpec {
+            width: SIDE as i32,
+            height: SIDE as i32,
+            stride_px: 1,
+            fx: 100.0,
+            fy: 100.0,
+            cx: 20.0,
+            cy: 20.0,
+            z_sign: -1.0,
+            cam_rot: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            cam_pos: [0.0, 0.0, 1.0],
+        }
+    }
+
+    /// A 6 by 6 hole whose surroundings are at `around` metres from the camera.
+    fn hole_ringed(around: f32) -> bool {
+        let within = |i: usize, m: usize| {
+            let (u, v) = (i % SIDE, i / SIDE);
+            (m..SIDE - m).contains(&u) && (m..SIDE - m).contains(&v)
+        };
+        let in_hole = |i: usize| within(i, 17);
+        let depth: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| match (in_hole(i), within(i, 10)) {
+                (true, _) => 0.0,
+                (false, true) => around,
+                _ => 1.0,
+            })
+            .collect();
+        let hole: Vec<usize> = (0..SIDE * SIDE).filter(|&i| in_hole(i)).collect();
+        is_ringed_by_table(&hole, in_hole, &depth, &camera(), 0.0)
+    }
+
+    #[test]
+    fn a_hole_in_the_table_may_be_glass_but_one_in_the_hand_is_not() {
+        assert!(hole_ringed(1.0));
+        assert!(!hole_ringed(0.85));
+    }
 }

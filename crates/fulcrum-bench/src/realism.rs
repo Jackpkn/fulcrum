@@ -4,17 +4,22 @@ use crate::events::{AWAY, Event, When};
 use crate::fixtures::household;
 use crate::rng::Rng;
 use crate::scene::Scene;
-use fulcrum_mujoco::DepthSensor;
+use fulcrum_memory::eyes::Eyes;
+use fulcrum_mujoco::{CameraImage, DepthSensor};
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// Table area where clutter may stand (m).
 const TABLE: ([f64; 2], [f64; 2]) = ([0.30, -0.34], [0.66, 0.34]);
 const SPREAD: f64 = 0.25;
 
 /// Errors of one workcell. The default is a perfect one.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Realism {
     pub sensor: DepthSensor,
+    pub camera: CameraImage,
+    /// Learned eyes, if the robot has them.
+    pub eyes: Option<Arc<Eyes>>,
     pub motors: Motors,
     /// Sliding friction of every loose object, unless the scene's own values are used.
     pub friction: Option<(f64, f64)>,
@@ -66,6 +71,8 @@ impl Realism {
                 rate_hz: 15.0,
                 seed,
             },
+            camera: CameraImage::default(),
+            eyes: None,
             motors: Motors {
                 scale_error: std::array::from_fn(|_| r.about(0.04)),
                 friction_nm: std::array::from_fn(|i| r.range(0.1, if i < 4 { 0.8 } else { 0.3 })),

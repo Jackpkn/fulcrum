@@ -37,6 +37,37 @@ pub struct DepthSensor {
     pub seed: u64,
 }
 
+/// Picture of the fixed cameras. The default is the small colourless one of the older tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraImage {
+    pub width: i32,
+    pub height: i32,
+    pub colour: bool,
+}
+
+impl Default for CameraImage {
+    fn default() -> Self {
+        Self {
+            width: 96,
+            height: 72,
+            colour: false,
+        }
+    }
+}
+
+/// Standard deviation of a colour channel (of 255).
+const COLOUR_NOISE: f32 = 4.0;
+
+/// Colour picture from lit surface colours (four values per pixel, the last is opacity).
+pub(crate) fn colour_picture(rgba: &[f32], seed: u64) -> Vec<u8> {
+    rgba.chunks_exact(4)
+        .enumerate()
+        .flat_map(|(i, c)| {
+            [0, 1, 2].map(|k| (c[k] * 255.0 + COLOUR_NOISE * bell(seed, 3 * i + k)) as u8)
+        })
+        .collect()
+}
+
 fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -141,6 +172,8 @@ pub(crate) struct Capture {
     pub robot: CapsuleSetSoA,
     /// The hand camera, if it was read.
     pub wrist: Option<(Vec<f32>, DepthCameraSpec)>,
+    /// Colour pictures of the fixed cameras, or none.
+    pub colours: Vec<Vec<u8>>,
 }
 
 /// Pictures on their way from the camera to the controller.
@@ -293,6 +326,7 @@ mod tests {
             frames: Vec::new(),
             robot: CapsuleSetSoA::default(),
             wrist: None,
+            colours: Vec::new(),
         };
         let mut s = CameraStream::default();
         assert!(s.due(0, 10.0) && s.delivered(0, 50).is_none());

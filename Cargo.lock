@@ -210,6 +210,7 @@ dependencies = [
  "fulcrum-shm",
  "fulcrum-simd",
  "fulcrum-types",
+ "matrixmultiply",
  "nalgebra",
 ]
 

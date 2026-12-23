@@ -2,6 +2,7 @@ pub mod affordance;
 pub mod delta_log;
 pub mod denoise;
 pub mod esdf;
+pub mod eyes;
 pub mod known_bodies;
 pub mod motion;
 pub mod perception;
@@ -53,6 +54,8 @@ pub struct WorldMemory {
     pub deltas: EpisodicDeltaLog,
     pub tracker: LiveDisturbanceTracker,
     pub clusters: Vec<UnlabeledCluster>,
+    /// What the learned eyes saw last, with real surface points; empty without them.
+    pub seen: Vec<eyes::Seen>,
     /// Known-free / occluded-shadow memory (active when calibrated depth cameras feed perception).
     pub visibility: Option<VisibilityGrid>,
     /// Where the hand was last asked to go: the place an extra camera should show first.
@@ -66,6 +69,23 @@ pub struct WorldMemory {
     next_cluster_id: u32,
 }
 
+/// The seen body that is this object: its middle lies within the object's narrow half.
+fn nearest_seen<'s>(
+    seen: &'s [eyes::Seen],
+    slot: &fulcrum_types::ObjectSlot,
+) -> Option<&'s eyes::Seen> {
+    let reach = slot.half_extents[0].min(slot.half_extents[1]).max(0.01);
+    seen.iter()
+        .filter(|s| s.container == (slot.is_container != 0))
+        .map(|s| {
+            let d = [0, 1, 2].map(|k| s.cluster.centroid[k] - slot.pos_world[k]);
+            (d[0].hypot(d[1]).hypot(d[2]), s)
+        })
+        .filter(|(d, _)| *d < reach)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, s)| s)
+}
+
 impl WorldMemory {
     pub fn new(cfg: SpatialConfig) -> Self {
         let esdf = SparseEsdf::new(&cfg);
@@ -77,6 +97,7 @@ impl WorldMemory {
             deltas: EpisodicDeltaLog::new(),
             tracker: LiveDisturbanceTracker::new(4),
             clusters: Vec::with_capacity(MAX_CLUSTERS),
+            seen: Vec::new(),
             visibility: None,
             hand_goal: None,
             maybe_hidden: None,
@@ -84,6 +105,11 @@ impl WorldMemory {
             cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),
             next_cluster_id: 1,
         }
+    }
+
+    /// Surface points the learned eyes saw of an object, if one of the things they saw is this object.
+    pub fn surface_of(&self, slot: &fulcrum_types::ObjectSlot) -> Option<&[[f32; 3]]> {
+        nearest_seen(&self.seen, slot).map(|s| s.points.as_slice())
     }
 
     /// Tell the next `tick` what the cameras measured, so an object that is merely out of sight is

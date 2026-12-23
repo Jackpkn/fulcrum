@@ -11,3 +11,7 @@ fulcrum-shm = { workspace = true }
 fulcrum-simd = { workspace = true }
 fulcrum-types = { workspace = true }
 nalgebra = { workspace = true }
+
+# Fast matrix products where the system has none of its own.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+matrixmultiply = "0.3.11"

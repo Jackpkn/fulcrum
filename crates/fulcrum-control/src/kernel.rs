@@ -3,7 +3,6 @@
 use crate::backend::RobotBackend;
 use crate::observer::MomentumObserver;
 use crate::planner::GlobalPlanner;
-use crate::skills::advance::{execute_insert, execute_press};
 use crate::skills::carry::execute_carry;
 use crate::skills::flip::execute_flip;
 use crate::skills::pick::execute_pick;
@@ -14,6 +13,7 @@ use crate::skills::push::execute_push;
 use crate::skills::rearrange::{park_blocker_aside, run_with_optional_blocker_clear, set_down};
 use crate::skills::stack::execute_stack;
 use crate::skills::{SkillContext, TraceRecorder};
+use crate::skills::{advance::execute_press, insert::execute_insert};
 use crate::swept::{HeldVolume, SweptVerifier};
 use fulcrum_memory::WorldMemory;
 use fulcrum_shm::ShmBus;
