@@ -19,9 +19,13 @@ from PIL import Image, ImageDraw
 
 from agent.platforms.rgbd_geometry import project_point_to_frame
 from agent.platforms.skill_runner import _lib
+from agent.scene_predicates import pose_known
 
 from .schema import require
 from .routes import proposals
+
+
+NO_GRASP = ("push",)  # contact that lifts nothing
 
 
 class MotionStop(Exception):
@@ -324,7 +328,8 @@ class MotionSession:
                                                   _resume=True, _proposal=proposal, max_retries=0))
         if name == "inspect":
             return self.inspect(src)
-        require(src.get("visibility", "Visible") == "Visible", "TrackingLost")
+        clear = src.get("visibility", "Visible") == "Visible"
+        require(clear or (name in NO_GRASP and pose_known(src)), "TrackingLost")
         if args.pop("handling", "normal") == "fragile" or src.get("fragile"):
             profile = getattr(a, "pinch_limits", None)
             if not callable(profile) or not callable(
@@ -349,7 +354,7 @@ class MotionSession:
             )
             if "target_label" in args:
                 require(
-                    dst and dst.get("visibility", "Visible") == "Visible",
+                    dst and pose_known(dst),
                     "TrackingLost",
                 )
             return a.execute_in_frame(
@@ -436,7 +441,7 @@ class MotionSession:
             name = "carry"
         elif name in ("carry", "insert", "preview") and "target_xyz" not in args:
             require(
-                dst and dst.get("visibility", "Visible") == "Visible", "TrackingLost"
+                dst and pose_known(dst), "TrackingLost"
             )
             if "grasp_uv" in args:
                 uv = args.pop("grasp_uv")

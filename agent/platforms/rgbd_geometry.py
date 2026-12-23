@@ -321,15 +321,20 @@ BODY_SPAN_FRAC = 0.75  # below the shoulder: the body's own radius, clear of the
 CAP_TOP_PERCENTILE = 99.5  # the cap's top disc is a small share of its points; a high percentile reads it
 
 
-def drop_capsule_points(points: np.ndarray, caps: np.ndarray, pad_m: float) -> np.ndarray:
-    """Points not inside any robot capsule `[ax, ay, az, bx, by, bz, radius]` (plus `pad_m`)."""
+def capsule_mask(points: np.ndarray, caps: np.ndarray, pad_m: float) -> np.ndarray:
+    """Which points lie inside any robot capsule `[ax, ay, az, bx, by, bz, radius]` (plus `pad_m`)."""
     keep = np.ones(len(points), dtype=bool)
     for cap in np.asarray(caps, dtype=np.float64).reshape(-1, 7):
         a, b, r = cap[:3], cap[3:6], float(cap[6]) + pad_m
         ab = b - a
         t = np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0.0, 1.0)
         keep &= np.linalg.norm(points - (a + t[:, None] * ab), axis=1) > r
-    return points[keep]
+    return ~keep
+
+
+def drop_capsule_points(points: np.ndarray, caps: np.ndarray, pad_m: float) -> np.ndarray:
+    """Points not inside any robot capsule (see `capsule_mask`)."""
+    return points[~capsule_mask(points, caps, pad_m)]
 
 
 def cap_profile(points: np.ndarray, center_xy: np.ndarray, search_radius_m: float, table_z: float) -> dict[str, Any]:

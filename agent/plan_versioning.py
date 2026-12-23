@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 import math
 from typing import Any, Iterable, Mapping
 
-from agent.scene_predicates import enrich_world_state
+from agent.scene_predicates import enrich_world_state, pose_known
 
 # PlanOp argument keys that name tracked objects (sources, handles, destinations, stack parts).
 OBJECT_REFERENCE_ARG_KEYS = (
@@ -92,7 +92,7 @@ def snapshot_object_states(world: dict[str, Any], labels: Iterable[str]) -> dict
     for obj in ew.get("objects") or []:
         label = str(obj.get("label", "")).strip()
         pos = obj.get("pos_world")
-        if obj.get("visibility", "Visible") not in ("Visible", "HeldByGripper") or label not in wanted or pos is None or len(pos) < 3:
+        if not (pose_known(obj) or obj.get("visibility") == "HeldByGripper") or label not in wanted or pos is None or len(pos) < 3:
             continue
         if not all(math.isfinite(float(v)) for v in pos[:3]):
             continue

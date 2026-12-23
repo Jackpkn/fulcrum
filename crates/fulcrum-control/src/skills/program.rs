@@ -338,6 +338,18 @@ pub struct TagView {
     pub pos_world: [f64; 3],
     pub half_extents: [f64; 3],
     pub visibility: Option<String>,
+    /// Before/after image evidence that a released object reached its target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<Arrival>,
+}
+
+/// Where a released object went, from what left and what appeared in the image.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub struct Arrival {
+    /// Its surface was seen at the target. Otherwise it is only out of sight there: it left its place,
+    /// appeared nowhere else, and the target hides the point where it was released.
+    pub seen: bool,
+    pub at: [f64; 3],
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -1,8 +1,19 @@
 //! Measured feedback only. A jaw opening is necessary but does not prove detachment.
-use super::TagView;
+use super::{Arrival, TagView};
 
 pub(super) fn opened(width: f64, capacity: f64) -> bool {
     capacity.is_finite() && capacity > 0. && width.is_finite() && width >= 0.90 * capacity
+}
+
+/// Two looks agree on where the released object is. An unseen arrival rests on the hand having held the
+/// object until it opened over the target.
+pub(super) fn arrived(first: Option<Arrival>, now: Option<Arrival>, held_at_release: bool) -> bool {
+    const SETTLED_M: f64 = 0.010;
+    let (Some(a), Some(b)) = (first, now) else {
+        return false;
+    };
+    let moved: f64 = a.at.iter().zip(b.at).map(|(p, q)| (p - q).powi(2)).sum();
+    a.seen == b.seen && (b.seen || held_at_release) && moved <= SETTLED_M.powi(2)
 }
 
 pub(super) fn stable(first: [[f64; 3]; 2], source: &TagView, target: &TagView) -> bool {
@@ -27,11 +38,29 @@ mod tests {
         assert!(opened(0.078, 0.08));
     }
     #[test]
+    fn an_arrival_needs_two_agreeing_looks_and_a_held_release_when_unseen() {
+        let at = |seen, x| {
+            Some(Arrival {
+                seen,
+                at: [x, 0., 0.],
+            })
+        };
+        assert!(arrived(at(true, 0.), at(true, 0.004), false));
+        assert!(arrived(at(false, 0.), at(false, 0.), true));
+        assert!(!arrived(at(false, 0.), at(false, 0.), false));
+        assert!(!arrived(at(true, 0.), at(true, 0.02), true));
+        assert!(!arrived(at(true, 0.), at(false, 0.), true));
+        assert!(!arrived(None, at(true, 0.), true));
+        assert!(!arrived(at(true, 0.), None, true));
+        assert!(!arrived(at(true, 0.), at(true, f64::NAN), true));
+    }
+    #[test]
     fn support_and_payload_must_both_settle() {
         let mut obj = TagView {
             pos_world: [0.; 3],
             half_extents: [0.03; 3],
             visibility: Some("Visible".into()),
+            arrival: None,
         };
         let before = [obj.pos_world; 2];
         let other = obj.clone();

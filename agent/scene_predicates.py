@@ -11,6 +11,13 @@ import math
 from typing import Any
 
 
+def pose_known(obj: dict[str, Any]) -> bool:
+    """Its current place is measured: seen alone, or its own pixels show that it stayed (`Unmoved`).
+
+    Enough to aim at it or push it. Grasping needs a clear view, since what touches it may rest on it."""
+    return obj.get("visibility", "Visible") == "Visible" or bool(obj.get("unmoved"))
+
+
 def _major_yaw_deg(quat_wxyz: list[float], half_extents: list[float]) -> float:
     if len(quat_wxyz) != 4:
         return 0.0

@@ -22,6 +22,7 @@ from agent.platforms.base import NativeRgbdPerception, RgbdFrame, RobotProfile
 from agent.platforms.contact_auditor import PerStepContactAuditor
 from agent.platforms.fk_swept_guard import FkSweptClearanceGuard
 from agent.platforms.libero_adapter import LiberoAdapter
+from agent.platforms.scene_change import Unmoved
 from agent.platforms.robosuite_compat import (
     disable_offscreen_camera_observables,
     discover_mujoco_robot_profile,
@@ -204,6 +205,7 @@ class RoboCasaAdapter(LiberoAdapter):
         self._last_clusters: list[dict[str, Any]] = []
         self._last_obs: dict[str, Any] = {}
         self._last_ov_frame: RgbdFrame | None = None
+        self._unmoved = Unmoved()
         self._gripper_cmd = -1.0
         self._table_z = float("nan")
         self._total_steps = 0

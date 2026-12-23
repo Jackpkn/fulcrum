@@ -50,6 +50,7 @@ from agent.platforms.robosuite_compat import (
     fingertip_reach_m,
     patch_robosuite_mujoco3_compat,
 )
+from agent.platforms.scene_change import Unmoved
 from agent.platforms.tag_tracker import reconcile_tracked_tags
 from agent.platforms.trajectory_profiler import (
     QuinticSlerpProfiler,
@@ -132,6 +133,7 @@ class LiberoAdapter(PlatformAdapter):
         self._last_clusters: list[dict[str, Any]] = []
         self._last_obs: dict[str, Any] = {}
         self._last_ov_frame: RgbdFrame | None = None
+        self._unmoved = Unmoved()
         self._gripper_cmd = -1.0
         self._table_z = float("nan")
         self._total_steps = 0
@@ -585,6 +587,14 @@ class LiberoAdapter(PlatformAdapter):
             jaw_width_m=jaw_w,
             frame=frame,
         )
+        still = self._unmoved.update(self._tags, frame, self._all_arm_capsules(include_fingers=True), table_z)
+        for label, meta in self._tags.items():
+            meta["unmoved"] = label in still
+            if label in still:
+                meta["pos_world"] = still[label]
+        objects_out = [
+            {**o, "unmoved": True, "pos_world": still[o["label"]]} if o["label"] in still else o for o in objects_out
+        ]
         enriched = enrich_world_state(
             {
                 "task": self.task_language,

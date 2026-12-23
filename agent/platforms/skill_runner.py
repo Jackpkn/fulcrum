@@ -30,6 +30,7 @@ from agent.platforms.rgbd_geometry import (
     leading_face_offset,
     measure_receptacle_floor_z,
 )
+from agent.platforms.scene_change import SceneRef, arrival
 from agent.platforms.wrist_servo import compute_wrist_servo_xy_correction
 
 if TYPE_CHECKING:
@@ -301,11 +302,16 @@ def _execute(adapter: LiberoAdapter, prim: dict[str, Any], target_label: str | N
 
 
 def run_skill_program(
-    adapter: LiberoAdapter, name: str, program_input: dict[str, Any], *, target_label: str | None
+    adapter: LiberoAdapter,
+    name: str,
+    program_input: dict[str, Any],
+    *,
+    target_label: str | None,
+    scene_ref: SceneRef | None = None,
 ) -> dict[str, Any]:
     """Drive a Rust skill program to its terminal step (`done` / `fail` / `restart` / `delegate`)."""
     prog = _Program(name, program_input)
-    ctx: dict[str, Any] = {"payload_local": None}
+    ctx: dict[str, Any] = {"payload_local": None, "scene_ref": scene_ref}
     try:
         step = prog.next(None)
         for _ in range(MAX_PRIMITIVES):
@@ -505,12 +511,19 @@ def _read_tags(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]
                 and np.linalg.norm(np.subtract(support["pos_world"][:2], evidence[labels[1]]["pos_world"][:2])) < .025):
             readings = [evidence[k] for k in labels]
             ctx["used_wrist"] = True
+    ref = ctx.get("scene_ref")
+    if (ref is not None and "release_xyz" in ctx and ctx.get("release_subject") == labels[0]
+            and len(labels) == 2 and all(readings) and any(t["visibility"] != "Visible" for t in readings)):
+        robot = adapter._all_arm_capsules(include_fingers=True)
+        found = arrival(ref, adapter._last_ov_frame, robot, ctx["release_xyz"])
+        readings = [dict(readings[0], arrival=found), readings[1]]
     return {"kind": "tags", "tags": readings}
 
 
 def _hint_release(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     tag = adapter._tags[str(prim["label"])]
     ctx["release_subject"] = str(prim["label"])
+    ctx["release_xyz"] = [float(v) for v in prim["xyz"][:3]]
     tag["_release_hint"] = prim["xyz"]
     return _done()
 

@@ -9,7 +9,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from agent.platforms.libero_pick_skill import _pick_scene
+from agent.platforms.scene_change import SceneRef
 from agent.platforms.skill_runner import run_skill_program
+from agent.scene_predicates import pose_known
 
 if TYPE_CHECKING:
     from agent.platforms.libero_adapter import LiberoAdapter
@@ -79,9 +81,22 @@ def _tag_view(meta: dict[str, Any], *, beside: bool = False) -> dict[str, Any]:
     }
 
 
+def _scene_ref(adapter: LiberoAdapter, item: Any, target: Any) -> SceneRef | None:
+    """Remember the scene before the pick, to tell afterwards where the object went."""
+    if item not in adapter._tags or target not in adapter._tags or adapter._held_label is not None:
+        return None
+    return SceneRef(
+        adapter.capture_rgbd("agentview", adapter._cam_size, adapter._cam_size),
+        adapter._all_arm_capsules(include_fingers=True),
+        dict(adapter._tags[item]),
+        dict(adapter._tags[target]),
+        float(adapter._table_z),
+    )
+
+
 def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, Any]) -> dict[str, Any]:
     target = args.get("target_label") or args.get("receptacle_label")
-    if target in adapter._tags and adapter._tags[target].get("visibility", "Visible") != "Visible":
+    if not pose_known(adapter._tags.get(target, {})):
         return {"ok": False, "fault": {"kind": "TrackingLost", "label": target}}
     right_u, front_u = adapter._camera_axes_xy()
     step = run_skill_program(
@@ -100,5 +115,6 @@ def execute_carry_or_insert(adapter: LiberoAdapter, name: str, args: dict[str, A
             "args": args,
         },
         target_label=adapter._held_label,
+        scene_ref=_scene_ref(adapter, args.get("label") or args.get("source_label"), target),
     )
     return _terminal(adapter, step)

@@ -7,10 +7,12 @@ use crate::skills::contact_program::{
     Queue, V3, arg_f, arm, done, grip, home, limits, motion, motion_fault, mv, protocol_error,
     resolve_yaw, round4, scale, sub, unit_json,
 };
-use crate::skills::pick_program::{ClusterFootprint, PickScene, is_rolling_spheroid};
+use crate::skills::pick_program::{
+    ClusterFootprint, GRIP_EMPTY_WIDTH_M, PickScene, is_rolling_spheroid,
+};
 use crate::skills::program::{
-    ArmReading, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, TagView,
-    WristPose, wrap_angle, yaw_near_home,
+    ArmReading, Arrival, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step,
+    TagView, WristPose, wrap_angle, yaw_near_home,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -197,6 +199,8 @@ pub struct Place {
     route_ids: Vec<usize>,
     route_end: WristPose,
     release_xyz: V3,
+    /// Something was still between the fingers when they were told to open.
+    held_at_release: bool,
     // directional
     ad: V3,
     floor_z: f64,
@@ -224,6 +228,7 @@ impl Place {
             route_ids: vec![],
             route_end: WristPose::default(),
             release_xyz: [0.0; 3],
+            held_at_release: false,
             ad: [0.0; 3],
             floor_z: 0.0,
             entry: [0.0; 3],
@@ -546,6 +551,7 @@ impl Place {
 
     fn release(&mut self, a: ArmReading) -> Step {
         self.release_xyz = self.release_point(a.ee_pos);
+        self.held_at_release = a.jaw_width_m > GRIP_EMPTY_WIDTH_M;
         self.open_jaws(false, false)
     }
 
@@ -652,6 +658,7 @@ impl Place {
 
     fn directional_release(&mut self, a: ArmReading) -> Step {
         self.release_xyz = self.release_point(a.ee_pos);
+        self.held_at_release = a.jaw_width_m > GRIP_EMPTY_WIDTH_M;
         self.open_jaws(true, false)
     }
 
@@ -896,7 +903,10 @@ impl SkillProgram for Place {
             PlaceStage::DirLower => self.directional_release(a),
             PlaceStage::Finish => {
                 let rel = self.release_xyz.map(round4);
-                done(json!({ "ok": true, "release_xyz": rel, "success": null, "steps": null }))
+                done(json!({
+                    "ok": true, "release_xyz": rel, "held_at_release": self.held_at_release,
+                    "success": null, "steps": null
+                }))
             }
             PlaceStage::Finished => protocol_error("finished"),
         }
@@ -1000,6 +1010,7 @@ pub struct Carry {
     floor_z: Option<f64>,
     fitted: Option<TightFit>,
     refreshed: bool,
+    arrival: Option<Arrival>,
     retry: i64,
     max_retries: i64,
     res: Value,
@@ -1056,6 +1067,7 @@ impl Carry {
             floor_z: None,
             fitted: None,
             refreshed: false,
+            arrival: None,
             retry: 0,
             max_retries: 2,
             res: Value::Null,
@@ -1689,6 +1701,16 @@ impl SkillProgram for Carry {
                     return self.reobserve_release(json!({"missing_track":true}));
                 };
                 if !placement_visible(s, d) {
+                    let held = truthy(self.res.get("held_at_release"));
+                    if feedback::arrived(self.arrival, s.arrival, held) {
+                        let seen = s.arrival.is_some_and(|a| a.seen);
+                        self.res["placement_verified"] = json!(true);
+                        self.res["reobserved"] = json!(self.refreshed);
+                        self.res["verification"] =
+                            json!(if seen { "appeared" } else { "out_of_sight" });
+                        return done(self.res.clone());
+                    }
+                    self.arrival = s.arrival;
                     return self.reobserve_release(
                         json!({"label": self.src, "target": self.dst, "source_visibility":s.visibility,"target_visibility":d.visibility}),
                     );
@@ -1816,6 +1838,7 @@ mod tests {
                                     [0.12, 0.12, 0.01]
                                 },
                                 visibility: Some("Visible".into()),
+                                arrival: None,
                             })
                         })
                         .collect(),
@@ -1860,11 +1883,13 @@ mod tests {
             pos_world: [0., 0., 1.09],
             half_extents: [0.05, 0.05, 0.026],
             visibility: Some("Visible".into()),
+            arrival: None,
         };
         let dst = TagView {
             pos_world: [0., 0., 0.91],
             half_extents: [0.068, 0.068, 0.01],
             visibility: Some("Visible".into()),
+            arrival: None,
         };
         assert!(!on_support(&src, &dst));
         src.pos_world[2] = 0.94;
@@ -1873,6 +1898,76 @@ mod tests {
             src.visibility = Some(state.into());
             assert!(!placement_visible(&src, &dst));
             assert!(!placement_visible(&dst, &src));
+        }
+    }
+
+    /// Merged tracks throughout; `looks` are the arrival evidence of successive two-label reads.
+    fn merged_carry(looks: &[Option<Arrival>], held: bool) -> Vec<Step> {
+        let mut prog = Carry::new(carry_input(
+            json!({"label":"cup","target_label":"plate","max_retries":0}),
+        ));
+        let mut looks = looks.iter().copied();
+        let mut steps = vec![prog.next(None)];
+        while let (Some(Step::Do { primitive }), true) = (steps.last(), steps.len() < 40) {
+            let result = match primitive {
+                Primitive::RunSkill { .. } => PrimitiveResult::SkillOutput {
+                    output: json!({"ok":true,"release_xyz":[0.2,0.,0.86],"held_at_release":held}),
+                    held_bottom_below_ee_m: Some(0.05),
+                },
+                Primitive::ReadTags { labels } => {
+                    let arrival = if labels.len() == 2 {
+                        looks.next().flatten()
+                    } else {
+                        None
+                    };
+                    let tag = TagView {
+                        pos_world: [0.; 3],
+                        half_extents: [0.03; 3],
+                        visibility: Some("Merged".into()),
+                        arrival,
+                    };
+                    PrimitiveResult::Tags {
+                        tags: vec![Some(tag); labels.len()],
+                    }
+                }
+                _ => PrimitiveResult::Done,
+            };
+            steps.push(prog.next(Some(&Outcome {
+                arm: ArmReading::default(),
+                result,
+            })));
+        }
+        steps
+    }
+
+    #[test]
+    fn a_merged_payload_is_placed_only_on_two_agreeing_arrivals() {
+        let look = |seen| {
+            Some(Arrival {
+                seen,
+                at: [0.2, 0., 0.9],
+            })
+        };
+        for (looks, held, verdict) in [
+            ([look(true), look(true)], false, Some("appeared")),
+            ([look(false), look(false)], true, Some("out_of_sight")),
+            ([look(false), look(false)], false, None),
+            ([None, look(true)], true, None),
+            ([look(true), None], true, None),
+            ([None, None], true, None),
+        ] {
+            let steps = merged_carry(&looks, held);
+            assert_eq!(ran(&steps, "place"), 1);
+            match (steps.last(), verdict) {
+                (Some(Step::Done { report }), Some(how)) => {
+                    assert_eq!(report["placement_verified"], true);
+                    assert_eq!(report["verification"], how);
+                }
+                (Some(Step::Fail { fault, .. }), None) => {
+                    assert_eq!(fault["kind"], "PlacementUnverified")
+                }
+                (step, _) => panic!("{looks:?} {held}: {step:?}"),
+            }
         }
     }
 

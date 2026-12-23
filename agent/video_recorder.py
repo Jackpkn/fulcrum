@@ -152,6 +152,8 @@ class StreamingMp4Recorder:
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            # Lets Python use posix_spawn: forking here deadlocks if the main thread is inside BLAS.
+            close_fds=False,
         )
 
     def _run_worker(self) -> None:

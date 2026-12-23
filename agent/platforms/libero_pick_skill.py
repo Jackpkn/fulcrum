@@ -83,6 +83,11 @@ def execute_tag_object(adapter: LiberoAdapter, args: dict[str, Any]) -> dict[str
         region_anchor=(args.get("box_uv") is not None),
     )
     adapter._tags[label] = tag_entry
+    remember = getattr(adapter, "_unmoved", None)
+    if remember is not None and adapter._last_ov_frame is not None:
+        # Before any motion: once something touches the object it is no longer segmented alone.
+        robot = adapter._all_arm_capsules(include_fingers=True)
+        remember.remember(label, tag_entry, adapter._last_ov_frame, robot, adapter._table_z)
     adapter._episodic.update(
         {
             "total_steps": adapter._total_steps,
