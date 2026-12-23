@@ -1,5 +1,54 @@
 # Current experiment
 
+## Realistic benchmark: where today's system stands · da4dd86
+
+Question: how far is the current system from general work, before changing anything? `crates/fulcrum-bench`
+holds the tasks; the solver sees only the robot, its cameras and a request, and the judge reads simulator truth.
+Frozen at da4dd86, then scored once on seeds 201-210, which were not used while building it. Finished runs out of 10, and
+mean share of the goals reached:
+
+| Task | Clean | + surprise | Messy | Messy + surprise |
+|---|---:|---:|---:|---:|
+| Control: one cube | 10 (100%) | 10 (100%) | 6 (60%) | 6 (60%) |
+| Moving belt, sort four | 0 (50%) | 0 (48%) | 0 (20%) | 0 (15%) |
+| Plug into socket | 0 | 0 | 0 | 0 |
+| Screw a cap | 0 | 0 | 0 | 0 |
+| Cable into clips | 0 | 0 | 0 | 0 |
+| One thing from a messy bin | 1 (10%) | 1 (10%) | 1 (10%) | 0 |
+| Hand-over between arms | 0 | 0 | 0 | 0 |
+| Fold a towel | 0 | 0 | 0 | 0 |
+| 20 steps: sort, then lay out | 0 (35%) | 0 (39%) | 0 (19%) | 0 (13%) |
+| Unpack unknown things | 0 (5%) | 0 (4%) | 0 | 0 |
+
+**3/360 without the control, 32/40 on the control.** Rows in `docs/validation/bench_v1/scores.csv`.
+
+Causes seen in the logs, by owner:
+
+- Perception: things that touch become one cluster (bin, unpack); a cable and small clips are too low to be seen;
+  low trays vanish in noise.
+- Placement: `carry` aims at the middle of a container. A second thing never went into the small belt boxes (0 of 80
+  boxes); the long boxes of the 20-step task took up to four.
+- Insertion: no alignment by touch, and "on the socket" passes as "in". 20 of 40 plug runs claimed success wrongly,
+  the only false claims in the benchmark.
+- Missing abilities: no command turns a cap, folds cloth or uses the second arm.
+- Messy control: `MotionStalled` dominates; not yet traced to a sensor, motor or friction error.
+
+Limits: the request stands in for the VLM and points at the right thing in the first picture, so this measures the
+hands and not the choice of what to do; no live VLM was used. The surprise did not happen in many runs that failed
+early (0-2 of 10 in the hand-over, screw, towel and unpacking), so those columns say little there. Noise levels are typical values, not
+measured on a camera. Light changes pictures only; the system uses depth. Weight and balance errors do not
+apply to the plug, cable, bottle and towel. The cap starts on its thread. Hand-over, screw and towel cannot be
+solved with today's commands; the judge tests show that each goal is accepted when the end state is reached.
+
+A review before the freeze found errors that would have falsified scores (work undone after the solver stopped,
+cable pointed at by its end, late wrist pictures treated as new); each was fixed.
+
+Regressions: control, memory, simulator and safety suites pass. `mcp_flip_180_and_blocker_refusal_auto_clear` fails with the same numbers
+on the parent commit. The 600 us tick check fails when suites run in parallel and passes alone.
+
+Next: use the measured surface instead of a box: separate touching things, choose finger contacts on the surface,
+aim at free space in a container, and confirm an insertion by depth. Develop on other seeds; do not tune on 201-210.
+
 ## LIBERO: confirm a placement and carry on · f816979
 
 Failure: an object inside a container, or touching its support, is one cluster with it, so the robot could

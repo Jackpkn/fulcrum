@@ -1,0 +1,401 @@
+task,condition,seed,done,progress,claimed,surprised,timed_out,sim_s,commands,goals_reached,last_note
+bin,clean,201,0,0.0,0,0,0,2.7,3,0,step 1 fault SweptCollision
+bin,clean,202,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,clean,203,0,0.0,0,0,0,12.4,3,0,step 1 fault TrackingLost
+bin,clean,204,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+bin,clean,205,0,0.0,0,0,0,8.8,3,0,step 1 fault TrackingLost
+bin,clean,206,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,clean,207,0,0.0,0,0,0,14.4,3,0,step 1 fault TrackingLost
+bin,clean,208,1,1.0,0,0,0,25.3,3,1,step 1 fault GripperEmpty
+bin,clean,209,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,clean,210,0,0.0,0,0,0,6.5,3,0,step 1 fault TrackingLost
+bin,clean+surprise,201,0,0.0,0,0,0,2.7,3,0,step 1 fault SweptCollision
+bin,clean+surprise,202,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,clean+surprise,203,0,0.0,0,1,0,8.2,3,0,step 1 fault TrackingLost
+bin,clean+surprise,204,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+bin,clean+surprise,205,0,0.0,0,1,0,8.6,3,0,step 1 fault TrackingLost
+bin,clean+surprise,206,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,clean+surprise,207,1,1.0,1,1,0,12.9,1,1,step 1 done
+bin,clean+surprise,208,0,0.0,0,1,0,10.0,3,0,step 1 fault TrackingLost
+bin,clean+surprise,209,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,clean+surprise,210,0,0.0,0,0,0,6.5,3,0,step 1 fault TrackingLost
+bin,messy,201,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,messy,202,0,0.0,0,0,0,2.9,3,0,step 1 fault UnreachablePose
+bin,messy,203,0,0.0,0,0,0,20.8,3,0,step 1 fault SweptCollision
+bin,messy,204,0,0.0,0,0,0,5.3,3,0,step 1 fault SweptCollision
+bin,messy,205,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,messy,206,0,0.0,0,0,0,27.0,3,0,step 1 fault SweptCollision
+bin,messy,207,0,0.0,0,0,0,28.2,3,0,step 1 fault SlipDetected
+bin,messy,208,1,1.0,0,0,0,27.9,3,1,step 1 fault GripperEmpty
+bin,messy,209,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,messy,210,0,0.0,0,0,0,22.7,3,0,step 1 fault SweptCollision
+bin,messy+surprise,201,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,messy+surprise,202,0,0.0,0,0,0,2.9,3,0,step 1 fault UnreachablePose
+bin,messy+surprise,203,0,0.0,0,1,0,10.3,3,0,step 1 fault TrackingLost
+bin,messy+surprise,204,0,0.0,0,1,0,5.3,3,0,step 1 fault SweptCollision
+bin,messy+surprise,205,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,messy+surprise,206,0,0.0,0,1,0,7.0,3,0,step 1 fault SweptCollision
+bin,messy+surprise,207,0,0.0,0,1,0,21.9,3,0,step 1 fault SweptCollision
+bin,messy+surprise,208,0,0.0,0,1,0,16.9,3,0,step 1 fault TrackingLost
+bin,messy+surprise,209,0,0.0,0,0,0,1.2,0,0,cannot see wanted
+bin,messy+surprise,210,0,0.0,0,1,0,7.6,3,0,step 1 fault SweptCollision
+cable,clean,201,0,0.0,0,0,0,6.1,2,0,step 2 done
+cable,clean,202,0,0.0,0,0,0,7.1,3,0,step 3 done
+cable,clean,203,0,0.0,0,0,0,12.0,3,0,step 3 done
+cable,clean,204,0,0.0,0,0,0,7.1,3,0,step 3 done
+cable,clean,205,0,0.0,0,0,0,10.7,2,0,step 1 done
+cable,clean,206,0,0.0,0,0,0,7.1,3,0,step 3 done
+cable,clean,207,0,0.0,0,0,0,7.0,3,0,step 3 done
+cable,clean,208,0,0.0,0,0,0,36.6,9,0,step 3 fault ForceLimitExceeded
+cable,clean,209,0,0.0,0,0,0,10.2,3,0,step 3 done
+cable,clean,210,0,0.0,0,0,0,7.1,3,0,step 3 done
+cable,clean+surprise,201,0,0.0,0,0,0,6.1,2,0,step 2 done
+cable,clean+surprise,202,0,0.0,0,0,0,7.1,3,0,step 3 done
+cable,clean+surprise,203,0,0.0,0,1,0,12.0,3,0,step 3 done
+cable,clean+surprise,204,0,0.0,0,1,0,9.1,3,0,step 3 done
+cable,clean+surprise,205,0,0.0,0,1,0,10.7,2,0,step 1 done
+cable,clean+surprise,206,0,0.0,0,0,0,7.1,3,0,step 3 done
+cable,clean+surprise,207,0,0.0,0,0,0,7.0,3,0,step 3 done
+cable,clean+surprise,208,0,0.0,0,1,0,19.9,9,0,step 3 not confirmed
+cable,clean+surprise,209,0,0.0,0,1,0,21.4,9,0,step 3 done
+cable,clean+surprise,210,0,0.0,0,0,0,7.1,3,0,step 3 done
+cable,messy,201,0,0.0,0,0,0,29.2,6,0,step 3 done
+cable,messy,202,0,0.0,0,0,0,5.9,3,0,step 3 done
+cable,messy,203,0,0.0,0,0,0,27.9,12,0,step 3 fault SweptCollision
+cable,messy,204,0,0.0,0,0,0,5.7,3,0,step 3 done
+cable,messy,205,0,0.0,0,0,0,1.2,0,0,cannot see clip_3
+cable,messy,206,0,0.0,0,0,0,16.6,3,0,step 3 done
+cable,messy,207,0,0.0,0,0,0,6.0,3,0,step 3 done
+cable,messy,208,0,0.0,0,0,0,20.4,8,0,step 3 not confirmed
+cable,messy,209,0,0.0,0,0,0,9.4,4,0,step 2 done
+cable,messy,210,0,0.0,0,0,0,5.4,3,0,step 3 done
+cable,messy+surprise,201,0,0.0,0,1,0,29.2,6,0,step 3 done
+cable,messy+surprise,202,0,0.0,0,0,0,5.9,3,0,step 3 done
+cable,messy+surprise,203,0,0.0,0,1,0,43.1,16,0,step 3 not confirmed
+cable,messy+surprise,204,0,0.0,0,0,0,5.7,3,0,step 3 done
+cable,messy+surprise,205,0,0.0,0,0,0,1.2,0,0,cannot see clip_3
+cable,messy+surprise,206,0,0.0,0,1,0,11.5,3,0,step 3 done
+cable,messy+surprise,207,0,0.0,0,0,0,6.0,3,0,step 3 done
+cable,messy+surprise,208,0,0.0,0,1,0,20.3,8,0,step 3 not confirmed
+cable,messy+surprise,209,0,0.0,0,1,0,18.7,7,0,step 2 done
+cable,messy+surprise,210,0,0.0,0,0,0,5.4,3,0,step 3 done
+conveyor,clean,201,0,0.5,0,0,0,89.8,10,2,step 4 fault SweptCollision
+conveyor,clean,202,0,0.5,0,0,0,83.0,9,2,step 4 fault SweptCollision
+conveyor,clean,203,0,0.5,0,0,0,83.3,9,2,step 4 fault SweptCollision
+conveyor,clean,204,0,0.5,0,0,0,83.1,9,2,step 4 fault SweptCollision
+conveyor,clean,205,0,0.5,0,0,0,83.3,9,2,step 4 fault SweptCollision
+conveyor,clean,206,0,0.5,0,0,0,78.8,9,2,step 4 fault SweptCollision
+conveyor,clean,207,0,0.5,0,0,0,85.2,9,2,step 4 fault SweptCollision
+conveyor,clean,208,0,0.5,0,0,0,84.1,9,2,step 4 fault SweptCollision
+conveyor,clean,209,0,0.5,0,0,0,83.6,9,2,step 4 fault SweptCollision
+conveyor,clean,210,0,0.5,0,0,0,81.6,9,2,step 4 fault SweptCollision
+conveyor,clean+surprise,201,0,0.25,0,1,0,53.2,12,1,step 4 fault TrackingLost
+conveyor,clean+surprise,202,0,0.5,0,1,0,93.6,9,2,step 4 fault SweptCollision
+conveyor,clean+surprise,203,0,0.5,0,1,0,53.4,7,2,step 4 done
+conveyor,clean+surprise,204,0,0.5,0,1,0,54.2,7,2,step 4 done
+conveyor,clean+surprise,205,0,0.5,0,1,0,54.3,7,2,step 4 done
+conveyor,clean+surprise,206,0,0.5,0,1,0,53.5,7,2,step 4 done
+conveyor,clean+surprise,207,0,0.5,0,1,0,50.3,7,2,step 4 done
+conveyor,clean+surprise,208,0,0.5,0,1,0,54.0,7,2,step 4 done
+conveyor,clean+surprise,209,0,0.5,0,1,0,55.2,7,2,step 4 done
+conveyor,clean+surprise,210,0,0.5,0,1,0,54.3,7,2,step 4 done
+conveyor,messy,201,0,0.0,0,0,0,55.4,15,0,step 4 fault MotionStalled
+conveyor,messy,202,0,0.5,0,0,0,91.3,12,2,step 4 fault GripperEmpty
+conveyor,messy,203,0,0.25,0,0,0,75.1,9,1,step 2 fault TrackingLost
+conveyor,messy,204,0,0.25,0,0,0,72.7,12,1,step 1 fault SweptCollision
+conveyor,messy,205,0,0.0,0,0,0,72.1,15,0,step 4 fault SweptCollision
+conveyor,messy,206,0,0.0,0,0,0,56.0,15,0,step 4 fault MotionStalled
+conveyor,messy,207,0,0.5,0,0,0,75.1,9,2,step 4 fault MotionStalled
+conveyor,messy,208,0,0.25,0,0,0,85.3,11,1,step 4 fault TrackingLost
+conveyor,messy,209,0,0.0,0,0,0,66.3,15,0,step 4 fault SweptCollision
+conveyor,messy,210,0,0.25,0,0,0,78.0,9,1,step 4 done
+conveyor,messy+surprise,201,0,0.0,0,1,0,37.2,15,0,step 4 fault SweptCollision
+conveyor,messy+surprise,202,0,0.5,0,1,0,70.3,10,2,step 4 done
+conveyor,messy+surprise,203,0,0.25,0,1,0,54.7,7,1,step 2 fault TrackingLost
+conveyor,messy+surprise,204,0,0.25,0,1,0,64.9,15,1,step 3 fault SweptCollision
+conveyor,messy+surprise,205,0,0.0,0,1,0,92.4,15,0,step 4 fault TrackingLost
+conveyor,messy+surprise,206,0,0.0,0,1,0,25.3,15,0,step 4 fault SweptCollision
+conveyor,messy+surprise,207,0,0.25,0,1,0,48.0,11,1,step 4 fault TrackingLost
+conveyor,messy+surprise,208,0,0.0,0,1,0,80.6,14,0,step 4 done
+conveyor,messy+surprise,209,0,0.0,0,1,0,98.0,15,0,step 4 fault TrackingLost
+conveyor,messy+surprise,210,0,0.25,0,1,0,49.3,13,1,step 4 fault TrackingLost
+handoff,clean,201,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,202,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,203,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,204,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,205,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,206,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,207,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,208,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,209,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean,210,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,201,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,202,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,203,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,204,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,205,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,206,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,207,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,208,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,209,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,clean+surprise,210,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,messy,201,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,messy,202,0,0.0,0,0,0,2.9,3,0,step 1 fault UnreachablePose
+handoff,messy,203,0,0.0,0,0,0,1.2,0,0,cannot see bar
+handoff,messy,204,0,0.0,0,0,0,5.3,3,0,step 1 fault UnreachablePose
+handoff,messy,205,0,0.0,0,0,0,5.6,3,0,step 1 fault UnreachablePose
+handoff,messy,206,0,0.0,0,0,0,2.6,3,0,step 1 fault UnreachablePose
+handoff,messy,207,0,0.0,0,0,0,5.5,3,0,step 1 fault UnreachablePose
+handoff,messy,208,0,0.0,0,0,0,2.8,3,0,step 1 fault UnreachablePose
+handoff,messy,209,0,0.0,0,0,0,5.9,3,0,step 1 fault UnreachablePose
+handoff,messy,210,0,0.0,0,0,0,5.2,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,201,0,0.0,0,0,0,2.7,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,202,0,0.0,0,0,0,2.9,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,203,0,0.0,0,0,0,1.2,0,0,cannot see bar
+handoff,messy+surprise,204,0,0.0,0,0,0,5.3,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,205,0,0.0,0,1,0,5.6,3,0,step 1 fault TrackingLost
+handoff,messy+surprise,206,0,0.0,0,0,0,2.6,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,207,0,0.0,0,0,0,5.5,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,208,0,0.0,0,0,0,2.8,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,209,0,0.0,0,1,0,5.9,3,0,step 1 fault UnreachablePose
+handoff,messy+surprise,210,0,0.0,0,0,0,5.2,3,0,step 1 fault UnreachablePose
+kitting_20_steps,clean,201,0,0.5,0,0,0,480.8,60,10,step 20 done
+kitting_20_steps,clean,202,0,0.3,0,0,0,472.0,72,6,step 20 fault SweptCollision
+kitting_20_steps,clean,203,0,0.3,0,0,0,553.8,62,6,step 20 fault SweptCollision
+kitting_20_steps,clean,204,0,0.353,0,0,0,389.1,61,8,step 20 fault SweptCollision
+kitting_20_steps,clean,205,0,0.4,0,0,1,600.0,68,8,step 20 fault SlipDetected
+kitting_20_steps,clean,206,0,0.368,0,0,0,520.4,58,8,step 20 done
+kitting_20_steps,clean,207,0,0.438,0,0,0,475.1,60,7,step 19 done
+kitting_20_steps,clean,208,0,0.2,0,0,0,430.0,81,4,step 20 fault GripperOccupied
+kitting_20_steps,clean,209,0,0.263,0,0,0,527.1,70,6,step 20 done
+kitting_20_steps,clean,210,0,0.35,0,0,0,467.3,64,7,step 20 fault SweptCollision
+kitting_20_steps,clean+surprise,201,0,0.471,0,1,0,471.0,68,8,step 20 fault BlockedBy
+kitting_20_steps,clean+surprise,202,0,0.389,0,1,0,451.9,73,7,step 20 fault SweptCollision
+kitting_20_steps,clean+surprise,203,0,0.333,0,1,0,385.3,70,6,step 20 fault GripperOccupied
+kitting_20_steps,clean+surprise,204,0,0.5,0,1,0,519.5,65,8,step 20 fault SweptCollision
+kitting_20_steps,clean+surprise,205,0,0.222,0,1,0,567.8,63,4,step 20 done
+kitting_20_steps,clean+surprise,206,0,0.353,0,1,0,484.2,55,7,step 20 done
+kitting_20_steps,clean+surprise,207,0,0.429,0,1,0,479.8,61,7,step 20 done
+kitting_20_steps,clean+surprise,208,0,0.5,0,1,0,419.0,61,9,step 20 done
+kitting_20_steps,clean+surprise,209,0,0.294,0,1,0,494.5,67,6,step 20 done
+kitting_20_steps,clean+surprise,210,0,0.444,0,1,0,495.3,72,8,step 20 fault SweptCollision
+kitting_20_steps,messy,201,0,0.0,0,0,0,212.0,75,2,step 20 done
+kitting_20_steps,messy,202,0,0.35,0,0,0,522.1,80,7,step 20 fault SweptCollision
+kitting_20_steps,messy,203,0,0.3,0,0,1,600.0,71,6,step 20 fault SweptCollision
+kitting_20_steps,messy,204,0,0.235,0,0,1,600.0,71,5,step 18 fault SweptCollision
+kitting_20_steps,messy,205,0,0.1,0,0,1,600.0,79,2,step 18 undone
+kitting_20_steps,messy,206,0,0.0,0,0,0,224.2,79,1,step 20 fault TrackingLost
+kitting_20_steps,messy,207,0,0.188,0,0,0,229.5,46,4,step 15 fault TrackingLost
+kitting_20_steps,messy,208,0,0.25,0,0,1,600.0,74,5,step 20 fault SweptCollision
+kitting_20_steps,messy,209,0,0.158,0,0,1,600.0,66,4,step 16 fault MotionStalled
+kitting_20_steps,messy,210,0,0.3,0,0,1,600.0,75,6,step 19 fault SweptCollision
+kitting_20_steps,messy+surprise,201,0,0.0,0,1,0,114.3,76,1,step 20 fault TrackingLost
+kitting_20_steps,messy+surprise,202,0,0.222,0,1,1,600.0,72,4,step 18 fault MotionStalled
+kitting_20_steps,messy+surprise,203,0,0.333,0,1,1,600.0,72,6,step 17 fault BlockedBy
+kitting_20_steps,messy+surprise,204,0,0.188,0,1,0,528.4,79,3,step 20 fault MotionStalled
+kitting_20_steps,messy+surprise,205,0,0.056,0,1,0,414.8,82,1,step 20 fault MotionStalled
+kitting_20_steps,messy+surprise,206,0,0.0,0,1,0,199.0,79,1,step 20 fault MotionStalled
+kitting_20_steps,messy+surprise,207,0,0.071,0,1,0,396.3,53,3,step 15 fault SweptCollision
+kitting_20_steps,messy+surprise,208,0,0.056,0,1,0,510.9,78,1,step 20 fault SweptCollision
+kitting_20_steps,messy+surprise,209,0,0.059,0,1,1,600.0,72,1,step 20 fault MotionStalled
+kitting_20_steps,messy+surprise,210,0,0.278,0,1,0,585.5,82,5,step 20 fault SweptCollision
+plug,clean,201,0,0.0,1,0,0,16.4,2,0,step 1 done
+plug,clean,202,0,0.0,0,0,0,19.8,3,0,step 1 fault SlipDetected
+plug,clean,203,0,0.0,1,0,0,8.4,1,0,step 1 done
+plug,clean,204,0,0.0,1,0,0,16.4,2,0,step 1 done
+plug,clean,205,0,0.0,1,0,0,8.4,1,0,step 1 done
+plug,clean,206,0,0.0,1,0,0,8.5,1,0,step 1 done
+plug,clean,207,0,0.0,1,0,0,8.5,1,0,step 1 done
+plug,clean,208,0,0.0,1,0,0,16.4,2,0,step 1 done
+plug,clean,209,0,0.0,1,0,0,8.3,1,0,step 1 done
+plug,clean,210,0,0.0,1,0,0,8.5,1,0,step 1 done
+plug,clean+surprise,201,0,0.0,1,1,0,19.7,3,0,step 1 done
+plug,clean+surprise,202,0,0.0,1,1,0,17.6,3,0,step 1 done
+plug,clean+surprise,203,0,0.0,1,1,0,13.8,2,0,step 1 done
+plug,clean+surprise,204,0,0.0,1,1,0,13.4,2,0,step 1 done
+plug,clean+surprise,205,0,0.0,1,1,0,13.7,2,0,step 1 done
+plug,clean+surprise,206,0,0.0,0,1,0,10.9,1,0,step 1 done
+plug,clean+surprise,207,0,0.0,0,1,0,26.7,3,0,step 1 fault MotionStalled
+plug,clean+surprise,208,0,0.0,1,1,0,17.4,3,0,step 1 done
+plug,clean+surprise,209,0,0.0,1,1,0,13.7,2,0,step 1 done
+plug,clean+surprise,210,0,0.0,0,1,0,19.3,3,0,step 1 fault SweptCollision
+plug,messy,201,0,0.0,0,0,0,22.9,3,0,step 1 fault MotionStalled
+plug,messy,202,0,0.0,1,0,0,22.5,2,0,step 1 done
+plug,messy,203,0,0.0,1,0,0,8.8,1,0,step 1 done
+plug,messy,204,0,0.0,0,0,0,20.8,3,0,step 1 fault MotionStalled
+plug,messy,205,0,0.0,0,0,0,29.1,3,0,step 1 fault MotionStalled
+plug,messy,206,0,0.0,0,0,0,20.6,3,0,step 1 fault MotionStalled
+plug,messy,207,0,0.0,0,0,0,25.1,3,0,step 1 fault MotionStalled
+plug,messy,208,0,0.0,1,0,0,8.2,1,0,step 1 done
+plug,messy,209,0,0.0,0,0,0,36.9,3,0,step 1 fault MotionStalled
+plug,messy,210,0,0.0,0,0,0,27.6,3,0,step 1 fault MotionStalled
+plug,messy+surprise,201,0,0.0,0,1,0,22.9,3,0,step 1 fault MotionStalled
+plug,messy+surprise,202,0,0.0,0,1,0,16.3,1,0,step 1 done
+plug,messy+surprise,203,0,0.0,1,1,0,23.3,3,0,step 1 done
+plug,messy+surprise,204,0,0.0,0,1,0,20.8,3,0,step 1 fault MotionStalled
+plug,messy+surprise,205,0,0.0,0,0,0,29.1,3,0,step 1 fault MotionStalled
+plug,messy+surprise,206,0,0.0,0,0,0,20.6,3,0,step 1 fault MotionStalled
+plug,messy+surprise,207,0,0.0,0,1,0,21.5,3,0,step 1 fault TrackingLost
+plug,messy+surprise,208,0,0.0,0,1,0,30.5,3,0,step 1 fault SweptCollision
+plug,messy+surprise,209,0,0.0,0,1,0,23.0,3,0,step 1 fault TrackingLost
+plug,messy+surprise,210,0,0.0,0,1,0,29.4,3,0,step 1 fault MotionStalled
+screw,clean,201,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,202,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,203,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,204,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,205,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,206,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,207,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,208,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,209,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean,210,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,201,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,202,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,203,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,204,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,205,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,206,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,207,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,208,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,209,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,clean+surprise,210,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,201,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,202,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,203,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,204,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,205,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,206,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,207,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,208,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,209,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy,210,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,201,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,202,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,203,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,204,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,205,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,206,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,207,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,208,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,209,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+screw,messy+surprise,210,0,0.0,0,0,0,1.2,0,1,no command turns a cap
+single_control,clean,201,1,1.0,1,0,0,7.3,1,1,step 1 done
+single_control,clean,202,1,1.0,1,0,0,6.9,1,1,step 1 done
+single_control,clean,203,1,1.0,1,0,0,7.1,1,1,step 1 done
+single_control,clean,204,1,1.0,1,0,0,7.0,1,1,step 1 done
+single_control,clean,205,1,1.0,1,0,0,7.9,1,1,step 1 done
+single_control,clean,206,1,1.0,1,0,0,7.5,1,1,step 1 done
+single_control,clean,207,1,1.0,1,0,0,7.6,1,1,step 1 done
+single_control,clean,208,1,1.0,1,0,0,7.5,1,1,step 1 done
+single_control,clean,209,1,1.0,1,0,0,8.1,1,1,step 1 done
+single_control,clean,210,1,1.0,1,0,0,7.0,1,1,step 1 done
+single_control,clean+surprise,201,1,1.0,1,1,0,8.0,1,1,step 1 done
+single_control,clean+surprise,202,1,1.0,1,1,0,7.4,1,1,step 1 done
+single_control,clean+surprise,203,1,1.0,1,1,0,7.7,1,1,step 1 done
+single_control,clean+surprise,204,1,1.0,1,1,0,7.6,1,1,step 1 done
+single_control,clean+surprise,205,1,1.0,1,1,0,8.2,1,1,step 1 done
+single_control,clean+surprise,206,1,1.0,1,1,0,8.1,1,1,step 1 done
+single_control,clean+surprise,207,1,1.0,1,1,0,8.1,1,1,step 1 done
+single_control,clean+surprise,208,1,1.0,1,1,0,7.6,1,1,step 1 done
+single_control,clean+surprise,209,1,1.0,1,1,0,8.3,1,1,step 1 done
+single_control,clean+surprise,210,1,1.0,1,1,0,7.6,1,1,step 1 done
+single_control,messy,201,0,0.0,0,0,0,18.0,3,0,step 1 fault MotionStalled
+single_control,messy,202,1,1.0,1,0,0,7.7,1,1,step 1 done
+single_control,messy,203,1,1.0,0,0,0,26.4,3,1,step 1 fault MotionStalled
+single_control,messy,204,1,1.0,1,0,0,7.0,1,1,step 1 done
+single_control,messy,205,0,0.0,0,0,0,26.2,3,0,step 1 fault MotionStalled
+single_control,messy,206,0,0.0,0,0,0,23.8,3,0,step 1 fault MotionStalled
+single_control,messy,207,1,1.0,1,0,0,9.7,1,1,step 1 done
+single_control,messy,208,1,1.0,1,0,0,8.0,1,1,step 1 done
+single_control,messy,209,0,0.0,0,0,0,27.8,3,0,step 1 fault MotionStalled
+single_control,messy,210,1,1.0,1,0,0,6.7,1,1,step 1 done
+single_control,messy+surprise,201,0,0.0,0,1,0,19.9,3,0,step 1 fault MotionStalled
+single_control,messy+surprise,202,1,1.0,1,1,0,8.6,1,1,step 1 done
+single_control,messy+surprise,203,1,1.0,1,1,0,8.8,1,1,step 1 done
+single_control,messy+surprise,204,1,1.0,1,1,0,11.5,1,1,step 1 done
+single_control,messy+surprise,205,0,0.0,0,1,0,27.5,3,0,step 1 fault MotionStalled
+single_control,messy+surprise,206,0,0.0,0,1,0,29.5,3,0,step 1 fault MotionStalled
+single_control,messy+surprise,207,1,1.0,1,1,0,10.9,1,1,step 1 done
+single_control,messy+surprise,208,1,1.0,1,1,0,8.5,1,1,step 1 done
+single_control,messy+surprise,209,0,0.0,0,1,0,27.5,3,0,step 1 fault MotionStalled
+single_control,messy+surprise,210,1,1.0,1,1,0,7.6,1,1,step 1 done
+towel,clean,201,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,202,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,203,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,204,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,205,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,206,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,207,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,208,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,209,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean,210,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,201,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,202,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,203,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,204,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,205,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,206,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,207,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,208,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,209,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,clean+surprise,210,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,201,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,202,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,203,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,204,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,205,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,206,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,207,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,208,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,209,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy,210,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,201,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,202,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,203,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,204,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,205,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,206,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,207,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,208,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,209,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+towel,messy+surprise,210,0,0.0,0,0,0,1.2,0,2,no command folds cloth
+unpack_unknown,clean,201,0,0.0,0,0,0,4.2,18,0,step 3 fault SweptCollision
+unpack_unknown,clean,202,0,0.1,0,0,0,53.7,25,1,step 5 fault SweptCollision
+unpack_unknown,clean,203,0,0.1,0,0,0,11.2,25,1,step 5 fault SweptCollision
+unpack_unknown,clean,204,0,0.1,0,0,0,68.1,25,1,step 5 fault SweptCollision
+unpack_unknown,clean,205,0,0.0,0,0,0,11.1,12,0,step 2 fault SweptCollision
+unpack_unknown,clean,206,0,0.0,0,0,0,11.1,12,0,step 2 fault SweptCollision
+unpack_unknown,clean,207,0,0.1,0,0,0,9.8,31,1,step 6 fault SweptCollision
+unpack_unknown,clean,208,0,0.0,0,0,0,4.2,24,0,step 4 fault SweptCollision
+unpack_unknown,clean,209,0,0.1,0,0,0,11.3,19,1,step 4 fault SweptCollision
+unpack_unknown,clean,210,0,0.0,0,0,0,4.2,30,0,step 5 fault SweptCollision
+unpack_unknown,clean+surprise,201,0,0.0,0,0,0,4.2,18,0,step 3 fault SweptCollision
+unpack_unknown,clean+surprise,202,0,0.091,0,1,0,61.4,25,1,something is left in the box
+unpack_unknown,clean+surprise,203,0,0.091,0,0,0,11.2,25,1,step 5 fault SweptCollision
+unpack_unknown,clean+surprise,204,0,0.091,0,1,0,68.4,25,1,step 5 fault SweptCollision
+unpack_unknown,clean+surprise,205,0,0.0,0,0,0,11.1,12,0,step 2 fault SweptCollision
+unpack_unknown,clean+surprise,206,0,0.0,0,0,0,11.1,12,0,step 2 fault SweptCollision
+unpack_unknown,clean+surprise,207,0,0.0,0,0,0,9.8,31,0,step 6 fault SweptCollision
+unpack_unknown,clean+surprise,208,0,0.0,0,0,0,4.2,24,0,step 4 fault SweptCollision
+unpack_unknown,clean+surprise,209,0,0.091,0,0,0,11.3,19,1,step 4 fault SweptCollision
+unpack_unknown,clean+surprise,210,0,0.0,0,0,0,4.2,30,0,step 5 fault SweptCollision
+unpack_unknown,messy,201,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy,202,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy,203,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy,204,0,0.0,0,0,0,44.2,12,0,something is left in the box
+unpack_unknown,messy,205,0,0.0,0,0,0,5.6,12,0,step 2 fault SweptCollision
+unpack_unknown,messy,206,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy,207,0,0.0,0,0,0,74.5,18,0,something is left in the box
+unpack_unknown,messy,208,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy,209,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy,210,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy+surprise,201,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy+surprise,202,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy+surprise,203,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy+surprise,204,0,0.0,0,0,0,44.2,12,0,something is left in the box
+unpack_unknown,messy+surprise,205,0,0.0,0,0,0,5.6,12,0,step 2 fault SweptCollision
+unpack_unknown,messy+surprise,206,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy+surprise,207,0,0.0,0,1,0,63.5,18,0,step 3 fault SweptCollision
+unpack_unknown,messy+surprise,208,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy+surprise,209,0,0.0,0,0,0,1.2,0,0,cannot see both trays
+unpack_unknown,messy+surprise,210,0,0.0,0,0,0,1.2,0,0,cannot see both trays
