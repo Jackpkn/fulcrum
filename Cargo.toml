@@ -7,6 +7,7 @@ members = [
     "crates/fulcrum-memory",
     "crates/fulcrum-control",
     "crates/fulcrum-mujoco",
+    "crates/fulcrum-bench",
     "crates/fulcrum-real2sim",
     "crates/fulcrum-mcp",
 ]
@@ -29,3 +30,4 @@ fulcrum-simd = { path = "crates/fulcrum-simd" }
 fulcrum-shm = { path = "crates/fulcrum-shm" }
 fulcrum-memory = { path = "crates/fulcrum-memory" }
 fulcrum-control = { path = "crates/fulcrum-control" }
+fulcrum-mujoco = { path = "crates/fulcrum-mujoco" }

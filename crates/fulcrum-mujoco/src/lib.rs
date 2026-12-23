@@ -1,15 +1,18 @@
 pub mod backend;
 pub mod c_abi;
+pub mod depth_sensor;
 pub mod helper;
 pub mod scene;
 pub mod scene_extras;
+mod sensing;
 pub mod viewer;
 
 pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
-pub use helper::{HelperAudit, HelperSetup};
+pub use depth_sensor::DepthSensor;
+pub use helper::{HelperAudit, HelperSetup, SecondArm};
 pub use scene::{
-    ObjectShape, RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
-    build_workcell_xml_full, default_home_q,
+    ObjectShape, RobotPreset, SceneObjectSpec, SceneParts, build_workcell_xml,
+    build_workcell_xml_for, build_workcell_xml_full, default_home_q,
 };
 pub use scene_extras::{CameraSpec, DrawerSpec, PourSpec, SceneExtras};
 pub use viewer::{RenderedCameraFrame, SceneViewer};

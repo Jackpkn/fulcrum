@@ -4,9 +4,13 @@
 //! collision capsules (including mesh AABBs for wrist upper housing & wide palm), and
 //! wrist/finger dimensions directly from `mjModel` — zero hardcoded robot parameters.
 
-use crate::helper::{Helper, HelperAudit, HelperSetup, with_second_panda};
+use crate::depth_sensor::{CameraStream, Capture, DepthSensor};
+use crate::helper::{
+    Helper, HelperAudit, HelperSetup, SecondArm, park_second_arm, with_second_panda,
+};
 use crate::scene::{
-    RobotPreset, SceneObjectSpec, build_workcell_xml_for, build_workcell_xml_full, default_home_q,
+    RobotPreset, SceneObjectSpec, SceneParts, build_workcell_xml_for, build_workcell_xml_full,
+    default_home_q,
 };
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
@@ -286,7 +290,13 @@ unsafe extern "C" {
         out_cy: *mut f32,
         out_cam_pos: *mut f32,
         out_cam_rot: *mut f32,
+        out_alpha: *mut f32,
     ) -> i32;
+    fn fulcrum_mj_body_pose(ctx: *const FulcrumMj, body: *const c_char, out: *mut f64) -> i32;
+    fn fulcrum_mj_set_friction(ctx: *mut FulcrumMj, body: *const c_char, mu: f64) -> i32;
+    fn fulcrum_mj_robot_touches(ctx: *const FulcrumMj, body: *const c_char) -> i32;
+    fn fulcrum_mj_set_qpos(ctx: *mut FulcrumMj, qpos: *const f64, nq: i32) -> i32;
+    fn fulcrum_mj_get_qpos(ctx: *const FulcrumMj, out: *mut f64, max_count: i32) -> i32;
     fn fulcrum_mj_place_joint(
         ctx: *mut FulcrumMj,
         joint: *const c_char,
@@ -329,7 +339,8 @@ pub struct MujocoBackend {
     pace_steps: u64,
     recorder: Option<Recorder>,
     perception_mode: PerceptionMode,
-    depth_noise_m: f32,
+    pub(crate) sensor: DepthSensor,
+    pub(crate) stream: CameraStream,
     has_particles: bool,
     /// Only these world cameras are used, when set (e.g. to test a workcell with a single camera).
     cameras: Option<Vec<String>>,
@@ -480,6 +491,25 @@ impl MujocoBackend {
         Self::from_xml_str("helper_mirror", xml, ee_site, &home)
     }
 
+    /// Panda workcell with any extra scene parts and, if wanted, a second Panda with a working gripper
+    /// whose joints and names start with `h_`.
+    pub fn new_workcell(
+        parts: &SceneParts,
+        second_arm: Option<SecondArm>,
+        dt_s: f64,
+    ) -> Result<Self, String> {
+        let mut xml = parts.panda_xml(dt_s)?;
+        if let Some(arm) = second_arm {
+            xml = with_second_panda(&xml, arm)?;
+        }
+        let home = default_home_q(RobotPreset::FrankaPanda);
+        let mut mj = Self::from_xml_str("franka_emika_panda", &xml, "ee_tip", &home)?;
+        if second_arm.is_some() {
+            park_second_arm(&mut mj, &home)?;
+        }
+        Ok(mj)
+    }
+
     /// Panda scene with a second Panda that holds a camera for the first (see `helper.rs`).
     pub fn new_with_helper(
         objects: &[SceneObjectSpec],
@@ -490,7 +520,14 @@ impl MujocoBackend {
     ) -> Result<Self, String> {
         let one =
             build_workcell_xml_full(RobotPreset::FrankaPanda, objects, yaws_rad, extras, dt_s);
-        let xml = with_second_panda(&one, setup.base, setup.base_yaw_rad)?;
+        let xml = with_second_panda(
+            &one,
+            SecondArm {
+                base: setup.base,
+                yaw_rad: setup.base_yaw_rad,
+                gripper: false,
+            },
+        )?;
         let home = default_home_q(RobotPreset::FrankaPanda);
         let mut main = Self::from_xml_str("franka_emika_panda", &xml, "ee_tip", &home)?;
         let helper = Helper::new(&main, setup)?;
@@ -517,10 +554,11 @@ impl MujocoBackend {
         }
     }
 
-    pub(crate) fn set_target(&mut self, motor: &str, value: f64) {
+    /// Set the target of a named motor.
+    pub fn set_target(&mut self, motor: &str, value: f64) {
         let a = cname(motor).expect("motor name");
         let rc = unsafe { fulcrum_mj_set_target(self.ptr, a.as_ptr(), value) };
-        assert_eq!(rc, 0, "helper motor {motor} is missing");
+        assert_eq!(rc, 0, "motor {motor} is missing");
     }
 
     pub(crate) fn joint_velocity(&self, joint: &str) -> f64 {
@@ -552,6 +590,52 @@ impl MujocoBackend {
             to_usize(&arm[..self.spec.dof]),
             to_usize(&fingers[..(n_f.max(0) as usize).min(2)]),
         )
+    }
+
+    /// True world pose of any body: position and quaternion (w first).
+    pub fn body_pose(&self, body: &str) -> Option<([f64; 3], [f64; 4])> {
+        let b = cname(body).ok()?;
+        let mut o = [0.0; 7];
+        let rc = unsafe { fulcrum_mj_body_pose(self.ptr, b.as_ptr(), o.as_mut_ptr()) };
+        (rc == 0).then(|| ([o[0], o[1], o[2]], [o[3], o[4], o[5], o[6]]))
+    }
+
+    /// Whether an arm touches this body or anything attached to it.
+    pub fn robot_touches(&self, body: &str) -> bool {
+        cname(body).is_ok_and(|b| unsafe { fulcrum_mj_robot_touches(self.ptr, b.as_ptr()) } == 1)
+    }
+
+    /// Sliding friction of a body against everything it touches, the fingers included.
+    pub fn set_friction(&mut self, body: &str, mu: f64) -> Result<(), String> {
+        let b = cname(body)?;
+        match unsafe { fulcrum_mj_set_friction(self.ptr, b.as_ptr(), mu) } {
+            0 => Ok(()),
+            _ => Err(format!("no body {body}")),
+        }
+    }
+
+    pub fn set_joint(&mut self, joint: &str, q: f64) -> Result<(), String> {
+        let j = cname(joint)?;
+        match unsafe { fulcrum_mj_place_joint(self.ptr, j.as_ptr(), std::ptr::null(), q) } {
+            0 => Ok(()),
+            _ => Err(format!("no joint {joint}")),
+        }
+    }
+
+    pub fn set_qpos(&mut self, qpos: &[f64]) -> Result<(), String> {
+        let n = i32::try_from(qpos.len()).map_err(|e| e.to_string())?;
+        match unsafe { fulcrum_mj_set_qpos(self.ptr, qpos.as_ptr(), n) } {
+            0 => Ok(()),
+            _ => Err(format!("{n} joint values do not fit this scene")),
+        }
+    }
+
+    /// The whole joint state of the scene.
+    pub fn qpos(&self) -> Vec<f64> {
+        let n = unsafe { fulcrum_mj_get_qpos(self.ptr, std::ptr::null_mut(), 0) };
+        let mut q = vec![0.0; n.max(0) as usize];
+        unsafe { fulcrum_mj_get_qpos(self.ptr, q.as_mut_ptr(), n) };
+        q
     }
 
     /// Finger slide positions used by later capsule evaluations (one value per finger).
@@ -656,7 +740,8 @@ impl MujocoBackend {
             pace_steps: 0,
             recorder: None,
             perception_mode: PerceptionMode::SimOracle,
-            depth_noise_m: 0.0,
+            sensor: DepthSensor::default(),
+            stream: CameraStream::default(),
             has_particles: false,
             cameras: None,
             helper: None,
@@ -711,6 +796,7 @@ impl MujocoBackend {
                 .collect();
             let mut frame =
                 serde_json::json!({"q": st.q, "jaw": st.jaw_width_m, "objects": objects});
+            frame["qpos"] = serde_json::json!(self.qpos());
             if let Some(h) = &self.helper {
                 frame["helper_q"] = serde_json::json!(h.joints(self));
             }
@@ -738,7 +824,13 @@ impl MujocoBackend {
     }
 
     pub fn set_depth_noise_m(&mut self, sigma_m: f32) {
-        self.depth_noise_m = sigma_m.max(0.0);
+        self.sensor.noise_m = sigma_m.max(0.0);
+    }
+
+    /// Give every depth camera these errors.
+    pub fn set_depth_sensor(&mut self, sensor: DepthSensor) {
+        self.sensor = sensor;
+        self.stream = CameraStream::default();
     }
 
     pub fn perception_mode(&self) -> PerceptionMode {
@@ -753,8 +845,20 @@ impl MujocoBackend {
         width: i32,
         height: i32,
     ) -> Option<(Vec<f32>, DepthCameraSpec)> {
+        self.raycast(cam_name, width, height, &mut [])
+    }
+
+    /// `alpha`, unless empty, receives the opacity of the surface behind each pixel.
+    pub(crate) fn raycast(
+        &self,
+        cam_name: &str,
+        width: i32,
+        height: i32,
+        alpha: &mut [f32],
+    ) -> Option<(Vec<f32>, DepthCameraSpec)> {
         let cname = CString::new(cam_name).ok()?;
         let mut depth = vec![0.0f32; (width.max(1) * height.max(1)) as usize];
+        assert!(alpha.is_empty() || alpha.len() == depth.len());
         let (mut fx, mut fy, mut cx, mut cy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let mut cam_pos = [0.0f32; 3];
         let mut cam_rot = [0.0f32; 9];
@@ -771,6 +875,11 @@ impl MujocoBackend {
                 &mut cy,
                 cam_pos.as_mut_ptr(),
                 cam_rot.as_mut_ptr(),
+                if alpha.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    alpha.as_mut_ptr()
+                },
             )
         };
         if rc != 0 {
@@ -1011,6 +1120,7 @@ impl RobotBackend for MujocoBackend {
         unsafe {
             fulcrum_mj_step_torque(self.ptr, tbuf.as_ptr(), gripper_width_m);
         }
+        self.stream_cameras();
         self.record_frame();
         if self.realtime_scale > 0.0 {
             self.pace_steps += 1;
@@ -1026,43 +1136,19 @@ impl RobotBackend for MujocoBackend {
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
         match self.perception_mode {
             PerceptionMode::DepthRaycast => {
-                let st = self.state();
-                let mut robot_caps = CapsuleSetSoA::default();
-                self.forward_kinematics_capsules(&st.q, &mut robot_caps);
-
-                let add_noise = |depth: &mut [f32], cam_idx: usize| {
-                    if self.depth_noise_m <= 0.0 {
-                        return;
-                    }
-                    let scale = self.depth_noise_m * 1.414_213_5;
-                    let seed_base = st.timestamp_ns ^ ((cam_idx as u64 + 1) << 40);
-                    for (pi, d) in depth.iter_mut().enumerate() {
-                        if *d > 0.05 && *d < 3.5 {
-                            let mut s = (seed_base ^ (pi as u64).wrapping_mul(0x9e37_79b9)) as u32;
-                            let mut sum6 = -3.0f32;
-                            for _ in 0..6 {
-                                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-                                sum6 += (s >> 8) as f32 / (1u32 << 24) as f32;
-                            }
-                            *d = (*d + sum6 * scale).max(0.06);
-                        }
-                    }
-                };
-
-                let cams = self.list_fixed_cameras();
-                let mut owned_frames: Vec<(Vec<f32>, DepthCameraSpec)> =
-                    Vec::with_capacity(cams.len() + 1);
-                for (ci, cam) in cams.iter().enumerate() {
-                    if let Some(mut frame) = self.render_depth_raycast(cam, 96, 72) {
-                        add_noise(&mut frame.0, ci);
-                        owned_frames.push(frame);
-                    }
-                }
+                let now_ns = self.state().timestamp_ns;
+                let Capture {
+                    taken_ns,
+                    frames: mut owned_frames,
+                    robot: mut robot_caps,
+                    mut wrist,
+                } = self.newest_capture();
                 let fixed_views = owned_frames.len();
                 if let Some(h) = &self.helper {
-                    if let Some(mut frame) = h.frame(self) {
-                        add_noise(&mut frame.0, cams.len() + 1);
-                        owned_frames.push(frame);
+                    if let Some((mut depth, mut cam)) = h.frame(self) {
+                        self.sensor
+                            .corrupt(&mut depth, &[], &mut cam, fixed_views + 1, now_ns);
+                        owned_frames.push((depth, cam));
                     }
                     // Neither arm is an unknown object; the helper's body is added below.
                     let c = h.capsules();
@@ -1077,21 +1163,13 @@ impl RobotBackend for MujocoBackend {
                     }
                 }
                 if owned_frames.is_empty() {
-                    if let Some(mut frame) = self.render_depth_raycast("wrist_cam", 64, 48) {
-                        for d in &mut frame.0 {
-                            if *d < 0.125 {
-                                *d = 0.0;
-                            }
-                        }
-                        add_noise(&mut frame.0, 0);
-                        owned_frames.push(frame);
-                    }
+                    owned_frames.extend(wrist.take().or_else(|| self.sense_wrist()));
                 }
                 if owned_frames.is_empty() {
                     // ZERO silent fallback to ground-truth body peeking: emit empty perception
                     // so downstream tracking fails fast with `TrackingLost`.
                     cloud_scratch.clear();
-                    mem.tick(cloud_scratch, &[], st.timestamp_ns, None);
+                    mem.tick(cloud_scratch, &[], taken_ns, None);
                     return;
                 }
                 let cfg = DepthPerceptionConfig {
@@ -1123,20 +1201,14 @@ impl RobotBackend for MujocoBackend {
                 // calibrated `wrist_cam` depth (with < 0.125 m throat cutoff) and re-cluster.
                 let needs_wrist = mem.objects.active_slots().iter().any(|s| {
                     s.visibility != VisibilityState::HeldByGripper as u8
-                        && s.last_seen_ns < st.timestamp_ns
+                        && s.last_seen_ns < taken_ns
                         && !clusters.iter().any(|c| {
                             (c.centroid[0] - s.pos_world[0]).hypot(c.centroid[1] - s.pos_world[1])
                                 < mem.cfg.tracking_sigma_m * 3.0 + mem.cfg.voxel_size_m
                         })
                 });
                 if needs_wrist {
-                    if let Some(mut frame) = self.render_depth_raycast("wrist_cam", 64, 48) {
-                        for d in &mut frame.0 {
-                            if *d < 0.125 {
-                                *d = 0.0;
-                            }
-                        }
-                        add_noise(&mut frame.0, cams.len());
+                    if let Some(frame) = wrist.take().or_else(|| self.sense_wrist()) {
                         owned_frames.push(frame);
                         refs = owned_frames
                             .iter()
@@ -1151,18 +1223,21 @@ impl RobotBackend for MujocoBackend {
                 mem.esdf.set_table_z(table_z);
                 mem.note_views(&owned_frames);
                 if let Some(h) = &self.helper {
-                    let hand = self.forward_kinematics(&st.q).ee_pos.map(|v| v as f32);
+                    let hand = self
+                        .forward_kinematics(&self.state().q)
+                        .ee_pos
+                        .map(|v| v as f32);
                     h.add_body([hand.x, hand.y, hand.z], cloud_scratch);
                 }
-                mem.tick(cloud_scratch, &clusters, st.timestamp_ns, None);
-                self.update_visibility(mem, &owned_frames, &robot_caps, st.timestamp_ns);
+                mem.tick(cloud_scratch, &clusters, taken_ns, None);
+                self.update_visibility(mem, &owned_frames, &robot_caps, taken_ns);
                 if let Some(h) = &self.helper {
                     h.note(
                         &self.spec,
                         mem,
                         &owned_frames[..fixed_views],
                         &robot_caps,
-                        st.timestamp_ns,
+                        taken_ns,
                     );
                 }
             }

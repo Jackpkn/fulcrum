@@ -6,8 +6,9 @@
 
 use crate::backend::RobotBackend;
 use crate::kernel::ManipulationKernel;
+use fulcrum_memory::rotate_vec_by_quat;
 use fulcrum_simd::PointCloudSoA;
-use fulcrum_types::{CommandOp, CommandPacket, FaultKind, ObjectKey, SafetyFault};
+use fulcrum_types::{CommandOp, CommandPacket, FaultKind, ObjectKey, ObjectSlot, SafetyFault};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Goal {
@@ -15,6 +16,17 @@ pub enum Goal {
     At([f32; 3]),
     /// Object resting on another one.
     On(ObjectKey),
+    /// Object inside an open container.
+    In(ObjectKey),
+}
+
+/// Centre inside the container's outline, and lower than something merely standing on its rim.
+fn is_inside(o: &ObjectSlot, box_: &ObjectSlot) -> bool {
+    let q = box_.quat_world;
+    let d = [0, 1, 2].map(|i| o.pos_world[i] - box_.pos_world[i]);
+    let local = rotate_vec_by_quat([q[0], -q[1], -q[2], -q[3]], d);
+    let bottom = d[2] - o.half_extents[2];
+    (0..2).all(|i| local[i].abs() < box_.half_extents[i]) && bottom < 0.9 * box_.half_extents[2]
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -136,6 +148,12 @@ impl<'a> TaskRunner<'a> {
                 let top = b.pos_world[2] + b.half_extents[2];
                 near(b.pos_world, b.half_extents[0].min(b.half_extents[1])) && o.pos_world[2] > top
             }
+            Goal::In(container) => {
+                let Some(b) = objects.get(container) else {
+                    return Check::Unknown;
+                };
+                is_inside(o, b)
+            }
         };
         if holds { Check::Holds } else { Check::Violated }
     }
@@ -159,7 +177,7 @@ impl<'a> TaskRunner<'a> {
         };
         match step.goal {
             Goal::At(p) => cmd.target_pos = p,
-            Goal::On(base) => cmd.secondary = base,
+            Goal::On(other) | Goal::In(other) => cmd.secondary = other,
         }
         let rec = self.kernel.execute_command(backend, cmd, None);
         if rec.ok == 1 { Ok(()) } else { Err(rec.fault) }
@@ -300,6 +318,25 @@ impl<'a> TaskRunner<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inside_means_within_the_walls_of_a_turned_box() {
+        let slot = |pos_world, half_extents, yaw: f32| ObjectSlot {
+            pos_world,
+            half_extents,
+            quat_world: [(0.5 * yaw).cos(), 0.0, 0.0, (0.5 * yaw).sin()],
+            ..Default::default()
+        };
+        let open_box = slot(
+            [0.5, 0.0, 0.03],
+            [0.05, 0.15, 0.03],
+            std::f32::consts::FRAC_PI_2,
+        );
+        let thing = |x, y, z| slot([x, y, z], [0.02, 0.02, 0.02], 0.0);
+        assert!(is_inside(&thing(0.62, 0.0, 0.03), &open_box));
+        assert!(!is_inside(&thing(0.5, 0.1, 0.03), &open_box));
+        assert!(!is_inside(&thing(0.5, 0.0, 0.085), &open_box), "on the rim");
+    }
 
     #[test]
     fn only_the_latest_result_for_each_object_must_still_hold() {

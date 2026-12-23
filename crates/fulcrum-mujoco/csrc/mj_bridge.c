@@ -975,19 +975,33 @@ int fulcrum_mj_list_scene_objects(const FulcrumMj* ctx, FulcrumMjSceneBody* out,
     return n;
 }
 
-int fulcrum_mj_nudge_body(FulcrumMj* ctx, const char* body_name, double x, double y, double z) {
-    int b = mj_name2id(ctx->m, mjOBJ_BODY, body_name);
+/* Put a body somewhere at rest: a free object, or a clamped (mocap) fixture. NULL quat keeps the turn. */
+static int place_body(FulcrumMj* ctx, const char* name, const double pos[3], const double* quat) {
+    const mjModel* m = ctx->m;
+    mjData* d = ctx->d;
+    int b = mj_name2id(m, mjOBJ_BODY, name);
     if (b < 0) return -1;
-    int j = ctx->m->body_jntadr[b];
-    if (j < 0 || ctx->m->jnt_type[j] != mjJNT_FREE) return -2;
-    int qadr = ctx->m->jnt_qposadr[j];
-    int dadr = ctx->m->jnt_dofadr[j];
-    ctx->d->qpos[qadr + 0] = x;
-    ctx->d->qpos[qadr + 1] = y;
-    ctx->d->qpos[qadr + 2] = z;
-    for (int k = 0; k < 6; ++k) ctx->d->qvel[dadr + k] = 0.0;
-    mj_forward(ctx->m, ctx->d);
+    double *p, *q;
+    int j = m->body_jntadr[b];
+    if (m->body_mocapid[b] >= 0) {
+        p = d->mocap_pos + 3 * m->body_mocapid[b];
+        q = d->mocap_quat + 4 * m->body_mocapid[b];
+    } else if (j >= 0 && m->jnt_type[j] == mjJNT_FREE) {
+        p = d->qpos + m->jnt_qposadr[j];
+        q = p + 3;
+        for (int k = 0; k < 6; ++k) d->qvel[m->jnt_dofadr[j] + k] = 0.0;
+    } else {
+        return -2;
+    }
+    for (int k = 0; k < 3; ++k) p[k] = pos[k];
+    for (int k = 0; quat && k < 4; ++k) q[k] = quat[k];
+    mj_forward(m, d);
     return 0;
+}
+
+int fulcrum_mj_nudge_body(FulcrumMj* ctx, const char* body_name, double x, double y, double z) {
+    const double pos[3] = {x, y, z};
+    return place_body(ctx, body_name, pos, NULL);
 }
 
 int fulcrum_mj_nudge_body_pose(
@@ -998,20 +1012,70 @@ int fulcrum_mj_nudge_body_pose(
     double z,
     double yaw_rad
 ) {
+    const double pos[3] = {x, y, z};
+    const double quat[4] = {cos(0.5 * yaw_rad), 0.0, 0.0, sin(0.5 * yaw_rad)};
+    return place_body(ctx, body_name, pos, quat);
+}
+
+/* World pose of any body: position, then quaternion (w first). */
+int fulcrum_mj_body_pose(const FulcrumMj* ctx, const char* body_name, double out[7]) {
     int b = mj_name2id(ctx->m, mjOBJ_BODY, body_name);
     if (b < 0) return -1;
-    int j = ctx->m->body_jntadr[b];
-    if (j < 0 || ctx->m->jnt_type[j] != mjJNT_FREE) return -2;
-    int qadr = ctx->m->jnt_qposadr[j];
-    int dadr = ctx->m->jnt_dofadr[j];
-    ctx->d->qpos[qadr + 0] = x;
-    ctx->d->qpos[qadr + 1] = y;
-    ctx->d->qpos[qadr + 2] = z;
-    ctx->d->qpos[qadr + 3] = cos(0.5 * yaw_rad);
-    ctx->d->qpos[qadr + 4] = 0.0;
-    ctx->d->qpos[qadr + 5] = 0.0;
-    ctx->d->qpos[qadr + 6] = sin(0.5 * yaw_rad);
-    for (int k = 0; k < 6; ++k) ctx->d->qvel[dadr + k] = 0.0;
+    for (int k = 0; k < 3; ++k) out[k] = ctx->d->xpos[3 * b + k];
+    for (int k = 0; k < 4; ++k) out[3 + k] = ctx->d->xquat[4 * b + k];
+    return 0;
+}
+
+/* Sliding friction of a body, which then decides alone in every contact of that body. */
+int fulcrum_mj_set_friction(FulcrumMj* ctx, const char* body_name, double mu) {
+    int b = mj_name2id(ctx->m, mjOBJ_BODY, body_name);
+    if (b < 0) return -1;
+    for (int g = ctx->m->body_geomadr[b], n = ctx->m->body_geomnum[b]; n > 0; ++g, --n) {
+        ctx->m->geom_friction[3 * g] = mu;
+        ctx->m->geom_priority[g] = 1;
+    }
+    return 0;
+}
+
+static int root_body(const mjModel* m, int b);
+
+/* Cloth that this body is a point of, or -1. */
+static int cloth_of(const mjModel* m, int b) {
+    for (int f = 0; f < m->nflex; ++f) {
+        for (int v = m->flex_vertadr[f], n = m->flex_vertnum[f]; n > 0; ++v, --n) {
+            if (m->flex_vertbodyid[v] == b) return f;
+        }
+    }
+    return -1;
+}
+
+/* 1 when any robot arm in the scene touches the body or its children, or the cloth it is a point of. */
+int fulcrum_mj_robot_touches(const FulcrumMj* ctx, const char* body_name) {
+    const mjModel* m = ctx->m;
+    int b = mj_name2id(m, mjOBJ_BODY, body_name);
+    if (b < 0) return -1;
+    int arms[2] = {root_body(m, ctx->ee_body_id), mj_name2id(m, mjOBJ_BODY, "h_link0")};
+    const int cloth = cloth_of(m, b);
+    for (int c = 0; c < ctx->d->ncon; ++c) {
+        const mjContact* k = ctx->d->contact + c;
+        for (int s = 0; s < 2; ++s) {
+            if (k->geom[1 - s] < 0 || k->exclude) continue;
+            int other = root_body(m, m->geom_bodyid[k->geom[1 - s]]);
+            int mine = k->geom[s] >= 0 ? body_is_ancestor_or_self(m, b, m->geom_bodyid[k->geom[s]])
+                                       : (cloth >= 0 && k->flex[s] == cloth);
+            if (mine
+                && (other == arms[0] || (arms[1] >= 0 && other == arms[1]))) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int fulcrum_mj_set_qpos(FulcrumMj* ctx, const double* qpos, int nq) {
+    if (nq != ctx->m->nq) return -1;
+    memcpy(ctx->d->qpos, qpos, (size_t)nq * sizeof(double));
+    memset(ctx->d->qvel, 0, (size_t)ctx->m->nv * sizeof(double));
     mj_forward(ctx->m, ctx->d);
     return 0;
 }
@@ -1060,7 +1124,8 @@ int fulcrum_mj_render_depth_raycast(
     float* out_cx,
     float* out_cy,
     float out_cam_pos[3],
-    float out_cam_rot[9]
+    float out_cam_rot[9],
+    float* out_alpha
 ) {
     if (!ctx || !cam_name || !out_depth || width <= 0 || height <= 0) return -1;
     int cid = mj_name2id(ctx->m, mjOBJ_CAMERA, cam_name);
@@ -1078,10 +1143,12 @@ int fulcrum_mj_render_depth_raycast(
     mjtNum* vecs = (mjtNum*)malloc((size_t)(3 * nray) * sizeof(mjtNum));
     mjtNum* dists = (mjtNum*)malloc((size_t)nray * sizeof(mjtNum));
     float* cos_z = (float*)malloc((size_t)nray * sizeof(float));
-    if (!vecs || !dists || !cos_z) {
+    int* geoms = out_alpha ? (int*)malloc((size_t)nray * sizeof(int)) : NULL;
+    if (!vecs || !dists || !cos_z || (out_alpha && !geoms)) {
         free(vecs);
         free(dists);
         free(cos_z);
+        free(geoms);
         return -3;
     }
 
@@ -1106,7 +1173,16 @@ int fulcrum_mj_render_depth_raycast(
     // Exclude the body the camera is mounted on (so e.g. `wrist_cam` never self-occludes on `hand`).
     const mjtByte geomgroup[6] = {1, 1, 0, 1, 0, 0};
     int bodyexclude = (ctx->m->cam_bodyid[cid] > 0) ? ctx->m->cam_bodyid[cid] : -1;
-    mj_multiRay(ctx->m, ctx->d, cpos, vecs, geomgroup, 1, bodyexclude, NULL, dists, NULL, nray, 2.5);
+    mj_multiRay(ctx->m, ctx->d, cpos, vecs, geomgroup, 1, bodyexclude, geoms, dists, NULL, nray, 2.5);
+    // The ray caster above does not know cloth.
+    for (int f = 0; f < ctx->m->nflex; ++f) {
+        for (int i = 0; i < nray; ++i) {
+            mjtNum r = mj_rayFlex(ctx->m, ctx->d, 0, 0, 0, 1, 0, f, cpos, vecs + 3 * i, NULL, NULL);
+            if (r < 0 || (dists[i] >= 0 && r >= dists[i])) continue;
+            dists[i] = r;
+            if (geoms) geoms[i] = -1;
+        }
+    }
 
     for (int i = 0; i < nray; ++i) {
         if (dists[i] > 0.04) {
@@ -1114,11 +1190,14 @@ int fulcrum_mj_render_depth_raycast(
         } else {
             out_depth[i] = 0.0f;
         }
+        // Opacity of the surface: real depth cameras fail on see-through things.
+        if (out_alpha) out_alpha[i] = geoms[i] >= 0 ? ctx->m->geom_rgba[4 * geoms[i] + 3] : 1.0f;
     }
 
     free(vecs);
     free(dists);
     free(cos_z);
+    free(geoms);
 
     if (out_fx) *out_fx = (float)fx;
     if (out_fy) *out_fy = (float)fy;
@@ -1136,13 +1215,14 @@ int fulcrum_mj_render_depth_raycast(
 }
 
 /* Put a named joint at `q` at rest and make its same-named position actuator (`act_name`) hold it there. */
+/* Set a joint and, unless act_name is NULL, the target of its motor. */
 int fulcrum_mj_place_joint(FulcrumMj* ctx, const char* joint_name, const char* act_name, double q) {
     int j = mj_name2id(ctx->m, mjOBJ_JOINT, joint_name);
-    int a = mj_name2id(ctx->m, mjOBJ_ACTUATOR, act_name);
-    if (j < 0 || a < 0) return -1;
+    int a = act_name ? mj_name2id(ctx->m, mjOBJ_ACTUATOR, act_name) : -1;
+    if (j < 0 || (act_name && a < 0)) return -1;
     ctx->d->qpos[ctx->m->jnt_qposadr[j]] = q;
     ctx->d->qvel[ctx->m->jnt_dofadr[j]] = 0.0;
-    ctx->d->ctrl[a] = q;
+    if (a >= 0) ctx->d->ctrl[a] = q;
     mj_forward(ctx->m, ctx->d);
     return 0;
 }
@@ -1153,6 +1233,12 @@ int fulcrum_mj_set_target(FulcrumMj* ctx, const char* act_name, double value) {
     if (a < 0) return -1;
     ctx->d->ctrl[a] = value;
     return 0;
+}
+
+/* Whole joint state, for exact replay. Returns nq. */
+int fulcrum_mj_get_qpos(const FulcrumMj* ctx, double* out, int max_count) {
+    for (int i = 0; i < ctx->m->nq && i < max_count; ++i) out[i] = ctx->d->qpos[i];
+    return ctx->m->nq;
 }
 
 double fulcrum_mj_get_joint_qvel(const FulcrumMj* ctx, const char* joint_name) {

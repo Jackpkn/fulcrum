@@ -4,12 +4,13 @@
 //! through the shared world memory (an extra depth view, plus the helper's own body as an obstacle).
 
 use crate::backend::{MujocoBackend, held_ball, workspace_grid};
+use crate::depth_sensor::misplace;
 use fulcrum_control::RobotBackend;
 use fulcrum_control::helper_view::{Blocker, HelperArm, HelperState, Interest, KeepOut};
 use fulcrum_memory::{VisibilityGrid, WorldMemory};
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{RobotSpec, VisibilityState};
-use nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use nalgebra::{Matrix3, Vector3};
 use std::f64::consts::{FRAC_PI_4, SQRT_2};
 use std::sync::Mutex;
 
@@ -31,6 +32,14 @@ const GOAL_RADIUS_M: f64 = 0.10;
 const HIDDEN_SAMPLES: usize = 60;
 const BODY_POINT_STEP_M: f32 = 0.016;
 const BODY_NEAR_M: f32 = 0.45; // helper surface this near to the working arm is put in its obstacle map
+
+/// Where a second Panda stands. Without a gripper motor its fingers stay closed.
+#[derive(Debug, Clone, Copy)]
+pub struct SecondArm {
+    pub base: [f64; 2],
+    pub yaw_rad: f64,
+    pub gripper: bool,
+}
 
 /// Placement and behaviour of the helper arm.
 #[derive(Debug, Clone)]
@@ -114,7 +123,7 @@ fn motor(i: usize) -> String {
 }
 
 /// Copy the Panda of `xml` to the helper's base, with gravity compensation and position motors.
-pub(crate) fn with_second_panda(xml: &str, base: [f64; 2], yaw: f64) -> Result<String, String> {
+pub(crate) fn with_second_panda(xml: &str, setup: SecondArm) -> Result<String, String> {
     let start = xml
         .find("<body name=\"link0\"")
         .ok_or("no Panda in the scene to copy")?;
@@ -133,21 +142,23 @@ pub(crate) fn with_second_panda(xml: &str, base: [f64; 2], yaw: f64) -> Result<S
             }
         }
     };
-    let (s, c) = (0.5 * yaw).sin_cos();
-    let arm = xml[start..end]
+    let (s, c) = (0.5 * setup.yaw_rad).sin_cos();
+    let mut arm = xml[start..end]
         .replace("name=\"", &format!("name=\"{PREFIX}"))
         .replace("<body ", "<body gravcomp=\"1\" ")
-        // The closed fingers are not used; a stiff spring holds them.
-        .replace("class=\"finger\"/>", "class=\"finger\" stiffness=\"900\"/>")
         .replacen(
             "pos=\"0 0 0\"",
             &format!(
                 "pos=\"{:.4} {:.4} 0\" quat=\"{c:.6} 0 0 {s:.6}\"",
-                base[0], base[1]
+                setup.base[0], setup.base[1]
             ),
             1,
         );
-    let motors: String = (0..7)
+    if !setup.gripper {
+        // The closed fingers are not used; a stiff spring holds them.
+        arm = arm.replace("class=\"finger\"/>", "class=\"finger\" stiffness=\"900\"/>");
+    }
+    let mut motors: String = (0..7)
         .map(|i| {
             let (kp, kv, f) = if i < 4 { (4000, 110, 87) } else { (1200, 24, 12) };
             format!(
@@ -162,7 +173,25 @@ pub(crate) fn with_second_panda(xml: &str, base: [f64; 2], yaw: f64) -> Result<S
     out.push('\n');
     out.push_str(&arm);
     out.push_str(&xml[end..]);
+    if setup.gripper {
+        motors.push_str(&format!(
+            "    <position name=\"{PREFIX}grip\" joint=\"{PREFIX}finger_joint1\" kp=\"650\" kv=\"28\" ctrlrange=\"0 0.04\" forcerange=\"-80 80\"/>\n"
+        ));
+        let couple = format!(
+            "    <joint joint1=\"{PREFIX}finger_joint1\" joint2=\"{PREFIX}finger_joint2\" polycoef=\"0 1 0 0 0\"/>\n"
+        );
+        out = out.replacen("  </equality>", &format!("{couple}  </equality>"), 1);
+    }
     Ok(out.replacen("  </actuator>", &format!("{motors}  </actuator>"), 1))
+}
+
+/// Put the second arm at rest with an open hand.
+pub(crate) fn park_second_arm(mj: &mut MujocoBackend, home: &[f64]) -> Result<(), String> {
+    for (i, &q) in home.iter().enumerate() {
+        mj.place_joint(&joint(i), &motor(i), q)?;
+    }
+    mj.set_target(&format!("{PREFIX}grip"), 0.04);
+    Ok(())
 }
 
 impl Helper {
@@ -293,15 +322,7 @@ impl Helper {
             .iter_mut()
             .filter(|d| **d < 0.125)
             .for_each(|d| *d = 0.0);
-        let (shift, turn) = self.setup.calibration_error;
-        let rot = UnitQuaternion::from_scaled_axis(Vector3::from(turn)).to_rotation_matrix()
-            * Matrix3::from_row_slice(&cam.cam_rot.map(f64::from));
-        for r in 0..3 {
-            cam.cam_pos[r] += shift[r] as f32;
-            for c in 0..3 {
-                cam.cam_rot[3 * r + c] = rot[(r, c)] as f32;
-            }
-        }
+        misplace(&mut cam, self.setup.calibration_error);
         Some((depth, cam))
     }
 

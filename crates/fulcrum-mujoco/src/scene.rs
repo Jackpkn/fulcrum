@@ -129,6 +129,36 @@ fn build_objects_xml(objects: &[SceneObjectSpec], yaws_rad: &[f64]) -> String {
     obj_xml
 }
 
+/// MJCF pieces added to the Panda workcell. Every piece is plain XML for its section.
+#[derive(Clone, Debug, Default)]
+pub struct SceneParts {
+    pub bodies: String,
+    pub constraints: String,
+    pub actuators: String,
+}
+
+impl SceneParts {
+    pub fn add_objects(&mut self, objects: &[SceneObjectSpec], yaws_rad: &[f64]) {
+        self.bodies.push_str(&build_objects_xml(objects, yaws_rad));
+    }
+
+    pub(crate) fn panda_xml(&self, dt_s: f64) -> Result<String, String> {
+        let dir = panda_mesh_dir().ok_or("the Panda meshes are missing")?;
+        let xml = build_franka_panda_xml(&dir.to_string_lossy(), &self.bodies, dt_s);
+        Ok(xml
+            .replacen(
+                "  </equality>",
+                &format!("{}  </equality>", self.constraints),
+                1,
+            )
+            .replacen(
+                "  </actuator>",
+                &format!("{}  </actuator>", self.actuators),
+                1,
+            ))
+    }
+}
+
 pub fn build_workcell_xml(objects: &[SceneObjectSpec], dt_s: f64) -> String {
     build_workcell_xml_full(
         RobotPreset::FrankaPanda,
