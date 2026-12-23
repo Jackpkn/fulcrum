@@ -55,8 +55,9 @@ pub struct WorldMemory {
     pub clusters: Vec<UnlabeledCluster>,
     /// Known-free / occluded-shadow memory (active when calibrated depth cameras feed perception).
     pub visibility: Option<VisibilityGrid>,
-    /// Objects no camera could see through in the current frames (see `note_views`).
-    maybe_hidden: Vec<ObjectKey>,
+    /// Objects no camera could see through in the current frames; `None` if the frames are unknown
+    /// (see `note_views`).
+    maybe_hidden: Option<Vec<ObjectKey>>,
     /// Simulation/wall timestamp (ns) of the latest perception tick.
     pub last_tick_ns: u64,
     cluster_rgbs: Vec<Option<[f32; 3]>>,
@@ -75,7 +76,7 @@ impl WorldMemory {
             tracker: LiveDisturbanceTracker::new(4),
             clusters: Vec::with_capacity(MAX_CLUSTERS),
             visibility: None,
-            maybe_hidden: Vec::new(),
+            maybe_hidden: None,
             last_tick_ns: 0,
             cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),
             next_cluster_id: 1,
@@ -85,13 +86,14 @@ impl WorldMemory {
     /// Tell the next `tick` what the cameras measured, so an object that is merely out of sight is
     /// not mistaken for one that left. Without this, unseen objects are treated as gone.
     pub fn note_views(&mut self, frames: &[(Vec<f32>, DepthCameraSpec)]) {
-        self.maybe_hidden = self
+        let hidden = self
             .objects
             .active_slots()
             .iter()
             .filter(|s| visibility::may_be_hidden(s, frames, self.cfg.tracking_sigma_m))
             .map(|s| s.key)
             .collect();
+        self.maybe_hidden = Some(hidden);
     }
 
     /// Run one 60–200 Hz System 2 update: re-track human disturbances (position & orientation),
@@ -112,7 +114,7 @@ impl WorldMemory {
             &mut self.objects,
             &mut self.deltas,
             &self.cfg,
-            &std::mem::take(&mut self.maybe_hidden),
+            self.maybe_hidden.take().as_deref(),
             now_ns,
         );
         self.sync_clusters(observed);
@@ -574,5 +576,52 @@ mod tests {
             "blue_can should re-lock to -0.22, got {:?}",
             b_slot.pos_world
         );
+    }
+
+    /// A can moved 5.5 cm by a person still leaves a few of its points in its old place.
+    fn can_after_a_short_move(hidden: bool) -> f32 {
+        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.001, 0.002, 0.024, 400_000_000)
+            .expect("cfg");
+        let mut mem = WorldMemory::new(cfg);
+        let key = mem
+            .objects
+            .upsert_object(
+                "can",
+                1,
+                [0.58, -0.280, 0.040],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.026, 0.029, 0.043],
+                MaterialClass::Metal,
+                0.0,
+                0.35,
+                false,
+                0,
+            )
+            .expect("slot");
+        let mut cloud = PointCloudSoA::with_capacity(2048);
+        for a in 0..60 {
+            for z in 1..10 {
+                let (s, c) = (a as f32 * 0.10472).sin_cos();
+                cloud.push([0.576 + 0.026 * c, -0.224 + 0.028 * s, 0.008 * z as f32]);
+            }
+        }
+        let seen = ObservedCluster {
+            centroid: [0.576, -0.224, 0.040],
+            half_extents: [0.026, 0.026, 0.040],
+            quat: None,
+            point_count: cloud.len() as u32,
+            mean_rgb: None,
+        };
+        for tick in 1..4u64 {
+            mem.maybe_hidden = Some(if hidden { vec![key] } else { Vec::new() });
+            mem.tick(&cloud, &[seen], tick * 16_000_000, None);
+        }
+        mem.objects.get(key).expect("slot").pos_world[1]
+    }
+
+    #[test]
+    fn stray_points_do_not_hold_an_object_in_a_place_seen_empty() {
+        assert!((can_after_a_short_move(false) + 0.224).abs() < 0.002);
+        assert!((can_after_a_short_move(true) + 0.280).abs() < 0.002);
     }
 }

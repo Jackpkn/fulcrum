@@ -150,9 +150,12 @@ impl LiveDisturbanceTracker {
         registry: &mut ObjectRegistry,
         deltas: &mut EpisodicDeltaLog,
         cfg: &SpatialConfig,
-        maybe_hidden: &[ObjectKey],
+        maybe_hidden: Option<&[ObjectKey]>,
         now_ns: u64,
     ) -> Vec<(ObjectKey, [f32; 3])> {
+        // Without frames nothing is known about the view: neither "hidden" nor "seen empty".
+        let views_known = maybe_hidden.is_some();
+        let maybe_hidden = maybe_hidden.unwrap_or(&[]);
         let mut relocated = Vec::new();
         let pad = cfg.voxel_size_m;
         let n_slots = registry.active_slots().len();
@@ -208,7 +211,15 @@ impl LiveDisturbanceTracker {
                         // Points still fill the old place, so a far fragment is something else.
                         let pos = partial::covering_position(slot, &c, cloud, &known);
                         let jump = (pos[0] - prev[0]).hypot(pos[1] - prev[1]);
-                        used_cluster[ci] = jump < slot.half_extents[0].max(slot.half_extents[1]);
+                        let near = jump < slot.half_extents[0].max(slot.half_extents[1]);
+                        if !near && views_known && !maybe_hidden.contains(&slot.key) {
+                            // The camera sees the old place empty: the few points left in it belong
+                            // to whatever stands beside it, perhaps this very object.
+                            slot.visibility = VisibilityState::MovedUnconfirmed as u8;
+                            missing_indices.push(i);
+                            continue;
+                        }
+                        used_cluster[ci] = near;
                         // A correction below the depth resolution is noise, not motion.
                         if used_cluster[ci] && jump > cfg.voxel_size_m {
                             slot.vel_world = smooth_velocity(slot.vel_world, prev, pos, dt_s);
@@ -306,8 +317,10 @@ impl LiveDisturbanceTracker {
                     slot.half_extents = known;
                 }
                 if eliminated {
-                    // Either view may have left out an edge, and neither can add one.
-                    slot.half_extents = [0, 1, 2].map(|k| known[k].max(c.half_extents[k]));
+                    // Either view may have left out a side edge, and neither can add one. The top is
+                    // seen from above in any view, so the height is already right.
+                    let [x, y, _] = c.half_extents;
+                    slot.half_extents = [known[0].max(x), known[1].max(y), known[2]];
                 } else if (c.half_extents[2] - slot.half_extents[2]).abs()
                     > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
                 {

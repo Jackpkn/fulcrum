@@ -162,13 +162,17 @@ pub fn execute_pick_with_rot(
     } else {
         (base_rot, Vector3::zeros())
     };
-    let (rim_offset_xy, grasp_pos, pre_pos) =
-        (rim_offset_xy + side, grasp_pos + side, pre_pos + side);
+    let (rim_offset_xy, grasp_pos, pre_pos) = (
+        rim_offset_xy + Vector3::new(side.x, side.y, 0.0),
+        grasp_pos + side,
+        pre_pos + side,
+    );
 
     // If default grasp yaw clips a neighbor with open fingers, try a 90° wrist-yaw grasp
     // (still strictly swept-CCD verified — zero unsafe fallback!).
     let yaw90_rot =
         crate::skills::rotate_around_axis(base_rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
+    let yaw90_rot = roomier_half_turn(ctx, backend, grasp_pos, yaw90_rot);
     let alt_width = (2.0 * slot.half_extents[0].max(slot.half_extents[1])) as f64;
     // Callers that mandate a wrist frame (e.g. flips that need the palm aligned with the flip axis)
     // disable the antipodal yaw alternatives.
@@ -218,7 +222,7 @@ pub fn execute_pick_with_rot(
             Vector3::new(
                 rim_offset_xy.x,
                 rim_offset_xy.y,
-                slot.half_extents[2] as f64 + approach_clear,
+                slot.half_extents[2] as f64 + approach_clear + side.z,
             ),
         )),
         false,
@@ -245,6 +249,7 @@ pub fn execute_pick_with_rot(
         (live_slot.pos_world[2] as f64 + skill.local_grasp_offset[2] as f64)
             .max(live_top_z - max_insert)
             .max(min_safe_ee_z)
+            + side.z
     };
     let live_grasp = Vector3::new(
         (live_slot.pos_world[0] + skill.local_grasp_offset[0]) as f64 + rim_offset_xy.x,
@@ -442,12 +447,61 @@ pub fn execute_pick_with_rot(
 }
 
 /// Largest share of the object's half-size, and distance (m), the fingers may grip off-center.
-const MAX_SIDE_SHARE: f64 = 0.45;
+const MAX_SIDE_SHARE: f64 = 0.5;
 const MAX_SIDE_M: f64 = 0.011;
 
-/// Wrist frame and sideways shift for a top grasp next to a neighbour. The centered grasp is kept
-/// when the hand fits there. Otherwise the fingers move along the faces they squeeze, or turn a
-/// quarter, to wherever the certified clearance is largest.
+/// Heights above the usual grasp tried when the hand does not fit lower down (m).
+const RAISES_M: [f64; 3] = [0.0, 0.010, 0.020];
+/// The grasp point stays at least this far below the object's top (m).
+const MIN_GRIP_DEPTH_M: f64 = 0.008;
+/// Joint room (rad) below which the wrist takes the equivalent half-turned grasp if that has more.
+const TIGHT_JOINT_RAD: f64 = 0.15;
+
+/// Smallest distance of any joint to its limits at the pose, or `None` if it cannot be reached.
+fn joint_room(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    pos: Vector3<f64>,
+    rot: nalgebra::Matrix3<f64>,
+) -> Option<f64> {
+    let tol = ctx.cfg.spatial.safety_clearance_m as f64 * 0.5;
+    let rot_tol = ctx.cfg.motion.ik_rot_tol_rad;
+    let q0 = backend.state().q;
+    let q = ctx
+        .planner
+        .solve_target_config(backend, &q0, pos, rot, tol, rot_tol)
+        .ok()?;
+    let spec = backend.spec();
+    let room = q
+        .iter()
+        .zip(spec.q_min.iter().zip(&spec.q_max))
+        .map(|(q, (lo, hi))| (q - lo).min(hi - q));
+    Some(room.fold(f64::INFINITY, f64::min))
+}
+
+/// Two jaws grip the same after half a turn of the wrist. Take that turn when `rot` would hold a
+/// joint against its stop, where the arm cannot follow its path.
+fn roomier_half_turn(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    pos: Vector3<f64>,
+    rot: nalgebra::Matrix3<f64>,
+) -> nalgebra::Matrix3<f64> {
+    let room = joint_room(ctx, backend, pos, rot);
+    if room.is_some_and(|r| r >= TIGHT_JOINT_RAD) {
+        return rot;
+    }
+    let turned = crate::skills::rotate_around_axis(rot, Vector3::z(), std::f64::consts::PI);
+    if joint_room(ctx, backend, pos, turned) > room {
+        turned
+    } else {
+        rot
+    }
+}
+
+/// Wrist frame and shift for a top grasp next to a neighbour. The usual centered grasp is kept when
+/// the hand fits there. Otherwise the fingers move along the faces they squeeze, turn a quarter, or
+/// grip higher, to wherever the certified clearance is largest. The lowest height that fits wins.
 pub fn clear_grasp(
     ctx: &mut SkillContext<'_>,
     backend: &dyn RobotBackend,
@@ -461,29 +515,39 @@ pub fn clear_grasp(
         slot.half_extents[0].max(slot.half_extents[1]) as f64,
     );
     // `rot` closes the jaws across the narrow side, so the faces it squeezes run along the wide one.
+    let rot = roomier_half_turn(ctx, backend, grasp_pos, rot);
     let mut frames = vec![(rot, b)];
     if 2.0 * b <= ctx.cfg.robot.gripper_max_width_m {
-        frames.push((quarter, a));
+        frames.push((roomier_half_turn(ctx, backend, grasp_pos, quarter), a));
     }
     let contact = [slot.key];
     let mut margin =
-        |rot, side| ctx.grasp_clearance_margin(backend, grasp_pos + side, rot, &contact);
+        |rot, shift| ctx.grasp_clearance_margin(backend, grasp_pos + shift, rot, &contact);
     let centered = frames
         .iter()
         .find(|&&(r, _)| margin(r, Vector3::zeros()) >= 0.0);
     if let Some(&(r, _)) = centered {
         return (r, Vector3::zeros());
     }
-    let shifted = frames.into_iter().flat_map(|(r, along)| {
-        let m = (MAX_SIDE_SHARE * along).min(MAX_SIDE_M);
-        // Jaws open along the hand's y axis; its x axis runs along the squeezed faces.
-        [-m, -0.5 * m, 0.5 * m, m].map(|s| (r, r.column(0) * s))
-    });
-    shifted
-        .map(|(r, side)| (margin(r, side), r, side))
-        .filter(|(m, _, _)| *m >= 0.0)
-        .max_by(|x, y| x.0.total_cmp(&y.0))
-        .map_or((rot, Vector3::zeros()), |(_, r, side)| (r, side))
+    let top_z = (slot.pos_world[2] + slot.half_extents[2]) as f64;
+    let max_raise = (top_z - MIN_GRIP_DEPTH_M - grasp_pos.z).max(0.0);
+    for up in RAISES_M.map(|u| u.min(max_raise)) {
+        let best = frames
+            .iter()
+            .flat_map(|&(r, along)| {
+                let m = (MAX_SIDE_SHARE * along).min(MAX_SIDE_M);
+                // Jaws open along the hand's y axis; its x axis runs along the squeezed faces.
+                [0.0, -m, -0.5 * m, 0.5 * m, m]
+                    .map(|s| (r, r.column(0) * s + Vector3::new(0.0, 0.0, up)))
+            })
+            .map(|(r, shift)| (margin(r, shift), r, shift))
+            .filter(|(m, _, _)| *m >= 0.0)
+            .max_by(|x, y| x.0.total_cmp(&y.0));
+        if let Some((_, r, shift)) = best {
+            return (r, shift);
+        }
+    }
+    (rot, Vector3::zeros())
 }
 
 /// Largest height error (m) between an object's underside and the top it rests on.

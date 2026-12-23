@@ -1,5 +1,33 @@
 # Current experiment
 
+## Ten-step task: the last four failures · branch physics/long-task
+
+Layouts 338, 340, 344 and 345 still failed at 5480996. The code was frozen before scoring, and both
+versions ran the same unseen layouts once (simulated Panda, fixed plan, no VLM):
+
+| Unseen seeds 361-400, check and repair | Finished correctly | Said done, but wrong |
+|---|---:|---:|
+| 5480996 | 37/40 | 2 |
+| Now | **40/40** | 0 |
+
+Now better on 379, 385 and 387, worse on none. 40/40 still allows a true failure rate of up to about
+7% (95% bound). The four debugged layouts and 201-400 are now all seen.
+
+- 338, wrong "done": when a covering view needs a jump of half the object or more and a camera sees
+  its old place empty, the object is searched for again instead of being stretched to fit
+  (`tracker.rs`). Elimination no longer grows a height.
+- 344, 345: joint 7 ended at its stop. `pick.rs` takes the half turn with more joint room.
+- 340: beside a neighbour the hand also tries grips up to 20 mm higher.
+- Speed, an older bug: points seen as a thin line made the neighbour search in `segment.rs` scan
+  without limit and stalled perception for minutes. The ring search now stops after 6 rings and
+  scans the points once. Slow runs went from up to 484 s to about 80 s of computer time.
+
+Regressions are unchanged: zoo 14/18, disturbance 24/32, push 18/20 and heading 11/20, held-out pushes
+29/32 and heading 22/32, safety certification passes, MCP 5/6 (the same test fails).
+
+Open: one fixed plan, one arm, rigid objects, simulation only. The 4 s blocked-view assumption below
+must be solved before real hardware. Next: LIBERO on branch physics/libero. Use seeds 401+ here.
+
 ## Ten-step task: getting unstuck · branch physics/long-task
 
 Same task as below. The 8 of 20 layouts that still failed were traced to these causes and fixed:

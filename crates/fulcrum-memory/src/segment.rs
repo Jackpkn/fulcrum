@@ -263,6 +263,10 @@ fn support_under(bodies: &[Pts], i: usize, support_z: f32, radius: f32) -> f32 {
 
 /// Which of several point sets holds the point nearest a query: a hash grid of labelled points searched in
 /// growing rings (exact: stops once no unsearched cell can hold a closer point).
+/// Rings of cells searched before comparing against every point instead. Points seen as a thin line
+/// give tiny cells, and the number of cells in a ring search grows with the cube of its radius.
+const MAX_RINGS: i32 = 6;
+
 struct NearestPart {
     grid: CellMap<(i32, i32, i32), Vec<([f32; 3], usize)>>,
     cell: f32,
@@ -299,7 +303,7 @@ impl NearestPart {
     fn nearest(&self, q: &[f32; 3]) -> usize {
         let (kx, ky, kz) = Self::key(q, self.cell);
         let (mut best, mut best_d2) = (0usize, f32::MAX);
-        for r in 0..=self.rings {
+        for r in 0..=self.rings.min(MAX_RINGS) {
             for dx in -r..=r {
                 for dy in -r..=r {
                     for dz in -r..=r {
@@ -324,7 +328,15 @@ impl NearestPart {
             }
             // Cells outside ring r are at least r cells away.
             if best_d2 <= (r as f32 * self.cell).powi(2) {
-                break;
+                return best;
+            }
+        }
+        if self.rings > MAX_RINGS {
+            for (p, label) in self.grid.values().flatten() {
+                let d2 = dist2(p, q);
+                if d2 < best_d2 {
+                    (best, best_d2) = (*label, d2);
+                }
             }
         }
         best
@@ -336,7 +348,7 @@ impl NearestPart {
     fn nearest_other_dist(&self, q: &[f32; 3]) -> f32 {
         let (kx, ky, kz) = Self::key(q, self.cell);
         let mut best = f32::MAX;
-        for r in 0..=self.rings {
+        for r in 0..=self.rings.min(MAX_RINGS) {
             for dx in -r..=r {
                 for dy in -r..=r {
                     for dz in -r..=r {
@@ -360,11 +372,23 @@ impl NearestPart {
                 }
             }
             if best <= (r as f32 * self.cell).powi(2) {
-                break;
+                return best.sqrt();
+            }
+        }
+        if self.rings > MAX_RINGS {
+            for (p, _) in self.grid.values().flatten() {
+                let d2 = dist2(p, q);
+                if d2 > 0.0 && d2 < best {
+                    best = d2;
+                }
             }
         }
         if best == f32::MAX { 0.0 } else { best.sqrt() }
     }
+}
+
+fn dist2(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum()
 }
 
 fn point_key(p: &[f32; 3]) -> [u32; 3] {
@@ -684,6 +708,18 @@ mod tests {
         let h = 0.003;
         let pts = grid_patch(0.0, 0.0, 0.1, 60, 60, h);
         assert!((spacing_m(&pts) - h).abs() < 1e-4);
+    }
+
+    #[test]
+    fn points_seen_as_a_thin_line_are_measured_quickly_and_exactly() {
+        let pts: Pts = (0..40).map(|i| [0.01 * i as f32, 0.2, 0.05]).collect();
+        let t = std::time::Instant::now();
+        assert!((spacing_m(&pts) - 0.01).abs() < 1e-4);
+        let halves = [pts[..20].to_vec(), pts[20..].to_vec()];
+        let grid = NearestPart::new(&halves, 1e-4);
+        assert_eq!(grid.nearest(&[0.05, 0.25, 0.05]), 0);
+        assert_eq!(grid.nearest(&[0.35, 0.25, 0.05]), 1);
+        assert!(t.elapsed().as_millis() < 200, "{:?}", t.elapsed());
     }
 
     #[test]
