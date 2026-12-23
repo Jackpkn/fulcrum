@@ -1,0 +1,756 @@
+{
+ "layouts": "421-440",
+ "binary_sha256": "6416f2e58b825686",
+ "rows": {
+  "one_arm_front_camera": {
+   "421": {
+    "success": false,
+    "steps": 1,
+    "faults": "4:InvalidTarget 4:InvalidTarget 2:undone 2:SweptCollision 2:undone 2:SweptCollision 2:undone 2:SweptCollision 2:undone 2:SweptCollision 2:undone"
+   },
+   "422": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:InvalidTarget 4:SweptCollision 2:undone 4:InvalidTarget 4:InvalidTarget"
+   },
+   "423": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:SweptCollision 4:InvalidTarget 4:InvalidTarget 4:SweptCollision"
+   },
+   "424": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:ForceLimitExceeded 4:TrackingLost 2:undone 4:TrackingLost 4:TrackingLost"
+   },
+   "425": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 4:undone 5:undone"
+   },
+   "426": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:InvalidTarget 4:InvalidTarget 4:SweptCollision 2:undone 4:SweptCollision"
+   },
+   "427": {
+    "success": true,
+    "steps": 10,
+    "faults": ""
+   },
+   "428": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:InvalidTarget 2:undone 4:ForceLimitExceeded 4:InvalidTarget 4:InvalidTarget"
+   },
+   "429": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:InvalidTarget 2:undone 4:InvalidTarget 4:InvalidTarget 4:InvalidTarget"
+   },
+   "430": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:InvalidTarget 2:undone 4:InvalidTarget 3:undone 4:InvalidTarget 4:InvalidTarget"
+   },
+   "431": {
+    "success": true,
+    "steps": 10,
+    "faults": "4:undone 5:undone 3:undone"
+   },
+   "432": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:TrackingLost 3:BlockedBy 4:undone 5:undone"
+   },
+   "433": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:TrackingLost 4:TrackingLost 4:TrackingLost 4:TrackingLost"
+   },
+   "434": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone"
+   },
+   "435": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:InvalidTarget 4:InvalidTarget 3:undone 4:InvalidTarget 4:InvalidTarget"
+   },
+   "436": {
+    "success": true,
+    "steps": 10,
+    "faults": "6:undone"
+   },
+   "437": {
+    "success": false,
+    "steps": 3,
+    "faults": "3:BlockedBy 2:undone 4:InvalidTarget 2:undone 4:SweptCollision 4:InvalidTarget 4:InvalidTarget"
+   },
+   "438": {
+    "success": false,
+    "steps": 3,
+    "faults": "3:BlockedBy 3:BlockedBy 4:InvalidTarget 4:InvalidTarget 2:undone 4:InvalidTarget 4:InvalidTarget"
+   },
+   "439": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone 6:undone"
+   },
+   "440": {
+    "success": true,
+    "steps": 10,
+    "faults": ""
+   }
+  },
+  "helper_holds": {
+   "421": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone 6:undone",
+    "min_gap_m": 0.239,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "422": {
+    "success": true,
+    "steps": 10,
+    "faults": "4:BlockedBy 9:ForceLimitExceeded",
+    "min_gap_m": 0.279,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "423": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.275,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "424": {
+    "success": true,
+    "steps": 10,
+    "faults": "5:SweptCollision 5:SweptCollision 5:SweptCollision 3:undone",
+    "min_gap_m": 0.251,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "425": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone",
+    "min_gap_m": 0.267,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "426": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.276,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "427": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.279,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "428": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 3:undone",
+    "min_gap_m": 0.245,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "429": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 1:undone 6:undone",
+    "min_gap_m": 0.246,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "430": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone",
+    "min_gap_m": 0.276,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "431": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.27,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "432": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone",
+    "min_gap_m": 0.274,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "433": {
+    "success": true,
+    "steps": 10,
+    "faults": "7:undone",
+    "min_gap_m": 0.268,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "434": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone",
+    "min_gap_m": 0.239,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "435": {
+    "success": true,
+    "steps": 10,
+    "faults": "4:BlockedBy 4:BlockedBy",
+    "min_gap_m": 0.254,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "436": {
+    "success": false,
+    "steps": 4,
+    "faults": "5:TrackingLost 5:TrackingLost 5:TrackingLost 5:TrackingLost",
+    "min_gap_m": 0.291,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "437": {
+    "success": true,
+    "steps": 10,
+    "faults": "6:undone 9:InvalidTarget",
+    "min_gap_m": 0.275,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "438": {
+    "success": false,
+    "steps": 4,
+    "faults": "5:TrackingLost 5:TrackingLost 5:TrackingLost 5:TrackingLost",
+    "min_gap_m": 0.282,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "439": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone 3:undone",
+    "min_gap_m": 0.243,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   },
+   "440": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.263,
+    "moves": 0,
+    "yields": 0,
+    "steady": 1.0
+   }
+  },
+  "helper_follows": {
+   "421": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone 6:undone",
+    "min_gap_m": 0.257,
+    "moves": 12,
+    "yields": 0,
+    "steady": 0.68
+   },
+   "422": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy 9:SweptCollision",
+    "min_gap_m": 0.321,
+    "moves": 10,
+    "yields": 0,
+    "steady": 0.81
+   },
+   "423": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.309,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.67
+   },
+   "424": {
+    "success": true,
+    "steps": 10,
+    "faults": "6:undone 9:undone",
+    "min_gap_m": 0.305,
+    "moves": 11,
+    "yields": 0,
+    "steady": 0.8
+   },
+   "425": {
+    "success": false,
+    "steps": 4,
+    "faults": "2:undone 5:SweptCollision 3:undone 5:SweptCollision 5:SweptCollision 5:SweptCollision",
+    "min_gap_m": 0.296,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.8
+   },
+   "426": {
+    "success": true,
+    "steps": 10,
+    "faults": "6:undone",
+    "min_gap_m": 0.275,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.72
+   },
+   "427": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.314,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.75
+   },
+   "428": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 6:undone",
+    "min_gap_m": 0.268,
+    "moves": 10,
+    "yields": 0,
+    "steady": 0.83
+   },
+   "429": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 6:undone",
+    "min_gap_m": 0.278,
+    "moves": 11,
+    "yields": 0,
+    "steady": 0.71
+   },
+   "430": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone",
+    "min_gap_m": 0.254,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.59
+   },
+   "431": {
+    "success": false,
+    "steps": 5,
+    "faults": "3:BlockedBy 6:ForceLimitExceeded 6:SweptCollision 6:SweptCollision 6:SweptCollision",
+    "min_gap_m": 0.304,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.78
+   },
+   "432": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.318,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.6
+   },
+   "433": {
+    "success": true,
+    "steps": 10,
+    "faults": "7:undone",
+    "min_gap_m": 0.303,
+    "moves": 7,
+    "yields": 0,
+    "steady": 0.71
+   },
+   "434": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone",
+    "min_gap_m": 0.26,
+    "moves": 10,
+    "yields": 0,
+    "steady": 0.68
+   },
+   "435": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:BlockedBy 4:BlockedBy 4:BlockedBy 4:BlockedBy",
+    "min_gap_m": 0.275,
+    "moves": 3,
+    "yields": 0,
+    "steady": 0.74
+   },
+   "436": {
+    "success": true,
+    "steps": 10,
+    "faults": "7:undone",
+    "min_gap_m": 0.282,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.84
+   },
+   "437": {
+    "success": true,
+    "steps": 10,
+    "faults": "6:undone 9:SweptCollision",
+    "min_gap_m": 0.31,
+    "moves": 10,
+    "yields": 0,
+    "steady": 0.69
+   },
+   "438": {
+    "success": false,
+    "steps": 4,
+    "faults": "5:TrackingLost 5:TrackingLost 5:TrackingLost 5:TrackingLost",
+    "min_gap_m": 0.315,
+    "moves": 7,
+    "yields": 0,
+    "steady": 0.68
+   },
+   "439": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone",
+    "min_gap_m": 0.259,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.64
+   },
+   "440": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.322,
+    "moves": 10,
+    "yields": 0,
+    "steady": 0.8
+   }
+  },
+  "helper_follows_camera_6mm_0.6deg_wrong": {
+   "421": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone 6:undone",
+    "min_gap_m": 0.22,
+    "moves": 12,
+    "yields": 0,
+    "steady": 0.73
+   },
+   "422": {
+    "success": false,
+    "steps": 8,
+    "faults": "9:InvalidTarget 9:InvalidTarget 9:InvalidTarget 9:InvalidTarget",
+    "min_gap_m": 0.317,
+    "moves": 7,
+    "yields": 0,
+    "steady": 0.89
+   },
+   "423": {
+    "success": true,
+    "steps": 10,
+    "faults": "7:ForceLimitExceeded 7:undone",
+    "min_gap_m": 0.278,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.81
+   },
+   "424": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.304,
+    "moves": 7,
+    "yields": 0,
+    "steady": 0.71
+   },
+   "425": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy 2:undone 3:undone",
+    "min_gap_m": 0.27,
+    "moves": 12,
+    "yields": 0,
+    "steady": 0.8
+   },
+   "426": {
+    "success": true,
+    "steps": 10,
+    "faults": "",
+    "min_gap_m": 0.298,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.82
+   },
+   "427": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy 2:undone 8:SweptCollision 6:undone",
+    "min_gap_m": 0.258,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.8
+   },
+   "428": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 6:undone 9:undone",
+    "min_gap_m": 0.212,
+    "moves": 11,
+    "yields": 0,
+    "steady": 0.71
+   },
+   "429": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 6:undone",
+    "min_gap_m": 0.271,
+    "moves": 15,
+    "yields": 0,
+    "steady": 0.82
+   },
+   "430": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone",
+    "min_gap_m": 0.3,
+    "moves": 10,
+    "yields": 0,
+    "steady": 0.82
+   },
+   "431": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy 3:BlockedBy 3:undone",
+    "min_gap_m": 0.239,
+    "moves": 12,
+    "yields": 0,
+    "steady": 0.81
+   },
+   "432": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy",
+    "min_gap_m": 0.303,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.79
+   },
+   "433": {
+    "success": true,
+    "steps": 10,
+    "faults": "7:undone",
+    "min_gap_m": 0.284,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.77
+   },
+   "434": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone",
+    "min_gap_m": 0.271,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.76
+   },
+   "435": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:BlockedBy 4:BlockedBy 4:BlockedBy 4:BlockedBy",
+    "min_gap_m": 0.317,
+    "moves": 3,
+    "yields": 0,
+    "steady": 0.84
+   },
+   "436": {
+    "success": true,
+    "steps": 10,
+    "faults": "5:GripperEmpty 3:undone",
+    "min_gap_m": 0.306,
+    "moves": 11,
+    "yields": 0,
+    "steady": 0.69
+   },
+   "437": {
+    "success": false,
+    "steps": 3,
+    "faults": "4:SweptCollision 3:undone 3:SlipDetected 3:undone 4:undone 4:SweptCollision 4:undone 4:SweptCollision 4:undone 4:SweptCollision 4:undone 4:SweptCollision 4:undone",
+    "min_gap_m": 0.257,
+    "moves": 8,
+    "yields": 0,
+    "steady": 0.83
+   },
+   "438": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy",
+    "min_gap_m": 0.263,
+    "moves": 11,
+    "yields": 0,
+    "steady": 0.77
+   },
+   "439": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy 3:undone",
+    "min_gap_m": 0.235,
+    "moves": 13,
+    "yields": 0,
+    "steady": 0.75
+   },
+   "440": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:BlockedBy",
+    "min_gap_m": 0.281,
+    "moves": 9,
+    "yields": 0,
+    "steady": 0.74
+   }
+  },
+  "front_and_fixed_side_camera": {
+   "421": {
+    "success": true,
+    "steps": 10,
+    "faults": "4:SweptCollision 3:undone 3:undone"
+   },
+   "422": {
+    "success": true,
+    "steps": 10,
+    "faults": "4:BlockedBy"
+   },
+   "423": {
+    "success": true,
+    "steps": 10,
+    "faults": "7:undone"
+   },
+   "424": {
+    "success": true,
+    "steps": 10,
+    "faults": "5:SweptCollision 3:undone"
+   },
+   "425": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone"
+   },
+   "426": {
+    "success": true,
+    "steps": 10,
+    "faults": ""
+   },
+   "427": {
+    "success": true,
+    "steps": 10,
+    "faults": ""
+   },
+   "428": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone 6:undone"
+   },
+   "429": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone"
+   },
+   "430": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone"
+   },
+   "431": {
+    "success": true,
+    "steps": 10,
+    "faults": ""
+   },
+   "432": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone"
+   },
+   "433": {
+    "success": false,
+    "steps": 4,
+    "faults": "5:SweptCollision 5:SweptCollision 5:SweptCollision 5:SweptCollision"
+   },
+   "434": {
+    "success": true,
+    "steps": 10,
+    "faults": "2:undone"
+   },
+   "435": {
+    "success": true,
+    "steps": 10,
+    "faults": "6:undone"
+   },
+   "436": {
+    "success": false,
+    "steps": 4,
+    "faults": "5:TrackingLost 5:TrackingLost 5:TrackingLost 5:TrackingLost"
+   },
+   "437": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone 3:undone 9:SweptCollision"
+   },
+   "438": {
+    "success": true,
+    "steps": 10,
+    "faults": ""
+   },
+   "439": {
+    "success": true,
+    "steps": 10,
+    "faults": "3:undone"
+   },
+   "440": {
+    "success": true,
+    "steps": 10,
+    "faults": ""
+   }
+  }
+ }
+}

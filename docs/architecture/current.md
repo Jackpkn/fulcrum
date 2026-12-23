@@ -1,5 +1,50 @@
 # Current experiment
 
+## Two arms: the second arm holds a camera · branch physics/two-arms
+
+Failure: with one fixed camera the working arm loses objects behind itself and may not enter space it
+cannot see. A second Panda now stands across the table with its wrist camera. The working arm gets its
+depth view and its body only through the shared world memory. Simulation only; the helper does not
+handle objects.
+
+Ten-step task with a person moving things, layouts 421-440, run once on a frozen build of 58ddbb9.
+Data in `docs/validation/two_arms/scores.json`.
+
+| Cameras of the working arm | All 10 steps | Mean steps |
+|---|---:|---:|
+| Front camera only | 8/20 | 5.7 |
+| Front + helper, holding still | **18/20** | 9.4 |
+| Front + helper, choosing its view | 16/20 | 8.8 |
+| Same, camera believed 6 mm and 0.6 degrees off | 17/20 | 9.2 |
+| Front + fixed side camera, no second arm | 18/20 | 9.4 |
+
+The second view is what helps. Moving the helper did not beat holding it still, and a fixed side camera
+does as well as either on this open table. The differences among the last four rows are within chance.
+Holding still is the setting to use here.
+
+- `2b6f6e6`: a map cell just above the table could never be proven empty, since no reading can be a full
+  pad deeper than the table. A reading on the table now counts. On debug layouts 1-24 this took
+  front + side camera from 19 to 24 and the still helper from 20 to 23.
+- `helper_view.rs`: looks at objects, at space the fixed cameras leave hidden and most at the hand's next
+  goal. When something stays missing it tries its other views in turn.
+- Right of way: the working arm never waits. Attacked on purpose 12 times, the helper kept at least 150 mm
+  true mesh distance; without giving way the arms touched in 11 of 12. In the 60 scored helper runs the
+  smallest distance was 212 mm and it never had to give way.
+
+Method: layouts 1-24 were used for debugging. A first scoring on 401-420 was stopped and left unread when
+a code review found faults in the giving-way logic (the helper fled from its own motion and did not check
+its path to the table and workspace after an escape). Those were fixed before 421-440 were run.
+
+Regressions: two fixed cameras 40/40 on 361-400, zoo 14/18, disturbance 24/32, push 18/20 and heading
+11/20, all as before. `mcp_flip_180...` still fails, as on 5b7d5c5. Two wall-clock tests fail when the
+machine is overloaded and pass when it is not.
+
+Risks: the table rule can miss a thing under about 12 mm tall if a camera is believed several mm too low.
+The planner sees the helper's body only within 45 cm of the hand. Giving way has met no real arm.
+Remaining misses: an object lost behind another (436, 438) and no free way into a tight gap (425, 431,
+435). Next: a task where a fixed camera cannot work, such as looking into a bag or a shelf, which is where
+a moving camera should pay; then the helper holding things.
+
 ## LIBERO: books into narrow slots · branch physics/libero
 
 Merge d70b0fa had deleted the LIBERO runner, so no episode could start. 3f634c5 restores it, and the
