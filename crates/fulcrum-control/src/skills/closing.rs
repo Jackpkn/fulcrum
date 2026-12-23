@@ -5,30 +5,38 @@
 
 use fulcrum_types::ObjectSlot;
 use nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+use std::f64::consts::FRAC_PI_2;
 
-/// Seen turned against the pads by more than this, it is not held by its flat sides (rad).
+/// Seen turned against the pads by more than this, it is not held by its flat sides (rad), unless the pads stand
+/// just as far apart as those sides are.
 const MOST_TURN_RAD: f64 = 0.45;
+/// The pads measure a side to within this (m). Held by its corners a square stands them wider apart than that.
+const SIDE_M: f64 = 0.004;
 
 /// Turn of the hand about the vertical (rad).
 pub fn hand_yaw(rot: &Matrix3<f64>) -> f64 {
     rot[(1, 0)].atan2(rot[(0, 0)])
 }
 
-/// The held thing as the pads have it. `beside` is how far beside its middle the hand meant to grip it.
+/// The held thing as the pads have it. `beside` is how far beside its middle the hand meant to grip it, `jaw_m` how
+/// far apart the pads stand. A round thing always lies flat, whatever turn the cameras believed it had.
 pub fn as_held(
     seen: &ObjectSlot,
     hand: Vector3<f64>,
     hand_rot: Matrix3<f64>,
     beside: Vector3<f64>,
+    jaw_m: f64,
 ) -> ObjectSlot {
     let closing: Vector3<f64> = hand_rot.column(1).into();
     let [w, x, y, z] = seen.quat_world.map(f64::from);
     let turn = UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z));
     let side = turn * Vector3::x();
     let off = closing.y.atan2(closing.x) - side.y.atan2(side.x);
-    let off = (off + FRAC_PI_4).rem_euclid(FRAC_PI_2) - FRAC_PI_4;
-    if off.abs() > MOST_TURN_RAD || closing.z.abs() > 0.3 {
+    let quarters = (off / FRAC_PI_2).round();
+    let off = off - quarters * FRAC_PI_2;
+    let across = seen.half_extents[quarters.rem_euclid(2.0) as usize];
+    let flat = (jaw_m - 2.0 * f64::from(across)).abs() < SIDE_M;
+    if (off.abs() > MOST_TURN_RAD && !flat) || closing.z.abs() > 0.3 {
         return *seen;
     }
     let turned = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), off) * turn;
@@ -68,7 +76,13 @@ mod tests {
     fn the_thing_lies_flat_between_the_pads() {
         // Seen 8 degrees askew and 5 mm off, along and across the pads.
         let at = Vector3::new(0.5, 0.1, 0.04);
-        let s = as_held(&slot(0.505, 0.105, 0.14), at, hand(0.0), Vector3::zeros());
+        let s = as_held(
+            &slot(0.505, 0.105, 0.14),
+            at,
+            hand(0.0),
+            Vector3::zeros(),
+            0.03,
+        );
         assert!(yaw(&s).abs() < 1e-5);
         assert!(
             (s.pos_world[1] - 0.1).abs() < 1e-5,
@@ -81,7 +95,7 @@ mod tests {
     fn a_grip_beside_the_middle_stays_beside_it() {
         let at = Vector3::new(0.5, 0.1, 0.04);
         let beside = Vector3::new(0.0, 0.01, 0.0);
-        let s = as_held(&slot(0.5, 0.093, 0.0), at, hand(0.0), beside);
+        let s = as_held(&slot(0.5, 0.093, 0.0), at, hand(0.0), beside, 0.03);
         assert!((s.pos_world[1] - 0.09).abs() < 1e-5);
     }
 
@@ -93,7 +107,20 @@ mod tests {
             Vector3::new(0.5, 0.1, 0.04),
             hand(0.0),
             Vector3::zeros(),
+            0.055,
         );
         assert_eq!(s.quat_world, seen.quat_world);
+    }
+
+    #[test]
+    fn a_round_thing_lies_flat_whatever_turn_was_believed() {
+        let can = ObjectSlot {
+            half_extents: [0.021, 0.021, 0.032],
+            ..slot(0.5, 0.1, 0.7)
+        };
+        let at = Vector3::new(0.5, 0.1, 0.04);
+        let s = as_held(&can, at, hand(0.0), Vector3::zeros(), 0.042);
+        let turn = yaw(&s).rem_euclid(FRAC_PI_2 as f32);
+        assert!(turn.min(FRAC_PI_2 as f32 - turn) < 1e-4, "{turn}");
     }
 }

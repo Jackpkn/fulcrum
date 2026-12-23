@@ -8,10 +8,13 @@
 //! - Object truly vanishes past `tracking_max_age_ns`: transitions to `TrackingLost` (fail-fast).
 
 use crate::delta_log::EpisodicDeltaLog;
-use crate::registry::{ObjectRegistry, quat_to_world_to_local_rows};
+use crate::registry::ObjectRegistry;
+use crate::standers::Standers;
 use crate::visibility::HIDDEN_HORIZON_NS;
-use fulcrum_simd::{PointCloudSoA, count_points_in_obb};
-use fulcrum_types::{DeltaEventKind, FaultKind, ObjectKey, SpatialConfig, VisibilityState};
+use fulcrum_simd::PointCloudSoA;
+use fulcrum_types::{
+    DeltaEventKind, FaultKind, ObjectKey, ObjectSlot, SpatialConfig, VisibilityState,
+};
 
 /// External live observation of an object cluster (from RGB-D segmentation or tracker).
 #[derive(Clone, Copy, Debug)]
@@ -132,13 +135,34 @@ fn smooth_velocity(
 
 pub struct LiveDisturbanceTracker {
     min_obb_points: u32,
+    /// Things without a name, which a lost thing must not be mistaken for.
+    pub(crate) standers: Standers,
 }
 
 impl LiveDisturbanceTracker {
     pub fn new(min_obb_points: u32) -> Self {
         Self {
             min_obb_points: min_obb_points.max(1),
+            standers: Standers::default(),
         }
+    }
+
+    /// Clusters that cannot be `slot`: claimed already, another known thing, or seen beside `slot` before.
+    fn not_for(
+        &self,
+        slot: &ObjectSlot,
+        clusters: &[ObservedCluster],
+        used: &[bool],
+        known: &[ObjectSlot],
+    ) -> Vec<bool> {
+        let another = |c: &ObservedCluster| {
+            self.standers.is_another(slot, c) || presence::is_a_known_twin(slot, c, known)
+        };
+        clusters
+            .iter()
+            .zip(used)
+            .map(|(c, used)| *used || another(c))
+            .collect()
     }
 
     /// Update all active `ObjectSlot`s from the current 3D point cloud + foreground clusters.
@@ -182,14 +206,8 @@ impl LiveDisturbanceTracker {
             if slot.visibility == VisibilityState::HeldByGripper as u8 {
                 continue;
             }
-            let rot = quat_to_world_to_local_rows(slot.quat_world);
-            let padded = [
-                slot.half_extents[0] + pad,
-                slot.half_extents[1] + pad,
-                slot.half_extents[2] + pad,
-            ];
-            let (cnt, _) = count_points_in_obb(cloud, slot.pos_world, rot, padded);
-            if cnt >= self.min_obb_points {
+            let taken = self.not_for(slot, clusters, &used_cluster, &known);
+            if presence::is_there(cloud, slot, pad, self.min_obb_points) {
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-3);
                 let prev = slot.pos_world;
                 if let Some((ci, dist)) = find_best_cluster(
@@ -198,7 +216,7 @@ impl LiveDisturbanceTracker {
                     &slot.visual_sig,
                     clusters,
                     &cluster_sigs,
-                    &used_cluster,
+                    &taken,
                     cfg.disturbance_reacquire_radius_m
                         .min(0.14)
                         .max(cfg.tracker_assoc_radius_m),
@@ -276,13 +294,14 @@ impl LiveDisturbanceTracker {
         // (re-locks exact `track_id` even if a human picks up and moves an object 40+ cm away!).
         for idx in missing_indices {
             let slot = &mut registry.active_slots_mut()[idx];
+            let taken = self.not_for(slot, clusters, &used_cluster, &known);
             let local_match = find_best_cluster(
                 slot.pos_world,
                 slot.half_extents,
                 &slot.visual_sig,
                 clusters,
                 &cluster_sigs,
-                &used_cluster,
+                &taken,
                 cfg.disturbance_reacquire_radius_m,
             );
             let matched = local_match.or_else(|| {
@@ -292,7 +311,7 @@ impl LiveDisturbanceTracker {
                     &slot.visual_sig,
                     clusters,
                     &cluster_sigs,
-                    &used_cluster,
+                    &taken,
                 )
             });
 
@@ -305,6 +324,18 @@ impl LiveDisturbanceTracker {
                     !hidden && partial::is_only_explanation(slot, &clusters[ci], &known, clusters);
                 (eliminated || partial::is_full_view(slot, &clusters[ci]))
                     && !partial::holds_another(slot, &clusters[ci], &known, hidden)
+            });
+            let missed = now_ns.saturating_sub(slot.last_seen_ns) > presence::MISSED_NS;
+            let matched = matched.or_else(|| {
+                let ci = (missed && !hidden).then(|| {
+                    presence::left_over(slot, clusters, &cluster_sigs, &taken, &known)
+                })??;
+                if partial::holds_another(slot, &clusters[ci], &known, hidden) {
+                    return None;
+                }
+                eliminated = true;
+                let far = |k: usize| (clusters[ci].centroid[k] - slot.pos_world[k]).powi(2);
+                Some((ci, (far(0) + far(1) + far(2)).sqrt()))
             });
             if let Some((ci, dist)) = matched {
                 used_cluster[ci] = true;
@@ -649,6 +680,7 @@ mod tests {
 // ---------------------------------------------------------------------------------------------
 
 pub(crate) mod partial;
+pub(crate) mod presence;
 mod support;
 
 /// Tag flags for [`TagObservation::flags`].

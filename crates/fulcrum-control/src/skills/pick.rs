@@ -335,7 +335,13 @@ pub fn execute_pick_with_rot(
     let live_slot = if use_rim_grasp || thin {
         live_slot
     } else {
-        as_held(&live_slot, fk_grasp.ee_pos, fk_grasp.ee_rot, beside)
+        as_held(
+            &live_slot,
+            fk_grasp.ee_pos,
+            fk_grasp.ee_rot,
+            beside,
+            post_jaw,
+        )
     };
     let world_center_off = Vector3::new(
         live_slot.pos_world[0] as f64 - fk_grasp.ee_pos.x,
@@ -614,6 +620,13 @@ impl GraspPose {
     }
 }
 
+/// Lowest hand height for a thing that seems to rest on another one. The distance `clear` kept to that one never
+/// lifts the hand off the thing itself: often only the top is in view, and where the underside is remains a guess.
+/// The swept check still refuses a grasp that would really hit the support.
+fn lowest_over_support(clear: f64, top: f64, floor: f64) -> f64 {
+    clear.min(top - MIN_GRIP_DEPTH_M).max(floor)
+}
+
 /// How far below its top a rim is held (m).
 const RIM_DEPTH_M: f64 = 0.022;
 
@@ -670,7 +683,10 @@ pub fn plan_grasp_pose(
             .filter(|c| c.is_finger != 0)
             .map(|c| c.radius_m as f64)
             .fold(0.0, f64::max);
-        support_clear_z + finger_radius + 0.75 * ctx.cfg.spatial.voxel_size_m as f64 + 0.004
+        let clear =
+            support_clear_z + finger_radius + 0.75 * ctx.cfg.spatial.voxel_size_m as f64 + 0.004;
+        let floor = table_z + ctx.cfg.robot.gripper_tip_overhang_m + 0.005;
+        lowest_over_support(clear, top_z, floor)
     } else {
         support_clear_z.min(
             (top_z - 0.35 * slot.half_extents[2] as f64)
@@ -718,4 +734,27 @@ pub fn plan_grasp_pose(
     pose.grasp_pos = pose.usual_place(slot);
     pose.pre_pos = Vector3::new(pose.grasp_pos.x, pose.grasp_pos.y, top_z + approach_clear);
     Ok(pose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FLOOR: f64 = 0.015;
+
+    #[test]
+    fn a_thing_of_which_only_the_top_is_seen_is_gripped_below_its_top() {
+        let hand = lowest_over_support(0.084, 0.050, FLOOR);
+        assert!((hand - (0.050 - MIN_GRIP_DEPTH_M)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_tall_thing_on_another_keeps_its_distance_to_it() {
+        assert_eq!(lowest_over_support(0.084, 0.100, FLOOR), 0.084);
+    }
+
+    #[test]
+    fn the_finger_tips_stay_off_the_table() {
+        assert_eq!(lowest_over_support(0.030, 0.012, FLOOR), FLOOR);
+    }
 }

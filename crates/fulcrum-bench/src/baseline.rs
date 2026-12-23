@@ -281,7 +281,14 @@ fn describe(e: &Event, before: usize) -> String {
     match e {
         Event::Start { step, attempt } => format!("step {} try {attempt}", before + step + 1),
         Event::Fault { step, fault } => {
-            format!("step {} fault {:?}", before + step + 1, fault.kind)
+            format!(
+                "step {} fault {:?} (code {}, {:.3} against {:.3})",
+                before + step + 1,
+                fault.kind,
+                fault.link_or_code,
+                fault.metric_a,
+                fault.metric_b
+            )
         }
         Event::NotConfirmed { step } => format!("step {} not confirmed", before + step + 1),
         Event::Undone { step } => format!("step {} undone", before + step + 1),

@@ -9,14 +9,12 @@
 
 mod common;
 
-use fulcrum_control::{ArmState, KinematicsFrame, ManipulationKernel, RobotBackend};
-use fulcrum_memory::WorldMemory;
+use common::disturbed::DisturbedBackend;
+use fulcrum_control::{ManipulationKernel, RobotBackend};
 use fulcrum_mujoco::{
     MujocoBackend, PerceptionMode, RobotPreset, SceneExtras, SceneObjectSpec, default_kernel_config,
 };
-use fulcrum_simd::{CapsuleSetSoA, PointCloudSoA};
-use fulcrum_types::{CommandOp, CommandPacket, FaultKind, ObjectKey, RobotSpec};
-use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
+use fulcrum_types::{CommandOp, CommandPacket, FaultKind, ObjectKey};
 use std::fmt;
 
 const OBJ: &str = "cube";
@@ -25,81 +23,6 @@ const HALF: f64 = 0.024;
 const CARRY_DEST: [f32; 3] = [0.40, 0.18, 0.024];
 /// Ratchet: raise this whenever a harness change adapts to more disturbances; never lower it.
 const MIN_ADAPTED: usize = 24;
-
-// ---------------------------------------------------------------------------------------------
-// Decorator: a RobotBackend that injects a scheduled human disturbance at a given control tick.
-// ---------------------------------------------------------------------------------------------
-
-struct Disturbance {
-    at_tick: u64,
-    to: [f64; 3],
-}
-
-struct DisturbedBackend {
-    inner: MujocoBackend,
-    ticks: u64,
-    pending: Option<Disturbance>,
-    fired_at: Option<u64>,
-}
-
-impl DisturbedBackend {
-    fn new(inner: MujocoBackend) -> Self {
-        Self {
-            inner,
-            ticks: 0,
-            pending: None,
-            fired_at: None,
-        }
-    }
-
-    fn schedule(&mut self, at_tick: u64, to: [f64; 3]) {
-        self.pending = Some(Disturbance {
-            at_tick: self.ticks + at_tick,
-            to,
-        });
-    }
-}
-
-impl RobotBackend for DisturbedBackend {
-    fn spec(&self) -> &RobotSpec {
-        self.inner.spec()
-    }
-    fn state(&self) -> ArmState {
-        self.inner.state()
-    }
-    fn forward_kinematics(&self, q: &[f64]) -> KinematicsFrame {
-        self.inner.forward_kinematics(q)
-    }
-    fn forward_kinematics_capsules(
-        &self,
-        q: &[f64],
-        out: &mut CapsuleSetSoA,
-    ) -> (Vector3<f64>, Matrix3<f64>) {
-        self.inner.forward_kinematics_capsules(q, out)
-    }
-    fn dynamics(&self, q: &[f64], qdot: &[f64]) -> (DMatrix<f64>, DVector<f64>) {
-        self.inner.dynamics(q, qdot)
-    }
-    fn live_kin_and_dyn(&self) -> (ArmState, KinematicsFrame, DMatrix<f64>, DVector<f64>) {
-        self.inner.live_kin_and_dyn()
-    }
-    fn step_torque(&mut self, tau_nm: &[f64], gripper_width_m: f64) {
-        self.ticks += 1;
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|d| self.ticks >= d.at_tick)
-        {
-            let d = self.pending.take().expect("checked above");
-            self.inner.simulate_human_nudge(OBJ, d.to).expect("nudge");
-            self.fired_at = Some(self.ticks);
-        }
-        self.inner.step_torque(tau_nm, gripper_width_m);
-    }
-    fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud: &mut PointCloudSoA) {
-        self.inner.perceive_into_memory(mem, cloud);
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // Scenario matrix
@@ -187,7 +110,7 @@ fn setup() -> (DisturbedBackend, ManipulationKernel, ObjectKey) {
     let cfg = default_kernel_config(mj.spec().clone()).expect("kernel config");
     let mut kernel = ManipulationKernel::new(cfg, 42).expect("kernel");
 
-    let mut backend = DisturbedBackend::new(mj);
+    let mut backend = DisturbedBackend::new(mj, OBJ);
     let key = common::tag_nearest(&mut kernel, &mut backend, OBJ, [START[0], START[1]]);
     (backend, kernel, key)
 }

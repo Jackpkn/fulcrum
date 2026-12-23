@@ -42,6 +42,10 @@ const NEAR_M: f64 = 0.010;
 const SPEED_M_S: f64 = 0.10;
 /// Difference to the expected length up to which the cameras' view of the tip is believed (m).
 const TIP_TRUST_M: f64 = 0.010;
+/// Share of the points that tells how far a thing reaches; the rest may be noise at its edges.
+const REACH_SHARE: f64 = 0.8;
+/// New pictures taken before "nothing there" is believed.
+const MOST_LOOKS: usize = 4;
 const FEWEST_TIP_POINTS: usize = 5;
 const FEWEST_EDGE_POINTS: usize = 20;
 /// Points lower than this over the edge may still be the receptacle (m).
@@ -341,35 +345,63 @@ fn push_from_above(
 /// How deep the thing is in the receptacle, from the height at which its top is seen now.
 fn depth_seen(
     ctx: &mut SkillContext<'_>,
-    backend: &dyn RobotBackend,
+    backend: &mut dyn RobotBackend,
     job: &Job,
 ) -> Result<f64, SafetyFault> {
+    let nowhere = not_in(job.keys[0], job.keys[1], 0.0);
+    let out = standing_out(ctx, backend, job)?;
     let now = backend.state().timestamp_ns;
     let age = ctx.cfg.spatial.tracking_max_age_ns;
-    let objects = &ctx.mem.objects;
-    let slot = objects.require_observed(job.keys[0], now, age)?;
+    let slot = ctx.mem.objects.require_observed(job.keys[0], now, age)?;
     if !is_over(slot, &job.receptacle) {
-        return Err(not_in(job.keys[0], job.keys[1], 0.0));
+        return Err(nowhere);
     }
-    let cloud = &*ctx.cloud_scratch;
-    let points = (0..cloud.len()).map(|i| [cloud.x[i], cloud.y[i], cloud.z[i]]);
-    let out = Standing::over(points, &job.receptacle, job.edge_z, job.length);
     let top = match out {
-        Some(s) if s.reach > job.upright_reach => {
-            return Err(not_in(job.keys[0], job.keys[1], 0.0));
-        }
+        Some(s) if s.reach > job.upright_reach => return Err(nowhere),
         Some(s) => s.top,
+        None if must_stand_out(job.length, &job.receptacle) => return Err(nowhere),
         // Nothing stands out: it is wholly inside if its known top says so too.
         None => f64::from(slot.pos_world[2] + slot.half_extents[2]),
     };
     Ok(job.edge_z + job.length - top)
 }
 
+/// What stands out of the receptacle. Seeing nothing where something must be means at first only that the hand is in
+/// the way: it leaves, and some new pictures are taken before that is believed.
+fn standing_out(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    job: &Job,
+) -> Result<Option<Standing>, SafetyFault> {
+    for look in 0..=MOST_LOOKS {
+        let cloud = &*ctx.cloud_scratch;
+        let points = (0..cloud.len()).map(|i| [cloud.x[i], cloud.y[i], cloud.z[i]]);
+        let out = Standing::over(points, &job.receptacle, job.edge_z, job.length);
+        if out.is_some() || !must_stand_out(job.length, &job.receptacle) {
+            return Ok(out);
+        }
+        if look == 0
+            && let Err(f) = ctx.retreat_up(backend, &job.keys)
+            && is_stop(f.kind)
+        {
+            return Err(f);
+        }
+        ctx.look(backend);
+    }
+    Ok(None)
+}
+
+/// Whether a thing is too long to vanish in the receptacle, which cannot be deeper than it is high. Seeing nothing
+/// of such a thing means that it is gone, not that it is in.
+fn must_stand_out(length: f64, receptacle: &ObjectSlot) -> bool {
+    length - 2.0 * f64::from(receptacle.half_extents[2]) > 2.0 * OUT_M
+}
+
 /// What the cameras see above a receptacle's edge now. The remembered pose is not enough: it was carried along
 /// with the hand, and the thing may have slid in the fingers or fallen over since.
 struct Standing {
     top: f64,
-    /// Horizontal distance from its middle to its farthest parts.
+    /// Horizontal distance from its middle within which most of it lies.
     reach: f64,
 }
 
@@ -398,7 +430,7 @@ impl Standing {
         let far = out.iter().map(|p| (p[0] - x).hypot(p[1] - y)).collect();
         Some(Self {
             top: at(axis(2), 0.95),
-            reach: at(far, 0.95),
+            reach: at(far, REACH_SHARE),
         })
     }
 }
@@ -406,12 +438,23 @@ impl Standing {
 /// A standing thing reaches less far to the sides than a lying one; the limit lies half way between.
 fn upright_reach(half: [f32; 3]) -> f64 {
     let [a, b, c] = half.map(f64::from);
-    let (standing, lying) = (a.hypot(b), c.hypot(a.min(b)));
+    let (standing, lying) = (face_reach(a, b), face_reach(c, a.min(b)));
     if lying > standing {
         0.5 * (standing + lying)
     } else {
         standing + OUT_M
     }
+}
+
+/// Distance from the middle of a face with half sides `a` and `b` within which `REACH_SHARE` of its points lie.
+fn face_reach(a: f64, b: f64) -> f64 {
+    const EDGE: i32 = 10;
+    let side = |i: i32| f64::from(i) / f64::from(EDGE);
+    let mut far: Vec<f64> = (-EDGE..=EDGE)
+        .flat_map(|i| (-EDGE..=EDGE).map(move |j| (side(i) * a).hypot(side(j) * b)))
+        .collect();
+    far.sort_by(f64::total_cmp);
+    far[((far.len() - 1) as f64 * REACH_SHARE) as usize]
 }
 
 /// Someone wants the robot to stand still.
@@ -459,6 +502,30 @@ mod tests {
     use super::*;
 
     const PLUG: [f32; 3] = [0.022, 0.014, 0.034];
+
+    #[test]
+    fn stray_points_at_the_edge_do_not_lay_a_plug_down() {
+        let socket = ObjectSlot {
+            pos_world: [0.5, 0.0, 0.015],
+            half_extents: [0.03, 0.03, 0.015],
+            ..Default::default()
+        };
+        let mut points = block([PLUG[0], PLUG[1]], 0.075);
+        let stray = points.len() / 12;
+        points.extend((0..stray).map(|i| [0.5 + 0.036, 0.0005 * i as f32, 0.05]));
+        let seen = Standing::over(points.into_iter(), &socket, 0.03, 0.068).unwrap();
+        assert!(seen.reach < upright_reach(PLUG), "{}", seen.reach);
+    }
+
+    #[test]
+    fn a_long_thing_cannot_vanish_in_a_shallow_socket() {
+        let socket = |half_z| ObjectSlot {
+            half_extents: [0.03, 0.03, half_z],
+            ..Default::default()
+        };
+        assert!(must_stand_out(0.070, &socket(0.015)));
+        assert!(!must_stand_out(0.030, &socket(0.020)));
+    }
 
     /// Points on a box over the socket's edge.
     fn block(half: [f32; 2], top: f32) -> Vec<[f32; 3]> {

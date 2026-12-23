@@ -1,6 +1,9 @@
 //! Shared helpers for simulator-in-the-loop harness tests: drive the kernel exactly as a VLM does
 //! over MCP (perceive, tag a discovered cluster, issue skills) and read simulator ground truth.
 
+#[allow(dead_code)]
+pub mod disturbed;
+
 use fulcrum_control::{ManipulationKernel, RobotBackend};
 use fulcrum_mujoco::MujocoBackend;
 use fulcrum_simd::PointCloudSoA;
