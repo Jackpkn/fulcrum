@@ -1,5 +1,36 @@
 # Current experiment
 
+## Hold: tried, no proven gain · branch physics/hold-tries
+
+Order agreed with the user on 23 December: physics brain (done, below), five shared moves, VLM, mixed messy tasks with surprises.
+"Hold" is the first shared move. On `physics/bench` only its test was added; the code changes are kept on `physics/hold-tries`.
+
+**Losing a thing is noticed at once already** (`taken_from_hand.rs`, simulated, one cube, no VLM): taken out of the hand in the air
+6 times, missed after 56 ms each time, and brought to its goal 6 of 6 times. Of 110 lifts in recorded benchmark runs the arm
+moved on without its thing once, for 1.4 s, although the slip had been reported.
+
+Practice scenes, messy with and without surprise, one run each, 9c8ac5e against the tries:
+
+| Version | Runs | Finished before | Finished now | Wrongly claimed done |
+|---|---:|---:|---:|---:|
+| Standers, grip below the top, round things lie flat | 31 | 17 | 16 | 3 (before 0) |
+| + known twins, presence, look again, upright by most points | 39 | 22 | 22 | 0 (before 0) |
+| + lost thing found by elimination (plug and belt only) | 15 | 6 | 7 | 2 (before 0) |
+
+Not scored on new seeds, because practice showed no clear gain. Causes found, each seen in recordings:
+
+- Identity: a lost thing was taken for a lookalike that had stood elsewhere all along, or for its twin already in the box.
+- Presence: four points of the belt or socket under a thing count as the thing, so the hand returns to an empty place.
+- A thing of which only the top shows is believed to float; the support distance then puts the hand above it (five failed grasp series, seeds 401-404).
+- Seeing nothing was taken as proof, both that a plug is in and that it is not, while the hand hid it.
+- Bin: in 6 of 8 practice runs the open fingers do not fit between the things, so better holding cannot help there.
+
+Open: both last false claims. Plug 121 was 11 mm short of fully in. On belt 116 with a surprise the robot believed a block in its box
+although the hand had not closed for 13 s; not traced.
+
+Next: decide identity from the whole scene at once instead of thing by thing, and never claim a move the hand did not make. Then "move
+while touching" for the bin. Develop on 101-130. Seeds 501-505 are unused.
+
 ## Beliefs instead of the last picture · 9c8ac5e
 
 Failure: in messy scenes the robot acted on the last picture as if it were certain. Holes in the depth picture stopped it as
