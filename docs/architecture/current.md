@@ -1,5 +1,55 @@
 # Current experiment
 
+## Fulcrum engine upgrades (Engine 1–4) · f57fe58
+
+Unified `main` and `restore-f6bf845` at `d70b0fa`, then shipped all four
+core Fulcrum Rust engine upgrades cleanly on `main` without VLM/VLA training or
+scene-specific shortcuts:
+
+1. **Engine 1 — Robust `10 mm` noisy, nested & transparent RGB-D perception (`fb07b9c`):**
+   Added adaptive bilateral depth denoising, MAD sensor noise estimation, sparse
+   3D speckle voxel pruning (`crates/fulcrum-memory/src/denoise.rs`), and
+   missing-depth specular/transparent surface recovery
+   (`crates/fulcrum-memory/src/transparent.rs`), wired end-to-end into
+   `perceive_from_depth_frames` and MuJoCo depth simulation.
+2. **Engine 2 — Held payload geometry, active wrist fallback & push/contact upgrades (`11bbfb3`):**
+   Added shape-aware `HeldVolume` collision capsules (flat disks, elongated axes,
+   compact blocks), held self-shadow attribution in `ObstacleSet::rebuild`,
+   upper-crown centering for tall/curved objects, partial palm-occlusion
+   stationary guards in `ObjectTracker`, and active on-demand `wrist_cam`
+   fallback when fixed cameras lose tracked slots.
+3. **Engine 3 & 4 — Active `wrist_cam` inspection + persistent `<plan>` & relation ledger (`f57fe58`):**
+   Added `CommandOp::InspectView` (`execute_inspect_view`, `inspect_wrist` MCP
+   tool, `inspect_anchor` persistence, `VisibilityGrid` table-floor exclusion and
+   traversed-free retention, plus post-grasp `WorldMemory`/`ObstacleSet` resync
+   before `pick_lift`) alongside `WorldLedger` (`crates/fulcrum-mcp/src/ledger.rs`)
+   for `set_plan`, `update_plan_step`, `CLEAR`/`BLOCKED` predicates, and
+   `STORED_INSIDE` containment permanence across occlusion.
+
+Tested at `f57fe58` (`cargo build --release --workspace` 0 warnings;
+`cargo test --release --workspace -- --test-threads=1` and
+`PYTHONPATH=. .venv/bin/pytest agent/tests/test_cap_sensing.py real2sim/tests -q`):
+
+- `fulcrum-control`: `79/79` unit (`src/lib.rs`) + `4/4` (`panda_motion`) passed
+- `fulcrum-memory`: `35/35` passed
+- `fulcrum-mujoco`: `16/16` unit (including `active_wrist_inspection_reveals_occluded_object_inside_cluttered_pocket`
+  and `noisy_10mm_depth_raycast_pick_and_carry_succeeds_in_mujoco`), `disturbance_matrix`
+  `1/1` (`adapted=24/32`), `object_zoo` `1/1` (`succeeded=12/18`), and
+  `safety_certification` `2/2` passed (`ompl_fallback` `0` without `--features ompl`)
+- `fulcrum-mcp`: `4/4` unit + `7/7` `e2e_daemon_mcp` (including `e2e_wrist_inspection_and_long_horizon_plan_ledger`) passed
+- `fulcrum-real2sim` `3/3`, `fulcrum-shm` `3/3`, `fulcrum-simd` `2/2`, `fulcrum-types` `4/4` passed
+- Python (`agent/tests/test_cap_sensing.py`, `real2sim/tests`): `18 passed`
+
+Unresolved risks & next step:
+- In `object_zoo` (`12/18`), `orange/Push` (`SweptCollision`), `banana/Push`
+  (`TrackingLost`), `can/{Pick,Carry}` (`ForceLimitExceeded(35.03N)` near jaw
+  capacity with full pad insert), and ungraspable `plate/{Pick,StackOnTwin}`
+  (`UnreachablePose`) still fail cleanly via `SafeFault`.
+- Next: wire the `object_zoo` `plate` edge-scoop / rim-grasp fallback and tune
+  `can` jaw-Rim approach force margin without regressing `tall_blocker` (`e2e_daemon_mcp`),
+  or run the live VLM trial via `fulcrum-mcp` + `fulcrum_daemon` on a multi-step
+  occluded container task (`inspect_wrist` -> `set_plan` -> `carry`).
+
 ## Oak two-arm bottle bracing · 9601236
 
 [Seed 72819](../validation/oak-caps-72819.json) · [Seed 91403](../validation/oak-caps-91403.json)
