@@ -1,5 +1,57 @@
 # Current experiment
 
+## Beliefs instead of the last picture · 9c8ac5e
+
+Failure: in messy scenes the robot acted on the last picture as if it were certain. Holes in the depth picture stopped it as
+"glass", motor errors looked like contact, and a failed grasp was repeated unchanged. Owner: memory and skills.
+Developed on seeds 101-114, frozen at 9c8ac5e, then both programs scored once on unused seeds 401-405 with the same
+320x240 colour cameras. Learned eyes off, no training. Finished runs out of 5, and mean share of the goals reached:
+
+| Task | Clean, 1146fb5 | Clean, 9c8ac5e | Messy, 1146fb5 | Messy, 9c8ac5e |
+|---|---:|---:|---:|---:|
+| Control: one cube | 5 (100%) | 5 (100%) | 2 (40%) | **5 (100%)** |
+| Plug into socket | 4 (80%) | 5 (100%) | 1 (20%) | 3 (60%) |
+| One thing from a bin | 2 (40%) | 2 (40%) | 1 (20%) | 2 (40%) |
+| Moving belt, sort four | 0 (55%) | 3 (80%) | 0 (0%) | 1 (75%) |
+| All 20 | 11 (69%) | 15 (80%) | 4 (20%) | **11 (69%)** |
+| Wrongly claimed done | 0 | 0 | 0 | **1** |
+| Simulated / wall seconds per run | 32 / 113 | 19 / 82 | 32 / 147 | 26 / 137 |
+
+**The messy score rises from 4 to 11 of 20.** By seed, 8 messy runs were gained and 1 lost (plug 403). With 5 seeds per cell the
+total means something, single cells little. Rows in `docs/validation/bench_v3/scores.csv`. Only these four of the ten tasks were scored.
+
+What it does, all from pictures and touch, never from simulator truth:
+
+- `doubt`: every place on the table gains or loses belief in a see-through thing over several pictures. A path is imagined with
+  and without the doubtful things; if that differs, the arm looks again, goes round, or goes slowly. Believed things stay full obstacles.
+- `settled`, `closing`, `eye_bias`: pose and size from many looks; the closed hand corrects place and turn; where things end up
+  after they were held shows how far the cameras are off.
+- `motor_belief`: motor scale and friction per joint, learned in free motion. No `MotionStalled` in the messy control since.
+- `grasp_belief`: versions of where a thing may be; an empty hand speaks against some of them and the next grasp differs. **Weak evidence:**
+  same score with and without it in 11 practice comparisons, one of them quicker (2 tries instead of 4).
+- `free_place` leaves room for the next thing. A free motion stopped by a new obstacle looks again and plans a way round.
+
+Worse, or not better:
+
+- Plug, messy 402: the robot gripped a clutter object instead of the plug, pressed it onto the socket and claimed success. The plug never
+  moved. The old program claimed nothing wrongly in these 40 runs.
+- Belt, clean 405: 25% instead of 50%. Messy bin runs take longer (143 s instead of 103 s of wall time).
+- Bin: a heap is still seen as one thing wider than the hand, the main
+  cause seen on the practice seeds. 6 of 10 runs fail (7 before).
+- Belt: a thing that is lost from view once is not found again (`TrackingLost` until the tries run out).
+
+Tried and removed: cutting a heap at the pointed place (no gain on 5 bin seeds).
+
+Regressions at 9c8ac5e: safety, two-arm, zoo (floor 12), disturbance, push, bench, control, memory, simulator and MCP suites pass, 267 tests, 1 ignored.
+`mcp_flip_180_and_blocker_refusal_auto_clear`, which failed before, passes now; why was not examined.
+
+Limits: a real see-through thing that newly appears is an obstacle only after about 0.25-0.4 s of pictures, before that only a doubt that
+slows or diverts planned motions. The camera error is assumed to be a constant shift. Runs were slower than real time with 8 in parallel.
+Simulation only; the request stands in for the VLM.
+
+Next: before closing the hand, and again before claiming success, check that the thing is the one that was asked for (colour and size
+against the first look), and look for lost things again. Then separate heaps. Develop on 101-130, score on new seeds.
+
 ## Real surfaces, insertion by touch, learned eyes · 1146fb5
 
 Failure: objects were treated as boxes, touching things became one, and a plug standing on its socket counted as in.
