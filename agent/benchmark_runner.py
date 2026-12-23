@@ -321,6 +321,7 @@ def run_episode(
             **({"control_timings": adapter.control_timings} if via_mcp else {}),
             "worker_pid": os.getpid(),
             "success": bool(res["success"]),
+            "success_at_any_step": getattr(adapter, "success_at_any_step", None),
             "wall_s": float(res["wall_s"]),
             "vlm_wall_s": round(vlm_wall_s, 2),
             **{k:res[k] for k in ("overlap_s","unoverlapped_inference_s","cold_start_inference_s","discarded_lookahead")},

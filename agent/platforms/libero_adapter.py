@@ -70,6 +70,8 @@ REPOSTURE_DQ_PER_STEP = 0.05  # rad per control step (1 rad/s at 20 Hz) while re
 class LiberoAdapter(PlatformAdapter):
     """LIBERO-Long / LIBERO-100 single-arm Franka Panda Platform Adapter (`Omega_libero`)."""
 
+    success_at_any_step = False  # LIBERO's own rule; subclasses may skip this class's `__init__`
+
     VIDEO_TAG = "LIBERO-Long"  # suite name stamped on recorded frames
     # Index of the arm the skills drive (robosuite names: `robot{i}_`, `gripper{i}_`). Two-arm scenes
     # keep the idle arm(s) on a fixed hold via `_full_action`; `select_arm` swaps per-arm state in.
@@ -353,6 +355,7 @@ class LiberoAdapter(PlatformAdapter):
         self._gripper_cmd = -1.0
         self._total_steps = 0
         self._env_done = False
+        self.success_at_any_step = False
         self._tags.clear()
         self._episodic.reset()
         self._clear_held_state()
@@ -505,7 +508,9 @@ class LiberoAdapter(PlatformAdapter):
         if getattr(self, "_motion_session", None) is not None:
             action = self._motion_session.before_step(action)
         command_sent()
-        self._last_obs, _, _, _ = self._env.step(self._full_action(action))
+        self._last_obs, _, goal_holds, _ = self._env.step(self._full_action(action))
+        # Scoring only: LIBERO's own evaluation ends an episode at the first step where the goal holds.
+        self.success_at_any_step = self.success_at_any_step or bool(goal_holds)
         self._total_steps += 1
         if self._contact_auditor is not None:
             self._contact_auditor.audit_step(self._total_steps)

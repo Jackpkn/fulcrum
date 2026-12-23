@@ -71,6 +71,10 @@ class McpLiberoAdapter(PlatformAdapter):
         return int(self._session._require().total_steps)
 
     @property
+    def success_at_any_step(self) -> bool:
+        return bool(self._session._require().success_at_any_step)
+
+    @property
     def contact_auditor(self) -> Any:
         return self._session._require().contact_auditor
 
