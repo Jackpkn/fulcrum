@@ -37,7 +37,8 @@ Worse, or not better:
   moved. The old program claimed nothing wrongly in these 40 runs.
 - Belt, clean 405: 25% instead of 50%. Messy bin runs take longer (143 s instead of 103 s of wall time).
 - Bin: a heap is still seen as one thing wider than the hand, the main
-  cause seen on the practice seeds. 6 of 10 runs fail (7 before).
+  cause seen on the practice seeds. 6 of 10 runs fail (7 before). In 2 of the 4
+  finished ones (seed 404) the robot reported a failure although the judge found the thing delivered; the old program did so twice too.
 - Belt: a thing that is lost from view once is not found again (`TrackingLost` until the tries run out).
 
 Tried and removed: cutting a heap at the pointed place (no gain on 5 bin seeds).
