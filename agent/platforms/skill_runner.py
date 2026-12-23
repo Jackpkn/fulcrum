@@ -21,6 +21,7 @@ import numpy as np
 from agent.platforms.base import NATIVE_LIB, native_lib_path
 from agent.platforms.fk_swept_guard import build_held_payload_local_capsules
 from agent.platforms.wrist_roll import wrist_roll
+from agent.platforms.opening import measure_opening
 from agent.platforms.rgbd_geometry import (
     build_ee_rot,
     cap_profile,
@@ -438,6 +439,11 @@ def _receptacle_floor(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[st
     return {"kind": "measured", "value": value}
 
 
+def _receptacle_opening(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    pts = frame_points_world(_capture(adapter))
+    return {"kind": "opening", "value": measure_opening(pts, prim["center"], prim["half_extents"], adapter._table_z)}
+
+
 def _run_skill(adapter: LiberoAdapter, prim: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     out = adapter.execute_skill(str(prim["name"]), dict(prim["args"]))
     if prim["name"] == "place":
@@ -533,6 +539,7 @@ _CARRY_OPS = {
     "hover_clusters": _hover_clusters,
     "corridor_top_z": _corridor_top_z,
     "receptacle_floor": _receptacle_floor,
+    "receptacle_opening": _receptacle_opening,
     "run_skill": _run_skill,
     "set_supports": _set_supports,
     "read_tags": _read_tags,

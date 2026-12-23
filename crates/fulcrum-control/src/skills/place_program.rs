@@ -10,16 +10,27 @@ use crate::skills::contact_program::{
 use crate::skills::pick_program::{ClusterFootprint, PickScene, is_rolling_spheroid};
 use crate::skills::program::{
     ArmReading, MotionLimits, Outcome, Primitive, PrimitiveResult, SkillProgram, Step, TagView,
-    WristPose, yaw_near_home,
+    WristPose, wrap_angle, yaw_near_home,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 mod feedback;
+mod fit;
 mod surface;
 
+pub use fit::Opening;
+use fit::{Fit, Footprint};
+
 const SEAT_CLEARANCE_M: f64 = 0.008; // release gap above the measured floor
+const FIT_MAX_HALF_THICKNESS_M: f64 = 0.036; // thicker payloads are held by an edge, not across their center
+const FIT_SETTLE_TOL_M: f64 = 0.003; // hand error allowed above a slot with millimetres of play
+const FIT_DEFLECT_M: f64 = 0.004; // pushed this far aside while entering: the payload touches a wall
+const FIT_ENTRY_M: f64 = 0.020; // depth below the rim at which a free entry is confirmed
+const FIT_ENTRY_STEP_M: f64 = 0.0035; // descent per control step, to bound a blocked push
+const FIT_SHIFT_M: f64 = 0.006; // step away from a wall felt on the way in
+const FIT_MAX_TRIES: u32 = 3;
 const EDGE_PROBE_MARGIN_M: f64 = 0.03; // start the anchor-edge probe this far outside its box
 const SPIRAL_RADII_M: [f64; 2] = [0.0045, 0.009];
 
@@ -147,11 +158,18 @@ enum PlaceStage {
     Rehover,
     Hover,
     Recentre,
+    /// Holding still above a tight slot.
+    Settle,
+    /// Lowering the payload just past the rim to feel whether it is clear of the walls.
+    Enter,
     Descent,
     Touch,
     Spiral(usize),
     RollGrip,
-    Opening { directional: bool, retry: bool },
+    Opening {
+        directional: bool,
+        retry: bool,
+    },
     DirCorridor,
     DirHigh,
     DirEntry,
@@ -172,6 +190,7 @@ pub struct Place {
     scoop: Option<[f64; 5]>,
     center_hover_z: f64,
     hover_z: f64,
+    fit_tries: u32,
     target_z: f64,
     exclude: Vec<String>,
     routes: Vec<(f64, Vec<V3>)>,
@@ -198,6 +217,7 @@ impl Place {
             scoop: None,
             center_hover_z: 0.0,
             hover_z: 0.0,
+            fit_tries: 0,
             target_z: 0.0,
             exclude: Vec::new(),
             routes: Vec::new(),
@@ -400,7 +420,67 @@ impl Place {
             self.stage = PlaceStage::Hover;
             return self.q.act([Primitive::HoverClusters]);
         }
+        if self.tight_axis().is_some() {
+            return self.settle();
+        }
         self.descent(ArmReading::default())
+    }
+
+    /// Direction of least play when the payload goes into a tight slot (set by `carry`).
+    fn tight_axis(&self) -> Option<[f64; 2]> {
+        serde_json::from_value(self.inp.args.get("_tight_axis")?.clone()).ok()?
+    }
+
+    fn settle(&mut self) -> Step {
+        self.fit_tries += 1;
+        self.stage = PlaceStage::Settle;
+        let lim = MotionLimits {
+            tol_m: Some(FIT_SETTLE_TOL_M),
+            ..limits(Some(80), None)
+        };
+        let p = self.move_held([self.dst[0], self.dst[1], self.hover_z], lim, true);
+        self.q.act([p])
+    }
+
+    /// Hand height with the payload's bottom just below the rim of the slot.
+    fn entry_z(&self) -> Option<f64> {
+        let rim = arg_f(&self.inp.args, "_rim_z")?;
+        Some(rim + self.inp.held.bottom_below_ee_m? - FIT_ENTRY_M).map(|z| z.max(self.dst[2]))
+    }
+
+    fn enter(&mut self, z: f64, from_z: f64) -> Step {
+        self.stage = PlaceStage::Enter;
+        let steps = ((from_z - z) / FIT_ENTRY_STEP_M).ceil() as u32 + 10;
+        let p = self.move_held(
+            [self.dst[0], self.dst[1], z],
+            MotionLimits {
+                tol_m: Some(FIT_SETTLE_TOL_M),
+                ..limits(Some(steps), None)
+            },
+            true,
+        );
+        self.q.act([p])
+    }
+
+    /// The hand was pushed aside on its way down: the payload rests on a wall, not in the slot. A wall
+    /// pushes the hand away from itself, so the next try starts a step further in that direction.
+    fn off_the_wall(&mut self, a: ArmReading) -> Option<Step> {
+        let u = self.tight_axis()?;
+        let side = [a.ee_pos[0] - self.dst[0], a.ee_pos[1] - self.dst[1]];
+        if norm2(side) <= FIT_DEFLECT_M {
+            return None;
+        }
+        if self.fit_tries >= FIT_MAX_TRIES {
+            let ee = a.ee_pos.map(round4);
+            return Some(Step::fail("InsertionBlocked", json!({ "ee_pos": ee })));
+        }
+        let step = FIT_SHIFT_M.copysign(side[0] * u[0] + side[1] * u[1]);
+        self.dst = [
+            self.dst[0] + step * u[0],
+            self.dst[1] + step * u[1],
+            self.dst[2],
+        ];
+        Some(self.settle())
     }
 
     fn descent(&mut self, a: ArmReading) -> Step {
@@ -709,6 +789,16 @@ impl SkillProgram for Place {
                 }
                 self.descent(a)
             }
+            PlaceStage::Settle => {
+                if a.slip {
+                    return self.slip_fault();
+                }
+                match self.entry_z() {
+                    Some(z) if z < a.ee_pos[2] => self.enter(z, a.ee_pos[2]),
+                    _ => self.descent(a),
+                }
+            }
+            PlaceStage::Enter => self.off_the_wall(a).unwrap_or_else(|| self.descent(a)),
             PlaceStage::Descent => {
                 let Some(PrimitiveResult::PathCheck { ok, detail }) = result else {
                     return protocol_error("descent");
@@ -871,6 +961,7 @@ enum CarryStage {
     Start,
     Edge,
     Floor,
+    Opening,
     Picked,
     Resume,
     Placed,
@@ -881,6 +972,16 @@ enum CarryStage {
     Verify(Option<[[f64; 3]; 2]>),
     Output,
     Finished,
+}
+
+/// A payload turned to go between close walls.
+#[derive(Debug, Clone, Copy)]
+struct TightFit {
+    yaw_rad: f64,
+    /// Lowest hand height: the fingers open across the slot, so they stay above its walls.
+    hand_z: f64,
+    tight_axis: [f64; 2],
+    rim_z: f64,
 }
 
 pub struct Carry {
@@ -897,6 +998,7 @@ pub struct Carry {
     gentle: bool,
     dst_xyz: V3,
     floor_z: Option<f64>,
+    fitted: Option<TightFit>,
     refreshed: bool,
     retry: i64,
     max_retries: i64,
@@ -952,6 +1054,7 @@ impl Carry {
             gentle: false,
             dst_xyz: [0.0; 3],
             floor_z: None,
+            fitted: None,
             refreshed: false,
             retry: 0,
             max_retries: 2,
@@ -1178,6 +1281,77 @@ impl Carry {
         self.pick()
     }
 
+    /// Aim between the walls, turning the payload when it does not fit as it would be held.
+    fn fit_to(&mut self, open: Opening) {
+        let Some((foot, grasp_yaw)) = self.held_footprint() else {
+            return;
+        };
+        let want = [self.dst_xyz[0], self.dst_xyz[1]];
+        let Some(fit) = open.fit(foot, want) else {
+            return;
+        };
+        let Fit {
+            xy,
+            turn_rad,
+            tight_axis,
+        } = fit;
+        (self.dst_xyz[0], self.dst_xyz[1]) = (xy[0], xy[1]);
+        let top = self
+            .dst
+            .as_ref()
+            .and_then(|d| self.inp.tags.get(d))
+            .and_then(|d| d.pos_world.zip(d.half_extents))
+            .map(|(p, he)| p[2] + he[2]);
+        if let (true, Some(top)) = (turn_rad != 0.0, top) {
+            self.fitted = Some(TightFit {
+                yaw_rad: wrap_angle(grasp_yaw + turn_rad),
+                hand_z: top + self.inp.scene.fingertip_reach_m + SEAT_CLEARANCE_M,
+                tight_axis,
+                rim_z: top,
+            });
+        }
+    }
+
+    /// Footprint of a flat payload as gripped across its thin side, and the wrist yaw of that grip.
+    fn held_footprint(&self) -> Option<(Footprint, f64)> {
+        let a = &self.inp.args;
+        let src = self.inp.tags.get(self.src.as_ref()?)?;
+        let (he, [qw, _, _, qz]) = (src.half_extents?, src.quat_world?);
+        let custom = ["pick_yaw_rad", "yaw_rad"]
+            .iter()
+            .any(|k| a.get(*k).is_some_and(Value::is_number));
+        let other_grip = [
+            "grasp_mode",
+            "rim_dir_xy",
+            "place_yaw_rad",
+            "approach_dir",
+            "_resume",
+        ]
+        .iter()
+        .any(|k| a.get(*k).is_some_and(|v| !v.is_null()));
+        if custom || other_grip || he[0].min(he[1]) > FIT_MAX_HALF_THICKNESS_M {
+            return None;
+        }
+        let turned = if he[1] > he[0] {
+            0.5 * std::f64::consts::PI
+        } else {
+            0.0
+        };
+        let yaw_rad = 2.0 * qz.atan2(qw) + turned;
+        let half_extents_xy = [he[0].max(he[1]), he[0].min(he[1])];
+        let grasp = yaw_near_home(
+            yaw_rad + 0.5 * std::f64::consts::PI,
+            self.inp.scene.home_yaw,
+        );
+        Some((
+            Footprint {
+                half_extents_xy,
+                yaw_rad,
+            },
+            grasp,
+        ))
+    }
+
     fn pick(&mut self) -> Step {
         let a = &self.inp.args;
         let key_or = |k: &str, alt: Value| a.get(k).cloned().unwrap_or(alt);
@@ -1273,6 +1447,10 @@ impl Carry {
             self.dst_xyz[2] = self.dst_xyz[2].min(seat_z);
             self.gentle = true;
         }
+        if let Some(fit) = self.fitted {
+            self.dst_xyz[2] = self.dst_xyz[2].min(fit.hand_z);
+            self.gentle = true;
+        }
         let a = &self.inp.args;
         let spiral = match a.get("spiral_search") {
             Some(v) => truthy(Some(v)),
@@ -1285,9 +1463,11 @@ impl Carry {
                 .or_else(|| a.get("yaw_rad"))
                 .filter(|v| !v.is_null())
                 .cloned()
-                .unwrap_or_else(|| json!(self.relation_yaw)),
+                .unwrap_or_else(|| json!(self.fitted.map(|f| f.yaw_rad).or(self.relation_yaw))),
             "spiral_search": spiral,
             "gentle_touchdown": self.gentle,
+            "_tight_axis": self.fitted.map(|f| f.tight_axis),
+            "_rim_z": self.fitted.map(|f| f.rim_z),
         });
         for k in [
             "approach_dir",
@@ -1357,15 +1537,26 @@ impl SkillProgram for Carry {
                 self.pick()
             }
             CarryStage::Floor => {
+                let d = self.dst.as_ref().and_then(|d| self.inp.tags.get(d));
+                let Some((dp, dhe)) = d.and_then(|d| d.pos_world.zip(d.half_extents)) else {
+                    return self.pick();
+                };
                 if let Some(PrimitiveResult::Measured { value: Some(floor) }) = result {
-                    let d = self.dst.as_ref().and_then(|d| self.inp.tags.get(d));
-                    if let Some((dp, dhe)) = d.and_then(|d| d.pos_world.zip(d.half_extents)) {
-                        // Only deep receptacles (walls taller than the payload) need seating; on shallow ones
-                        // the rim release is already a short drop and lowering further risks the hand on the rim.
-                        if (dp[2] + dhe[2]) - floor > 2.0 * self.src_he[2] {
-                            self.floor_z = Some(*floor);
-                        }
+                    // Only deep receptacles (walls taller than the payload) need seating; on shallow ones
+                    // the rim release is already a short drop and lowering further risks the hand on the rim.
+                    if (dp[2] + dhe[2]) - floor > 2.0 * self.src_he[2] {
+                        self.floor_z = Some(*floor);
                     }
+                }
+                self.stage = CarryStage::Opening;
+                self.q.act([Primitive::ReceptacleOpening {
+                    center: dp,
+                    half_extents: dhe,
+                }])
+            }
+            CarryStage::Opening => {
+                if let Some(PrimitiveResult::Opening { value: Some(open) }) = result {
+                    self.fit_to(*open);
                 }
                 self.pick()
             }
@@ -1755,6 +1946,155 @@ mod tests {
             [0.2, 0.],
         );
         assert!(steps.iter().any(|s|matches!(s,Step::Do{primitive:Primitive::RunSkill{name,args}} if name=="pick" && args["_pick_retry"]==1)));
+    }
+
+    /// Drive a tight placement; while entering, the hand ends `push(n)` metres along y from its target.
+    fn drive_tight_place(push: impl Fn(usize) -> f64) -> (Vec<V3>, Step) {
+        let scene = carry_input(json!({})).scene;
+        let dst = [0.2, 0.1, 0.96];
+        let mut prog = Place::new(PlaceInput {
+            scene,
+            held: HeldView {
+                label: Some("book".into()),
+                half_extents: Some([0.057, 0.018, 0.07]),
+                bottom_below_ee_m: Some(0.11),
+                ..Default::default()
+            },
+            supports: vec![],
+            workspace_min: [-1.0; 3],
+            args: json!({ "xyz": dst, "yaw_rad": 0.0, "_tight_axis": [0.0, 1.0], "_rim_z": 0.95 }),
+        });
+        let (mut entries, mut step, mut ee) = (vec![], prog.next(None), [0.0, 0.0, 1.1]);
+        for _ in 0..80 {
+            let Step::Do { primitive } = &step else { break };
+            let mut reached = true;
+            let mut jaw_width_m = 0.03;
+            let result = match primitive {
+                Primitive::PlanTransit { xy, hover_z, .. } => PrimitiveResult::Transit {
+                    waypoints: Some(vec![[xy[0], xy[1], *hover_z]]),
+                    min_clearance_m: 0.05,
+                    worst_link: String::new(),
+                },
+                Primitive::CarryWaypoints { waypoints, .. } => {
+                    ee = *waypoints.last().unwrap();
+                    PrimitiveResult::Motion {
+                        reached,
+                        stalled: false,
+                    }
+                }
+                Primitive::MoveTo { xyz, .. } => {
+                    ee = *xyz;
+                    if prog.stage == PlaceStage::Enter {
+                        let aside = push(entries.len());
+                        entries.push(*xyz);
+                        ee[1] += aside;
+                        reached = aside == 0.0;
+                    }
+                    PrimitiveResult::Motion {
+                        reached,
+                        stalled: !reached,
+                    }
+                }
+                Primitive::Grip { .. } => {
+                    jaw_width_m = 0.08;
+                    PrimitiveResult::Done
+                }
+                _ => PrimitiveResult::Done,
+            };
+            let arm = ArmReading {
+                ee_pos: ee,
+                jaw_width_m,
+                ..Default::default()
+            };
+            step = prog.next(Some(&Outcome { arm, result }));
+        }
+        (entries, step)
+    }
+
+    #[test]
+    fn a_tight_entry_steps_away_from_the_wall_that_pushed_it() {
+        for side in [1.0, -1.0] {
+            let (tries, end) = drive_tight_place(|n| if n == 0 { side * 0.008 } else { 0.0 });
+            assert_eq!(tries.len(), 2);
+            assert!((tries[1][1] - tries[0][1] - side * FIT_SHIFT_M).abs() < 1e-9);
+            assert!(matches!(end, Step::Done { .. }), "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_blocked_tight_entry_is_reported_with_the_payload_still_held() {
+        let (tries, end) = drive_tight_place(|_| 0.008);
+        assert_eq!(tries.len(), FIT_MAX_TRIES as usize);
+        let Step::Fail { fault, .. } = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(fault["kind"], json!("InsertionBlocked"));
+    }
+
+    /// A book-shaped payload carried into a compartment with the given measured opening.
+    fn place_args_into(opening: Option<Opening>) -> Value {
+        let mut inp = carry_input(json!({ "label": "book", "target_label": "slot" }));
+        let tag = |p: V3, he: V3, container: bool| CarryTag {
+            pos_world: Some(p),
+            half_extents: Some(he),
+            quat_world: Some([1.0, 0.0, 0.0, 0.0]),
+            is_container: container,
+            region_anchor: container,
+            is_thin_plate: false,
+            is_hollow_open: false,
+        };
+        inp.tags.insert(
+            "book".into(),
+            tag([0.0, 0.0, 0.87], [0.057, 0.018, 0.07], false),
+        );
+        inp.tags.insert(
+            "slot".into(),
+            tag([0.2, 0.0, 0.88], [0.05, 0.06, 0.07], true),
+        );
+        let mut prog = Carry::new(inp);
+        let mut step = prog.next(None);
+        for _ in 0..12 {
+            let Step::Do { primitive } = &step else { break };
+            let result = match primitive {
+                Primitive::ReceptacleFloor { .. } => {
+                    PrimitiveResult::Measured { value: Some(0.81) }
+                }
+                Primitive::ReceptacleOpening { .. } => PrimitiveResult::Opening { value: opening },
+                Primitive::RunSkill { name, args } if name == "place" => return args.clone(),
+                Primitive::RunSkill { .. } => PrimitiveResult::SkillOutput {
+                    output: json!({ "ok": true }),
+                    held_bottom_below_ee_m: Some(0.10),
+                },
+                _ => PrimitiveResult::Done,
+            };
+            step = prog.next(Some(&Outcome {
+                arm: ArmReading::default(),
+                result,
+            }));
+        }
+        panic!("carry never placed: {step:?}")
+    }
+
+    #[test]
+    fn carry_turns_a_book_along_a_narrow_slot_and_keeps_the_fingers_above_its_walls() {
+        let slot = |half| {
+            Some(Opening {
+                center_xy: [0.21, 0.01],
+                half_extents_xy: half,
+                yaw_rad: 0.0,
+            })
+        };
+        let args = place_args_into(slot([0.028, 0.062]));
+        // The book's long side starts along x; the slot is long in y, and the grip is across the book.
+        assert!(
+            args["yaw_rad"].as_f64().unwrap().sin().abs() < 1e-9,
+            "{args}"
+        );
+        assert!((args["xyz"][0].as_f64().unwrap() - 0.21).abs() < 0.01);
+        assert!(args["xyz"][2].as_f64().unwrap() >= 0.95 + 0.0095);
+        // Room to spare, or nothing measured: the wrist keeps its yaw.
+        assert!(place_args_into(slot([0.1, 0.1]))["yaw_rad"].is_null());
+        assert!(place_args_into(None)["yaw_rad"].is_null());
     }
 
     #[test]

@@ -207,6 +207,11 @@ pub enum Primitive {
         half_extents: [f64; 3],
         yaw_rad: f64,
     },
+    /// Fresh depth: the free rectangle between the walls around a receptacle or compartment center.
+    ReceptacleOpening {
+        center: [f64; 3],
+        half_extents: [f64; 3],
+    },
     /// Run another skill and return its output (composition: carry = pick + place).
     RunSkill {
         name: String,
@@ -289,6 +294,10 @@ pub enum PrimitiveResult {
     /// A scalar perception measurement (`None` = not observed).
     Measured {
         value: Option<f64>,
+    },
+    /// The free rectangle between a receptacle's walls (`None` = not enclosed or not observed).
+    Opening {
+        value: Option<crate::skills::place_program::Opening>,
     },
     Overhead {
         count: u64,
