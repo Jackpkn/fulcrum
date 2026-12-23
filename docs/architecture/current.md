@@ -1,5 +1,38 @@
 # Current experiment
 
+## Real surfaces, insertion by touch, learned eyes · 1146fb5
+
+Failure: objects were treated as boxes, touching things became one, and a plug standing on its socket counted as in.
+Developed on seeds 101-114, frozen at 1146fb5, then scored once on unused seeds 301-305. Finished runs out of 5:
+
+| Task | da4dd86, 96x72 | new, 96x72 | new, 320x240 colour | + learned eyes |
+|---|---:|---:|---:|---:|
+| Plug, clean | 0 | 1 | **5** | 0 |
+| Plug, messy | 0 | 0 | 0 | 0 |
+| Bin, clean / messy | 0 / 2 | 0 / 2 | 0 / 0 | 2 / 1 |
+| Belt, clean / messy (goals reached) | 0 (50% / 5%) | 0 (50% / 10%) | 0 (50% / 0%) | 0 (75% / 15%) |
+| Control, clean / messy | 5 / 3 | 5 / 3 | 5 / 2 | 5 / 2 |
+| All 40 | 10 | 11 | 12 | 10 |
+| Wrongly claimed done | 6 | 3 | 1 | 7 |
+
+**One clear gain: the plug with the sharper colour camera. Overall there is no clear gain.** The old code was not run with
+the sharper camera, so that column mixes camera and skill. Rows in `docs/validation/bench_v2/scores.csv`. The cable, cap,
+towel, hand-over, 20-step and unpacking tasks and the surprise conditions were not scored again.
+
+- Insertion (`feel.rs`, `insert.rs`): soft landing, spiral until the tip drops, push home, camera check of the depth.
+- Learned eyes (`training/eyes`, 789k weights, random simulated scenes only, allowed by the user as an exception to the rule
+  against training): help in piles, but lose the plug and claim success wrongly 7 times. They stay **off by default**.
+- Main cause of messy failures: 77 of 115 failed attempts with the colour camera are safety stops. `transparent.rs` takes depth
+  holes for glass, 5,795-24,344 times in a run. On practice seeds 101-103 the messy cube was delivered 1/3 with colour and
+  3/3 without. The check that a hole is ringed by table is too weak. Not fixed yet.
+
+Regressions: control, memory, simulator, safety, zoo (14/18), push, disturbance, two-arm and bench suites pass. The tick-time check fails
+under parallel load and passes alone (3/3). `mcp_flip_180_and_blocker_refusal_auto_clear` fails with the same numbers on cc6dedc.
+
+Limits: a look with the learned eyes takes about 0.1-0.2 s on a laptop. Simulation only; the request stands in for the VLM.
+
+Next: believe in glass only when a hole stays in place over several pictures, then measure the messy cells again on new seeds.
+
 ## Realistic benchmark: where today's system stands · da4dd86
 
 Question: how far is the current system from general work, before changing anything? `crates/fulcrum-bench`
