@@ -119,13 +119,7 @@ fn push_once(
     let hover_pos = Vector3::new(behind_xy.x, behind_xy.y, hover_z);
     let contact_start = Vector3::new(behind_xy.x, behind_xy.y, push_z);
     let retract_pos = Vector3::new(end_xy.x, end_xy.y, hover_z);
-    // Open jaws into a symmetric 2-finger cradle across `push_dir` so curved spheres/capsules
-    // cannot slip sideways off a narrow closed tip.
-    let minor_span = (2.0 * slot.half_extents[0].min(slot.half_extents[1])) as f64;
-    let closed_w = (minor_span * 0.72).clamp(
-        ctx.cfg.robot.gripper_min_width_m,
-        (ctx.cfg.robot.gripper_max_width_m - 0.012).max(ctx.cfg.robot.gripper_min_width_m),
-    );
+    let closed_w = ctx.cfg.robot.gripper_min_width_m;
     let excluded = [target_key];
 
     // 1. Move cradle jaws cleanly to hover behind the object.

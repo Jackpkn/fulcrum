@@ -5,6 +5,7 @@
 //! world changed while the VLM was thinking, or an earlier step achieved it). Cancellation stops
 //! the job between steps and aborts the motion in flight through the kernel's cancel flag.
 
+use crate::ledger::WorldLedger;
 use crate::predicates::enrich_world_state;
 use crate::shm_client::LazyShmSession;
 use crate::tools::skill_packet;
@@ -53,6 +54,11 @@ pub fn run_plan(session: &mut LazyShmSession, steps: &[Value], ctl: &dyn PlanCon
         let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let was_cancelled = result["fault"]["kind"] == "Cancelled";
         results.push(result);
+        session
+            .ledger
+            .lock()
+            .expect("ledger lock")
+            .sync_execution(steps, &results);
         ctl.on_progress(idx + 1, None, &results);
         if !ok {
             state = if was_cancelled { "cancelled" } else { "failed" };
@@ -62,6 +68,13 @@ pub fn run_plan(session: &mut LazyShmSession, steps: &[Value], ctl: &dyn PlanCon
     let world = session
         .observe_world()
         .map(enrich_world_state)
+        .map(|w| {
+            session
+                .ledger
+                .lock()
+                .expect("ledger lock")
+                .reconcile_world(w)
+        })
         .unwrap_or_else(|e| json!({ "error": e }));
     json!({
         "ok": state == "succeeded",
@@ -69,6 +82,8 @@ pub fn run_plan(session: &mut LazyShmSession, steps: &[Value], ctl: &dyn PlanCon
         "steps_executed": results,
         "gripper_state": world["gripper_state"],
         "containment": world["containment"],
+        "stored_relations": world["stored_relations"],
+        "plan": world["plan"],
     })
 }
 
@@ -94,7 +109,13 @@ fn run_step(
         }
         Err(e) => return tagged(json!({ "ok": false, "error": e })),
     };
-    match session.observe_world().map(enrich_world_state) {
+    match session.observe_world().map(enrich_world_state).map(|w| {
+        session
+            .ledger
+            .lock()
+            .expect("ledger lock")
+            .reconcile_world(w)
+    }) {
         Ok(world) => {
             if let Some(reason) = already_satisfied(skill, args, &world) {
                 return tagged(json!({ "ok": true, "skipped": true, "reason": reason }));
@@ -161,11 +182,26 @@ impl WorldView<'_> {
         if !self.unique(subject) || !self.unique(target) {
             return None;
         }
-        self.0["containment"]
-            .as_array()?
-            .iter()
-            .find(|r| r["subject"] == subject && r["target"] == target)?["relation"]
-            .as_str()
+        if let Some(rel) = self
+            .0
+            .get("containment")
+            .and_then(|c| c.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|r| r["subject"] == subject && r["target"] == target)
+                    .and_then(|r| r["relation"].as_str())
+            })
+        {
+            return Some(rel);
+        }
+        self.0
+            .get("stored_relations")
+            .and_then(|s| s.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|r| r["subject"] == subject && r["target"] == target)
+                    .and_then(|r| r["relation"].as_str())
+            })
     }
 }
 
@@ -200,7 +236,7 @@ fn already_satisfied(skill: &str, args: &Value, world: &Value) -> Option<String>
             }
             if let Some(target) = s("target_label") {
                 let rel = w.relation(lbl, target)?;
-                return matches!(rel, "ON" | "INSIDE")
+                return matches!(rel, "ON" | "INSIDE" | "STORED_INSIDE")
                     .then(|| format!("{lbl} is already {rel} {target}"));
             }
             let (gx, gy) = xy(args.get("target_xyz")?)?;
@@ -267,11 +303,17 @@ pub struct JobQueue {
 }
 
 impl JobQueue {
+    #[cfg(test)]
     pub fn spawn(shm_path: &str) -> Self {
+        Self::spawn_with_ledger(shm_path, Arc::new(Mutex::new(WorldLedger::default())))
+    }
+
+    pub fn spawn_with_ledger(shm_path: &str, ledger: Arc<Mutex<WorldLedger>>) -> Self {
         let jobs: Registry = Arc::default();
         let (tx, rx) = channel::<u64>();
         let worker_jobs = Arc::clone(&jobs);
         let mut session = LazyShmSession::new(shm_path);
+        session.ledger = ledger;
         std::thread::spawn(move || {
             for id in rx {
                 let (steps, cancel) = {

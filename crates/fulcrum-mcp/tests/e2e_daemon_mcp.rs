@@ -754,3 +754,74 @@ fn skill_memory_survives_restart_and_episode_report_ranks_failures() {
     drop(_daemon);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn e2e_wrist_inspection_and_long_horizon_plan_ledger() {
+    let dir = std::env::temp_dir().join(format!("fulcrum_e2e_ledger_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let shm = dir.join("bus.shm");
+    let xml = dir.join("scene.xml");
+
+    let _daemon = spawn_daemon("stack", "oracle", &shm, &xml);
+    let mut mcp = McpProc::spawn(&shm, Some(&xml), None);
+
+    let initial_world = mcp.call_tool_json("observe_world", json!({}));
+    assert!(initial_world["workspace_blockers"].is_array());
+    assert!(initial_world["stored_relations"].is_array());
+
+    // 1. Register a persistent multi-step semantic `<plan>`.
+    let steps = json!([
+        {"description": "Inspect top_cube closely with wrist_cam", "skill": "inspect_wrist", "args": {"label": "top_cube", "standoff_m": 0.24}},
+        {"description": "Stack top_cube on base_block", "skill": "stack", "args": {"top_label": "top_cube", "base_label": "base_block"}},
+        {"description": "Verify idempotent stack is skipped when already ON", "skill": "stack", "args": {"top_label": "top_cube", "base_label": "base_block"}}
+    ]);
+    let plan0 = mcp.call_tool_json(
+        "set_plan",
+        json!({"goal": "Inspect and stack tabletop cubes", "steps": steps}),
+    );
+    assert_eq!(plan0["total_steps"], 3);
+    assert_eq!(plan0["completed_count"], 0);
+    assert_eq!(plan0["next_pending_step"]["step_index"], 0);
+
+    // 2. Call `inspect_wrist` standalone and verify BOTH SoM PNG image + structured readout.
+    let insp_resp = mcp.call_tool(
+        "inspect_wrist",
+        json!({"label": "top_cube", "standoff_m": 0.24}),
+    );
+    let content = insp_resp["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "inspect_wrist must return PNG + JSON");
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/png");
+    let insp_json: Value = serde_json::from_str(content[1]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(insp_json["ok"], true, "inspect_wrist failed: {insp_json}");
+    assert_eq!(insp_json["view"]["camera"], "wrist_cam");
+
+    // 3. Execute multi-step plan and verify step ledger updates + idempotent skip on step 2.
+    let exec_res = mcp.call_tool_json("execute_plan", json!({"steps": steps}));
+    assert_eq!(exec_res["ok"], true, "execute_plan failed: {exec_res}");
+    assert_eq!(exec_res["steps_executed"][2]["skipped"], true);
+
+    let after_world = mcp.call_tool_json("observe_world", json!({}));
+    assert_eq!(
+        after_world["plan"]["all_done"], true,
+        "plan={}",
+        after_world["plan"]
+    );
+    assert_eq!(after_world["plan"]["completed_count"], 3);
+    assert!(
+        after_world["stored_relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["subject"] == "top_cube"
+                && r["relation"] == "ON"
+                && r["target"] == "base_block"),
+        "expected persisted ON relation in stored_relations: {}",
+        after_world["stored_relations"]
+    );
+
+    drop(mcp);
+    drop(_daemon);
+    let _ = std::fs::remove_dir_all(dir);
+}

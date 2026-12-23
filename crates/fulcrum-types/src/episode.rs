@@ -58,7 +58,7 @@ impl EpisodeRecord {
 }
 
 pub fn op_name(op: u32) -> &'static str {
-    const OPS: [(CommandOp, &str); 15] = [
+    const OPS: [(CommandOp, &str); 16] = [
         (CommandOp::Noop, "noop"),
         (CommandOp::TagObject, "tag_object"),
         (CommandOp::Pick, "pick"),
@@ -74,6 +74,7 @@ pub fn op_name(op: u32) -> &'static str {
         (CommandOp::Carry, "carry"),
         (CommandOp::Press, "press"),
         (CommandOp::Insert, "insert"),
+        (CommandOp::InspectView, "inspect_wrist"),
     ];
     OPS.iter()
         .find(|(o, _)| *o as u32 == op)

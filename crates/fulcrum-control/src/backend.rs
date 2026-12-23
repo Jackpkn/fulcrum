@@ -79,6 +79,11 @@ pub trait RobotBackend {
     fn step_torque(&mut self, tau_nm: &[f64], gripper_width_m: f64);
     /// Sample current 3D foreground cloud + clusters from calibrated depth sensors into `WorldMemory`.
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA);
+    /// Active wrist-camera inspection: same pipeline as `perceive_into_memory`, but forces any
+    /// calibrated eye-in-hand depth camera into the fusion and `VisibilityGrid` carve.
+    fn perceive_inspect(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
+        self.perceive_into_memory(mem, cloud_scratch);
+    }
 }
 
 #[inline]

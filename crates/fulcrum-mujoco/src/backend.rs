@@ -559,8 +559,13 @@ impl MujocoBackend {
             // The workspace box and voxel size are validated at startup; failure is an invariant
             // violation, not a runtime condition to skip.
             mem.visibility = Some(
-                VisibilityGrid::new(lo, hi, mem.cfg.voxel_size_m, mem.cfg.tracking_max_age_ns)
-                    .expect("validated workspace box and voxel size"),
+                VisibilityGrid::new(
+                    lo,
+                    hi,
+                    mem.cfg.voxel_size_m,
+                    mem.cfg.tracking_max_age_ns.saturating_mul(25),
+                )
+                .expect("validated workspace box and voxel size"),
             );
         }
         let sigma = mem.cfg.tracking_sigma_m;
@@ -865,11 +870,36 @@ impl RobotBackend for MujocoBackend {
     }
 
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
+        self.perceive_with_mode(mem, cloud_scratch, false);
+    }
+
+    fn perceive_inspect(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
+        self.perceive_with_mode(mem, cloud_scratch, true);
+    }
+}
+
+impl MujocoBackend {
+    fn perceive_with_mode(
+        &self,
+        mem: &mut WorldMemory,
+        cloud_scratch: &mut PointCloudSoA,
+        force_wrist: bool,
+    ) {
         match self.perception_mode {
             PerceptionMode::DepthRaycast => {
                 let st = self.state();
                 let mut robot_caps = CapsuleSetSoA::default();
-                self.forward_kinematics_capsules(&st.q, &mut robot_caps);
+                let (ee_pos, _) = self.forward_kinematics_capsules(&st.q, &mut robot_caps);
+                let anchor_active = mem.inspect_anchor.is_some_and(|a| {
+                    ((ee_pos.x as f32 - a[0]).powi(2)
+                        + (ee_pos.y as f32 - a[1]).powi(2)
+                        + (ee_pos.z as f32 - a[2]).powi(2))
+                    .sqrt()
+                        <= 0.04
+                });
+                if !force_wrist && !anchor_active {
+                    mem.inspect_anchor = None;
+                }
 
                 let add_noise = |depth: &mut [f32], cam_idx: usize| {
                     if self.depth_noise_m <= 0.0 {
@@ -899,15 +929,17 @@ impl RobotBackend for MujocoBackend {
                         owned_frames.push(frame);
                     }
                 }
-                if owned_frames.is_empty() {
+                let mut wrist_included = false;
+                if owned_frames.is_empty() || force_wrist || anchor_active {
                     if let Some(mut frame) = self.render_depth_raycast("wrist_cam", 64, 48) {
                         for d in &mut frame.0 {
                             if *d < 0.125 {
                                 *d = 0.0;
                             }
                         }
-                        add_noise(&mut frame.0, 0);
+                        add_noise(&mut frame.0, cams.len());
                         owned_frames.push(frame);
+                        wrist_included = true;
                     }
                 }
                 if owned_frames.is_empty() {
@@ -944,14 +976,16 @@ impl RobotBackend for MujocoBackend {
                 // un-held active slot that was missed/occluded by the overhead fixed cameras
                 // (e.g. a small lime hidden beneath the Panda palm during approach), fuse
                 // calibrated `wrist_cam` depth (with < 0.125 m throat cutoff) and re-cluster.
-                let needs_wrist = mem.objects.active_slots().iter().any(|s| {
-                    s.visibility != fulcrum_types::VisibilityState::HeldByGripper as u8
-                        && s.last_seen_ns < st.timestamp_ns
-                        && !clusters.iter().any(|c| {
-                            (c.centroid[0] - s.pos_world[0]).hypot(c.centroid[1] - s.pos_world[1])
-                                < mem.cfg.tracking_sigma_m * 3.0 + mem.cfg.voxel_size_m
-                        })
-                });
+                let needs_wrist = !wrist_included
+                    && mem.objects.active_slots().iter().any(|s| {
+                        s.visibility != fulcrum_types::VisibilityState::HeldByGripper as u8
+                            && s.last_seen_ns < st.timestamp_ns
+                            && !clusters.iter().any(|c| {
+                                (c.centroid[0] - s.pos_world[0])
+                                    .hypot(c.centroid[1] - s.pos_world[1])
+                                    < mem.cfg.tracking_sigma_m * 3.0 + mem.cfg.voxel_size_m
+                            })
+                    });
                 if needs_wrist {
                     if let Some(mut frame) = self.render_depth_raycast("wrist_cam", 64, 48) {
                         for d in &mut frame.0 {

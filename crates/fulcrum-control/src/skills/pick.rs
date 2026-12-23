@@ -352,6 +352,11 @@ pub fn execute_pick_with_rot(
     ctx.mem
         .objects
         .set_held(target_key, true, backend.state().timestamp_ns);
+    // Re-sync `WorldMemory` and `ObstacleSet` against post-grasp physics before arming
+    // `pick_lift`'s `SafetyShield` (so finger settle during `pick_close` cannot leave a stale
+    // pre-grasp `floor_env_m` that trips on tick 1 when lifting off a stacked support).
+    ctx.sync_held_slot_pose(backend);
+    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
     ctx.claim_payload_voxels(backend);
 
     let t_lift = std::time::Instant::now();
@@ -467,10 +472,6 @@ pub fn plan_grasp_pose(
     );
     let max_insert = if slot.is_container != 0 {
         0.52 * ctx.cfg.robot.gripper_finger_length_m
-    } else if grasp_width > 0.70 * ctx.cfg.robot.gripper_max_width_m {
-        // Objects nearly as wide as the open jaw leave < 1.2 cm side clearance per finger: stay
-        // strictly within the straight rubber pad depth so tapered upper finger housings don't snag the rim.
-        (0.42 * ctx.cfg.robot.gripper_finger_length_m).min(0.022)
     } else {
         0.65 * ctx.cfg.robot.gripper_finger_length_m
     };

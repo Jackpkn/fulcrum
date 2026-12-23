@@ -13,6 +13,7 @@ pub fn enrich_world_state(mut world: Value) -> Value {
 
     let gripper = compute_gripper_summary(&world, &objs);
     let containment = compute_containment(&objs);
+    let blockers = compute_blockers(&objs);
     let readouts: Vec<Value> = objs
         .iter()
         .enumerate()
@@ -22,9 +23,73 @@ pub fn enrich_world_state(mut world: Value) -> Value {
     if let Some(map) = world.as_object_mut() {
         map.insert("gripper_state".to_string(), gripper);
         map.insert("containment".to_string(), Value::Array(containment));
+        map.insert("workspace_blockers".to_string(), Value::Array(blockers));
         map.insert("readouts".to_string(), Value::Array(readouts));
     }
     world
+}
+
+/// Pure-geometry `CLEAR` / `BLOCKED` status for each non-held tabletop object: flags items that
+/// have another rigid body resting on top of them or standing taller immediately alongside.
+fn compute_blockers(objs: &[Value]) -> Vec<Value> {
+    let mut out = Vec::with_capacity(objs.len());
+    for (i, obj) in objs.iter().enumerate() {
+        let lbl = obj
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("obj_{i}"));
+        if obj.get("visibility").and_then(|v| v.as_str()) == Some("HeldByGripper") {
+            continue;
+        }
+        let (Some(p), Some(he)) = (
+            extract_vec3(obj, "pos_world"),
+            extract_vec3(obj, "half_extents"),
+        ) else {
+            continue;
+        };
+        let obj_top = p[2] + he[2];
+        let mut blocked_by = Vec::new();
+        for (j, other) in objs.iter().enumerate() {
+            if i == j || other.get("visibility").and_then(|v| v.as_str()) == Some("HeldByGripper") {
+                continue;
+            }
+            let (Some(op), Some(ohe)) = (
+                extract_vec3(other, "pos_world"),
+                extract_vec3(other, "half_extents"),
+            ) else {
+                continue;
+            };
+            let olbl = other
+                .get("label")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("obj_{j}"));
+            let other_bot = op[2] - ohe[2];
+            let other_top = op[2] + ohe[2];
+            let dx = (p[0] - op[0]).abs();
+            let dy = (p[1] - op[1]).abs();
+            let stacked_above =
+                dx <= he[0] + 0.015 && dy <= he[1] + 0.015 && (other_bot - obj_top).abs() <= 0.035;
+            let side_wall = dx <= he[0] + ohe[0] + 0.038
+                && dy <= he[1] + ohe[1] + 0.038
+                && other_top > obj_top + 0.025
+                && !obj
+                    .get("is_container")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            if stacked_above || side_wall {
+                blocked_by.push(olbl);
+            }
+        }
+        let clear = blocked_by.is_empty();
+        out.push(json!({
+            "subject": lbl,
+            "status": if clear { "CLEAR" } else { "BLOCKED" },
+            "blocked_by": blocked_by,
+        }));
+    }
+    out
 }
 
 fn extract_vec3(obj: &Value, key: &str) -> Option<[f64; 3]> {

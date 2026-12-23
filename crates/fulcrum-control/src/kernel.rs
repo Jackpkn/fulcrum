@@ -6,6 +6,7 @@ use crate::planner::GlobalPlanner;
 use crate::skills::advance::{execute_insert, execute_press};
 use crate::skills::carry::execute_carry;
 use crate::skills::flip::execute_flip;
+use crate::skills::inspect::execute_inspect_view;
 use crate::skills::pick::execute_pick;
 use crate::skills::place::execute_place;
 use crate::skills::pour::execute_pour;
@@ -66,9 +67,11 @@ impl ManipulationKernel {
             bus.set_active_cmd(cmd.cmd_id);
         }
         self.verifier.reset_counters();
-        backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
-        if let Some(bus) = shm {
-            self.mem.publish_to_shm(bus);
+        if cmd.op != CommandOp::TagObject as u32 || self.mem.clusters.is_empty() {
+            backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
+            if let Some(bus) = shm {
+                self.mem.publish_to_shm(bus);
+            }
         }
 
         let mut ctx = SkillContext {
@@ -219,6 +222,14 @@ impl ManipulationKernel {
                     execute_insert(c, b, cmd.primary, cmd.secondary)
                 })
             }
+            x if x == CommandOp::InspectView as u32 => execute_inspect_view(
+                &mut ctx,
+                backend,
+                cmd.primary,
+                cmd.target_pos,
+                cmd.angle_rad,
+            )
+            .map(|()| false),
             x if x == CommandOp::ClearBlocker as u32 => {
                 park_blocker_aside(&mut ctx, backend, cmd.primary, cmd.target_pos).map(|()| true)
             }

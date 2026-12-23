@@ -3,6 +3,7 @@ pub mod carry;
 pub mod contact_program;
 pub mod executor;
 pub mod flip;
+pub mod inspect;
 pub mod pick;
 pub mod pick_program;
 pub mod place;
