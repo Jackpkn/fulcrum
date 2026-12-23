@@ -243,6 +243,7 @@ fn build_scene_setup(name: &str, seed: u64) -> (Vec<SceneObjectSpec>, Vec<f64>, 
     }
     let extras = if name == "benchmark" {
         SceneExtras {
+            camera: None,
             drawer: Some(DrawerSpec {
                 pos: [0.34, 0.28],
                 yaw_deg: 18.0,

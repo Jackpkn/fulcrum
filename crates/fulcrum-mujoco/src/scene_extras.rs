@@ -17,8 +17,31 @@ pub struct PourSpec {
     pub n_beads: usize,
 }
 
+/// A fixed depth camera at `pos` looking at `target` (world frame, m).
+#[derive(Clone, Copy, Debug)]
+pub struct CameraSpec {
+    pub name: &'static str,
+    pub pos: [f64; 3],
+    pub target: [f64; 3],
+}
+
+impl CameraSpec {
+    fn xml(&self) -> String {
+        let back = nalgebra::Vector3::from(self.pos) - nalgebra::Vector3::from(self.target);
+        let z = back.normalize();
+        let x = nalgebra::Vector3::z().cross(&z).normalize();
+        let y = z.cross(&x);
+        let [a, b, c] = self.pos;
+        format!(
+            "    <camera name=\"{}\" pos=\"{a:.4} {b:.4} {c:.4}\" mode=\"fixed\" fovy=\"46\" xyaxes=\"{:.5} {:.5} {:.5} {:.5} {:.5} {:.5}\"/>\n",
+            self.name, x.x, x.y, x.z, y.x, y.y, y.z
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SceneExtras {
+    pub camera: Option<CameraSpec>,
     pub drawer: Option<DrawerSpec>,
     pub pour: Option<PourSpec>,
 }
@@ -57,7 +80,7 @@ fn hollow_staves_xml(
 }
 
 pub fn build_extras_xml(extras: &SceneExtras) -> String {
-    let mut xml = String::new();
+    let mut xml = extras.camera.map_or(String::new(), |c| c.xml());
 
     if let Some(d) = extras.drawer {
         let yaw = d.yaw_deg.to_radians();

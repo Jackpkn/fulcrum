@@ -55,6 +55,8 @@ pub struct WorldMemory {
     pub clusters: Vec<UnlabeledCluster>,
     /// Known-free / occluded-shadow memory (active when calibrated depth cameras feed perception).
     pub visibility: Option<VisibilityGrid>,
+    /// Where the hand was last asked to go: the place an extra camera should show first.
+    pub hand_goal: Option<[f32; 3]>,
     /// Objects no camera could see through in the current frames; `None` if the frames are unknown
     /// (see `note_views`).
     maybe_hidden: Option<Vec<ObjectKey>>,
@@ -76,6 +78,7 @@ impl WorldMemory {
             tracker: LiveDisturbanceTracker::new(4),
             clusters: Vec::with_capacity(MAX_CLUSTERS),
             visibility: None,
+            hand_goal: None,
             maybe_hidden: None,
             last_tick_ns: 0,
             cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),

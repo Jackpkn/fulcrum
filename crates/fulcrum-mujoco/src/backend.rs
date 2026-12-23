@@ -4,17 +4,20 @@
 //! collision capsules (including mesh AABBs for wrist upper housing & wide palm), and
 //! wrist/finger dimensions directly from `mjModel` — zero hardcoded robot parameters.
 
+use crate::helper::{Helper, HelperAudit, HelperSetup, with_second_panda};
 use crate::scene::{
     RobotPreset, SceneObjectSpec, build_workcell_xml_for, build_workcell_xml_full, default_home_q,
 };
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
 use fulcrum_memory::{
-    DepthPerceptionConfig, ObservedCluster, VisibilityGrid, WorldMemory,
+    DepthPerceptionConfig, ObjectRegistry, ObservedCluster, VisibilityGrid, WorldMemory,
     perceive_from_depth_frames, rotate_vec_by_quat,
 };
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
-use fulcrum_types::{LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec, VisibilityState};
+use fulcrum_types::{
+    LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec, SpatialConfig, VisibilityState,
+};
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
 use std::ffi::{CStr, CString};
 use std::io::Write;
@@ -284,6 +287,15 @@ unsafe extern "C" {
         out_cam_pos: *mut f32,
         out_cam_rot: *mut f32,
     ) -> i32;
+    fn fulcrum_mj_place_joint(
+        ctx: *mut FulcrumMj,
+        joint: *const c_char,
+        actuator: *const c_char,
+        q: f64,
+    ) -> i32;
+    fn fulcrum_mj_set_target(ctx: *mut FulcrumMj, actuator: *const c_char, value: f64) -> i32;
+    fn fulcrum_mj_get_joint_qvel(ctx: *const FulcrumMj, joint: *const c_char) -> f64;
+    fn fulcrum_mj_tree_gap(ctx: *const FulcrumMj, root: *const c_char, cap_m: f64) -> f64;
     fn fulcrum_mj_list_fixed_cameras(
         ctx: *const FulcrumMj,
         out_names: *mut [c_char; 32],
@@ -319,9 +331,40 @@ pub struct MujocoBackend {
     perception_mode: PerceptionMode,
     depth_noise_m: f32,
     has_particles: bool,
+    /// Only these world cameras are used, when set (e.g. to test a workcell with a single camera).
+    cameras: Option<Vec<String>>,
+    helper: Option<Box<Helper>>,
 }
 
 unsafe impl Send for MujocoBackend {}
+
+/// Empty shadow map over the workspace.
+pub(crate) fn workspace_grid(spec: &RobotSpec, cfg: &SpatialConfig) -> VisibilityGrid {
+    let lo = spec.workspace_min_m.map(|v| v as f32);
+    let hi = spec.workspace_max_m.map(|v| v as f32);
+    // The workspace box and voxel size are validated at startup; failure is an invariant violation,
+    // not a runtime condition to skip.
+    VisibilityGrid::new(lo, hi, cfg.voxel_size_m, cfg.tracking_max_age_ns)
+        .expect("validated workspace box and voxel size")
+}
+
+/// Centre and radius of a ball around the held object.
+pub(crate) fn held_ball(objects: &ObjectRegistry) -> Option<([f32; 3], f32)> {
+    objects
+        .active_slots()
+        .iter()
+        .find(|s| s.visibility == VisibilityState::HeldByGripper as u8)
+        .map(|s| {
+            (
+                s.pos_world,
+                s.half_extents.iter().map(|h| h * h).sum::<f32>().sqrt(),
+            )
+        })
+}
+
+fn cname(s: &str) -> Result<CString, String> {
+    CString::new(s).map_err(|e| e.to_string())
+}
 
 fn convert_fk(raw: &FulcrumMjFk) -> KinematicsFrame {
     let dof = raw.dof.max(1) as usize;
@@ -431,6 +474,70 @@ impl MujocoBackend {
     }
 
     /// Kinematic mirror of any MuJoCo robot model (e.g. a robosuite/LIBERO scene), rooted at `ee_site`.
+    /// A copy of the scene used only for the kinematics of the arm that carries `ee_site`.
+    pub(crate) fn mirror_of(xml: &str, ee_site: &str) -> Result<Self, String> {
+        let home = default_home_q(RobotPreset::FrankaPanda);
+        Self::from_xml_str("helper_mirror", xml, ee_site, &home)
+    }
+
+    /// Panda scene with a second Panda that holds a camera for the first (see `helper.rs`).
+    pub fn new_with_helper(
+        objects: &[SceneObjectSpec],
+        yaws_rad: &[f64],
+        extras: &SceneExtras,
+        dt_s: f64,
+        setup: HelperSetup,
+    ) -> Result<Self, String> {
+        let one =
+            build_workcell_xml_full(RobotPreset::FrankaPanda, objects, yaws_rad, extras, dt_s);
+        let xml = with_second_panda(&one, setup.base, setup.base_yaw_rad)?;
+        let home = default_home_q(RobotPreset::FrankaPanda);
+        let mut main = Self::from_xml_str("franka_emika_panda", &xml, "ee_tip", &home)?;
+        let helper = Helper::new(&main, setup)?;
+        helper.place(&mut main)?;
+        main.helper = Some(Box::new(helper));
+        Ok(main)
+    }
+
+    /// Independent record of the two arms' true distance and the helper's moves.
+    pub fn helper_audit(&self) -> Option<HelperAudit> {
+        self.helper.as_ref().map(|h| h.audit())
+    }
+
+    /// Camera poses the helper can hold safely.
+    pub fn helper_views(&self) -> usize {
+        self.helper.as_ref().map_or(0, |h| h.views())
+    }
+
+    pub(crate) fn place_joint(&mut self, joint: &str, motor: &str, q: f64) -> Result<(), String> {
+        let (j, a) = (cname(joint)?, cname(motor)?);
+        match unsafe { fulcrum_mj_place_joint(self.ptr, j.as_ptr(), a.as_ptr(), q) } {
+            0 => Ok(()),
+            _ => Err(format!("no joint {joint} with motor {motor}")),
+        }
+    }
+
+    pub(crate) fn set_target(&mut self, motor: &str, value: f64) {
+        let a = cname(motor).expect("motor name");
+        let rc = unsafe { fulcrum_mj_set_target(self.ptr, a.as_ptr(), value) };
+        assert_eq!(rc, 0, "helper motor {motor} is missing");
+    }
+
+    pub(crate) fn joint_velocity(&self, joint: &str) -> f64 {
+        let j = cname(joint).expect("joint name");
+        unsafe { fulcrum_mj_get_joint_qvel(self.ptr, j.as_ptr()) }
+    }
+
+    pub(crate) fn joint_position(&self, joint: &str) -> f64 {
+        let j = cname(joint).expect("joint name");
+        unsafe { fulcrum_mj_get_joint_qpos(self.ptr, j.as_ptr()) }
+    }
+
+    pub(crate) fn tree_gap(&self, root: &str, cap_m: f64) -> f64 {
+        let r = cname(root).expect("body name");
+        unsafe { fulcrum_mj_tree_gap(self.ptr, r.as_ptr(), cap_m) }
+    }
+
     pub fn from_xml(name: &str, xml: &str, ee_site: &str) -> Result<Self, String> {
         Self::from_xml_str(name, xml, ee_site, &[])
     }
@@ -551,6 +658,8 @@ impl MujocoBackend {
             perception_mode: PerceptionMode::SimOracle,
             depth_noise_m: 0.0,
             has_particles: false,
+            cameras: None,
+            helper: None,
         })
     }
 
@@ -563,30 +672,13 @@ impl MujocoBackend {
         now_ns: u64,
     ) {
         if mem.visibility.is_none() {
-            let lo = self.spec.workspace_min_m.map(|v| v as f32);
-            let hi = self.spec.workspace_max_m.map(|v| v as f32);
-            // The workspace box and voxel size are validated at startup; failure is an invariant
-            // violation, not a runtime condition to skip.
-            mem.visibility = Some(
-                VisibilityGrid::new(lo, hi, mem.cfg.voxel_size_m, mem.cfg.tracking_max_age_ns)
-                    .expect("validated workspace box and voxel size"),
-            );
+            mem.visibility = Some(workspace_grid(&self.spec, &mem.cfg));
         }
         let sigma = mem.cfg.tracking_sigma_m;
         if let Some(vis) = mem.visibility.as_mut() {
             let cam_frames: Vec<(&[f32], DepthCameraSpec)> =
                 frames.iter().map(|(d, c)| (d.as_slice(), *c)).collect();
-            let payload = mem
-                .objects
-                .active_slots()
-                .iter()
-                .find(|s| s.visibility == VisibilityState::HeldByGripper as u8)
-                .map(|s| {
-                    (
-                        s.pos_world,
-                        s.half_extents.iter().map(|h| h * h).sum::<f32>().sqrt(),
-                    )
-                });
+            let payload = held_ball(&mem.objects);
             vis.update_shadows(&mem.esdf, &cam_frames, robot_caps, payload, sigma, now_ns);
         }
     }
@@ -617,7 +709,11 @@ impl MujocoBackend {
                 .iter()
                 .map(|b| serde_json::json!({"name": b.name_str(), "pos": b.center, "quat": b.quat}))
                 .collect();
-            let frame = serde_json::json!({"q": st.q, "jaw": st.jaw_width_m, "objects": objects});
+            let mut frame =
+                serde_json::json!({"q": st.q, "jaw": st.jaw_width_m, "objects": objects});
+            if let Some(h) = &self.helper {
+                frame["helper_q"] = serde_json::json!(h.joints(self));
+            }
             writeln!(rec.out, "{frame}")
         } else {
             Ok(())
@@ -635,6 +731,10 @@ impl MujocoBackend {
 
     pub fn set_perception_mode(&mut self, mode: PerceptionMode) {
         self.perception_mode = mode;
+    }
+
+    pub fn use_cameras(&mut self, names: &[&str]) {
+        self.cameras = Some(names.iter().map(|n| n.to_string()).collect());
     }
 
     pub fn set_depth_noise_m(&mut self, sigma_m: f32) {
@@ -703,6 +803,7 @@ impl MujocoBackend {
                     .ok()
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
+                    .filter(|s| self.cameras.as_ref().is_none_or(|c| c.contains(s)))
             })
             .collect()
     }
@@ -903,6 +1004,10 @@ impl RobotBackend for MujocoBackend {
         for (dst, &src) in tbuf.iter_mut().zip(tau_nm.iter()) {
             *dst = src;
         }
+        if let Some(mut h) = self.helper.take() {
+            h.tick(self);
+            self.helper = Some(h);
+        }
         unsafe {
             fulcrum_mj_step_torque(self.ptr, tbuf.as_ptr(), gripper_width_m);
         }
@@ -951,6 +1056,24 @@ impl RobotBackend for MujocoBackend {
                     if let Some(mut frame) = self.render_depth_raycast(cam, 96, 72) {
                         add_noise(&mut frame.0, ci);
                         owned_frames.push(frame);
+                    }
+                }
+                let fixed_views = owned_frames.len();
+                if let Some(h) = &self.helper {
+                    if let Some(mut frame) = h.frame(self) {
+                        add_noise(&mut frame.0, cams.len() + 1);
+                        owned_frames.push(frame);
+                    }
+                    // Neither arm is an unknown object; the helper's body is added below.
+                    let c = h.capsules();
+                    for i in 0..c.len() {
+                        robot_caps.push_tagged(
+                            [c.ax[i], c.ay[i], c.az[i]],
+                            [c.bx[i], c.by[i], c.bz[i]],
+                            c.rad[i],
+                            c.group[i],
+                            c.is_finger[i] != 0,
+                        );
                     }
                 }
                 if owned_frames.is_empty() {
@@ -1027,8 +1150,21 @@ impl RobotBackend for MujocoBackend {
                 }
                 mem.esdf.set_table_z(table_z);
                 mem.note_views(&owned_frames);
+                if let Some(h) = &self.helper {
+                    let hand = self.forward_kinematics(&st.q).ee_pos.map(|v| v as f32);
+                    h.add_body([hand.x, hand.y, hand.z], cloud_scratch);
+                }
                 mem.tick(cloud_scratch, &clusters, st.timestamp_ns, None);
                 self.update_visibility(mem, &owned_frames, &robot_caps, st.timestamp_ns);
+                if let Some(h) = &self.helper {
+                    h.note(
+                        &self.spec,
+                        mem,
+                        &owned_frames[..fixed_views],
+                        &robot_caps,
+                        st.timestamp_ns,
+                    );
+                }
             }
             PerceptionMode::SimOracle => {
                 let bodies = self.inspect_scene_bodies();

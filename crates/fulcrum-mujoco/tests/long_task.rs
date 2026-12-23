@@ -9,8 +9,8 @@ use fulcrum_control::task::{Event, Goal, Policy, Step, TaskRunner};
 use fulcrum_control::{ArmState, KinematicsFrame, ManipulationKernel, RobotBackend};
 use fulcrum_memory::WorldMemory;
 use fulcrum_mujoco::{
-    MujocoBackend, ObjectShape, PerceptionMode, RobotPreset, SceneExtras, SceneObjectSpec,
-    default_kernel_config,
+    CameraSpec, HelperSetup, MujocoBackend, ObjectShape, PerceptionMode, RobotPreset, SceneExtras,
+    SceneObjectSpec, default_kernel_config,
 };
 use fulcrum_simd::{CapsuleSetSoA, PointCloudSoA};
 use fulcrum_types::{CommandOp, ObjectKey, RobotSpec};
@@ -120,6 +120,42 @@ const PLAN: [(CommandOp, usize, To); 10] = [
     (CommandOp::Push, CRATE, To::Spot([0.38, -0.27])),
     (CommandOp::Carry, BAR, To::Spot([0.42, -0.05])),
 ];
+
+/// Where a helper arm beside the table could hold its camera.
+const SIDE_CAM: CameraSpec = CameraSpec {
+    name: "side_cam",
+    pos: [0.50, 0.62, 0.50],
+    target: [0.48, 0.0, 0.03],
+};
+
+/// `TASK_HELPER=hold|follow` adds a second arm with a camera on the far side of the table;
+/// `TASK_CALIBRATION=mm,deg` shifts and turns where that camera is believed to be.
+fn helper() -> Option<HelperSetup> {
+    let follow = match std::env::var("TASK_HELPER").as_deref() {
+        Ok("follow") => true,
+        Ok("hold") => false,
+        _ => return None,
+    };
+    let error = std::env::var("TASK_CALIBRATION").unwrap_or_else(|_| "0,0".into());
+    let (mm, deg) = error.split_once(',').expect("TASK_CALIBRATION=mm,deg");
+    let shift = mm.parse::<f64>().expect("mm") / 1000.0 / 3f64.sqrt();
+    let turn = deg.parse::<f64>().expect("deg").to_radians() / 3f64.sqrt();
+    let mut eyes = vec![[0.50, 0.70, 0.52]];
+    for x in [0.30, 0.42, 0.54, 0.66] {
+        for y in [0.66, 0.74] {
+            eyes.extend([0.42, 0.50, 0.60].map(|z| [x, y, z]));
+        }
+    }
+    Some(HelperSetup {
+        base: [0.50, 1.12],
+        base_yaw_rad: -std::f64::consts::FRAC_PI_2,
+        eyes,
+        look_at: SIDE_CAM.target,
+        follow,
+        gives_way: true,
+        calibration_error: ([shift, -shift, shift], [turn, turn, -turn]),
+    })
+}
 
 struct Rng(u64);
 impl Rng {
@@ -267,15 +303,20 @@ fn run(seed: u64, policy: Policy) -> Row {
             }
         })
         .collect();
-    let mut mj = MujocoBackend::new_benchmark(
-        RobotPreset::FrankaPanda,
-        &specs,
-        &yaws,
-        &SceneExtras::default(),
-        0.001,
-    )
+    let extras = SceneExtras {
+        camera: Some(SIDE_CAM),
+        ..Default::default()
+    };
+    let mut mj = match helper() {
+        Some(setup) => MujocoBackend::new_with_helper(&specs, &yaws, &extras, 0.001, setup),
+        None => {
+            MujocoBackend::new_benchmark(RobotPreset::FrankaPanda, &specs, &yaws, &extras, 0.001)
+        }
+    }
     .expect("backend");
     mj.set_perception_mode(PerceptionMode::DepthRaycast);
+    let views = std::env::var("TASK_VIEWS").unwrap_or_else(|_| "overhead_cam+front_cam".into());
+    mj.use_cameras(&views.split('+').collect::<Vec<_>>());
     let cfg = default_kernel_config(mj.spec().clone()).expect("cfg");
     let mut kernel = ManipulationKernel::new(cfg, 7).expect("kernel");
     let keys: Vec<ObjectKey> = specs
@@ -368,6 +409,9 @@ fn run(seed: u64, policy: Policy) -> Row {
         faults.join(" "),
     );
     println!("{line}");
+    if let Some(a) = mj.helper_audit() {
+        println!("helper views {} {a:?}", mj.helper_views());
+    }
     Row {
         seed,
         policy,

@@ -1,15 +1,17 @@
 pub mod backend;
 pub mod c_abi;
+pub mod helper;
 pub mod scene;
 pub mod scene_extras;
 pub mod viewer;
 
 pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
+pub use helper::{HelperAudit, HelperSetup};
 pub use scene::{
     ObjectShape, RobotPreset, SceneObjectSpec, build_workcell_xml, build_workcell_xml_for,
     build_workcell_xml_full, default_home_q,
 };
-pub use scene_extras::{DrawerSpec, PourSpec, SceneExtras};
+pub use scene_extras::{CameraSpec, DrawerSpec, PourSpec, SceneExtras};
 pub use viewer::{RenderedCameraFrame, SceneViewer};
 
 use fulcrum_types::{KernelConfig, MotionConfig, RobotSpec, SafetyConfig, SpatialConfig};
@@ -666,6 +668,7 @@ mod tests {
     #[test]
     fn compliant_articulated_drawer_pull_at_unknown_rotated_yaw() {
         let extras = SceneExtras {
+            camera: None,
             drawer: Some(DrawerSpec {
                 pos: [0.36, 0.24],
                 yaw_deg: 18.0, // unknown +18 deg rotated cabinet!
@@ -705,6 +708,7 @@ mod tests {
     #[test]
     fn real_liquid_pour_transfers_physical_beads_from_pitcher_to_bowl() {
         let extras = SceneExtras {
+            camera: None,
             drawer: None,
             pour: Some(PourSpec {
                 pitcher_pos: [0.46, -0.14],
@@ -909,6 +913,7 @@ mod tests {
             },
         ];
         let extras = SceneExtras {
+            camera: None,
             drawer: None,
             pour: Some(PourSpec {
                 pitcher_pos: [0.62, -0.22],
@@ -1022,6 +1027,7 @@ mod tests {
             },
         ];
         let extras = SceneExtras {
+            camera: None,
             drawer: None,
             pour: None,
         };

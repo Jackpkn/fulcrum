@@ -3,6 +3,7 @@ pub mod bimanual;
 pub mod blocker;
 pub mod c_abi;
 pub mod fabric;
+pub mod helper_view;
 pub mod kernel;
 pub mod motion;
 pub mod observer;

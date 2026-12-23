@@ -26,6 +26,9 @@ impl<'a> SkillContext<'a> {
     ) -> Result<(Vec<Vec<f64>>, f32), SafetyFault> {
         let t_plan = Instant::now();
         self.claim_payload_voxels(backend);
+        if !subject.is_empty() {
+            self.mem.hand_goal = Some([target_pos.x, target_pos.y, target_pos.z].map(|v| v as f32));
+        }
         let scope = ObstacleScope::contact(contact);
         let q_start = backend.state().q;
         let obs = ObstacleSet::from_memory(self.mem, scope, self.held);

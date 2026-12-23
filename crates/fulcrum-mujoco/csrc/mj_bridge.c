@@ -1135,6 +1135,62 @@ int fulcrum_mj_render_depth_raycast(
     return 0;
 }
 
+/* Put a named joint at `q` at rest and make its same-named position actuator (`act_name`) hold it there. */
+int fulcrum_mj_place_joint(FulcrumMj* ctx, const char* joint_name, const char* act_name, double q) {
+    int j = mj_name2id(ctx->m, mjOBJ_JOINT, joint_name);
+    int a = mj_name2id(ctx->m, mjOBJ_ACTUATOR, act_name);
+    if (j < 0 || a < 0) return -1;
+    ctx->d->qpos[ctx->m->jnt_qposadr[j]] = q;
+    ctx->d->qvel[ctx->m->jnt_dofadr[j]] = 0.0;
+    ctx->d->ctrl[a] = q;
+    mj_forward(ctx->m, ctx->d);
+    return 0;
+}
+
+/* Position target of a named actuator, applied at the next step. */
+int fulcrum_mj_set_target(FulcrumMj* ctx, const char* act_name, double value) {
+    int a = mj_name2id(ctx->m, mjOBJ_ACTUATOR, act_name);
+    if (a < 0) return -1;
+    ctx->d->ctrl[a] = value;
+    return 0;
+}
+
+double fulcrum_mj_get_joint_qvel(const FulcrumMj* ctx, const char* joint_name) {
+    int j = mj_name2id(ctx->m, mjOBJ_JOINT, joint_name);
+    return j < 0 ? 0.0 : ctx->d->qvel[ctx->m->jnt_dofadr[j]];
+}
+
+/* Kinematic root of body `b` (child of the world). */
+static int root_body(const mjModel* m, int b) {
+    while (b > 0 && m->body_parentid[b] != 0) b = m->body_parentid[b];
+    return b;
+}
+
+/* True mesh-to-mesh gap between the arm tree and the tree rooted at `other_root`, capped at `cap_m`.
+   For auditing only: arm geoms do not collide in these models, so contact would otherwise go unnoticed. */
+double fulcrum_mj_tree_gap(const FulcrumMj* ctx, const char* other_root, double cap_m) {
+    const mjModel* m = ctx->m;
+    const int other = mj_name2id(m, mjOBJ_BODY, other_root);
+    if (other < 0) return -1.0;
+    const int arm = root_body(m, ctx->ee_body_id);
+    double best = cap_m;
+    for (int g = 0; g < m->ngeom; ++g) {
+        if (m->geom_group[g] == 2 || root_body(m, m->geom_bodyid[g]) != arm) continue;
+        for (int h = 0; h < m->ngeom; ++h) {
+            if (m->geom_group[h] == 2 || root_body(m, m->geom_bodyid[h]) != other) continue;
+            double c = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                double e = ctx->d->geom_xpos[3 * g + k] - ctx->d->geom_xpos[3 * h + k];
+                c += e * e;
+            }
+            if (sqrt(c) - m->geom_rbound[g] - m->geom_rbound[h] >= best) continue;
+            double gap = mj_geomDistance(m, ctx->d, g, h, best, NULL);
+            if (gap < best) best = gap;
+        }
+    }
+    return best;
+}
+
 /* Discover all world-mounted fixed depth cameras directly from mjModel (zero hardcoded camera names). */
 int fulcrum_mj_list_fixed_cameras(const FulcrumMj* ctx, char out_names[][32], int max_count) {
     if (!ctx || !out_names || max_count <= 0) return 0;
