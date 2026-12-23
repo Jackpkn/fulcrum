@@ -13,8 +13,9 @@
 
 use crate::backend::RobotBackend;
 use crate::planner::IkQuery;
-use crate::skills::pick::{execute_pick, object_grasp_yaw_rad, plan_grasp_pose};
+use crate::skills::pick::{clear_grasp, execute_pick, object_grasp_yaw_rad, plan_grasp_pose};
 use crate::skills::place::execute_place;
+use crate::skills::rearrange::require_free_way;
 use crate::skills::{SkillContext, rotate_around_axis};
 use crate::swept::{HeldVolume, ObstacleScope, ObstacleSet};
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, ObjectSlot, SafetyFault};
@@ -151,10 +152,18 @@ pub fn execute_carry(
 
     // Stage 1: collision-aware dual-endpoint feasibility dry-run (zero torque on refusal).
     if ctx.held.is_none() {
+        if dest_target.is_empty() {
+            require_free_way(ctx, backend, &src_slot, None, dest.goal)?;
+        }
         let q_now = backend.state().q;
         let yaw = object_grasp_yaw_rad(src_slot.quat_world, src_slot.half_extents);
         let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
-        let gp = plan_grasp_pose(ctx, &src_slot, source_key, grasp_mode, rot)?;
+        let mut gp = plan_grasp_pose(ctx, &src_slot, source_key, grasp_mode, rot)?;
+        if !gp.use_rim_grasp {
+            let (rot, side) = clear_grasp(ctx, backend, &src_slot, gp.base_rot, gp.grasp_pos);
+            gp.base_rot = rot;
+            gp.grasp_pos += side;
+        }
         let pos_tol = ctx.cfg.spatial.safety_clearance_m as f64 * 0.5;
         let grasp_obs =
             ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[source_key]), None);

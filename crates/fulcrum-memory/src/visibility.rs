@@ -14,9 +14,39 @@
 //! occluded box backsides and uninspected shelf interiors.
 
 use crate::esdf::SparseEsdf;
+use crate::registry::rotate_vec_by_quat;
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
-use fulcrum_types::ObjectKey;
+use fulcrum_types::{ObjectKey, ObjectSlot};
 use std::collections::{HashMap, HashSet};
+
+/// How long a view blocked by something in front keeps what was last seen there. A person may still
+/// change it unseen, so this stays short and hidden objects keep an extra clearance voxel.
+pub(crate) const HIDDEN_HORIZON_NS: u64 = 4_000_000_000;
+
+/// Whether no camera can tell that `slot` has left: a depth reading behind its place proves the
+/// place empty, a reading in front only means that something blocks the view.
+pub(crate) fn may_be_hidden(
+    slot: &ObjectSlot,
+    frames: &[(Vec<f32>, DepthCameraSpec)],
+    sigma_m: f32,
+) -> bool {
+    const PROBE_HALF_M: f32 = 0.002;
+    let [hx, hy, _] = slot.half_extents;
+    let probes = [
+        [0.0, 0.0],
+        [0.5 * hx, 0.0],
+        [-0.5 * hx, 0.0],
+        [0.0, 0.5 * hy],
+        [0.0, -0.5 * hy],
+    ];
+    !probes.iter().any(|&[x, y]| {
+        let off = rotate_vec_by_quat(slot.quat_world, [x, y, 0.0]);
+        let p = [0, 1, 2].map(|k| slot.pos_world[k] + off[k]);
+        frames.iter().any(|(depth, cam)| {
+            camera_sees_through(p, depth, cam, PROBE_HALF_M, PROBE_HALF_M + 3.0 * sigma_m)
+        })
+    })
+}
 
 pub struct VisibilityGrid {
     ws_min: [f32; 3],
@@ -72,6 +102,7 @@ impl VisibilityGrid {
         esdf: &SparseEsdf,
         frames: &[(&[f32], DepthCameraSpec)],
         robot_caps: &CapsuleSetSoA,
+        payload: Option<([f32; 3], f32)>,
         noise_sigma_m: f32,
         now_ns: u64,
     ) {
@@ -82,7 +113,8 @@ impl VisibilityGrid {
             return;
         }
         if self.known_free_until.len() > 8192 {
-            self.known_free_until.retain(|_, &mut until| until > now_ns);
+            self.known_free_until
+                .retain(|_, &mut until| until + HIDDEN_HORIZON_NS > now_ns);
         }
 
         let step = esdf.voxel_size_m().max(self.voxel);
@@ -155,11 +187,20 @@ impl VisibilityGrid {
                         free_this_tick.insert(cell);
                         continue;
                     }
-                    if self
-                        .known_free_until
-                        .get(&cell)
-                        .is_some_and(|&t| t > now_ns)
-                    {
+                    // The robot blocking its own view is no evidence that free space filled up.
+                    if self.known_free_until.get(&cell).is_some_and(|&t| {
+                        t > now_ns
+                            || t + HIDDEN_HORIZON_NS > now_ns
+                                && frames.iter().any(|&(d, c)| {
+                                    // A coarse pixel grid can clip the robot while the ray through
+                                    // the cell itself still reaches what lies behind.
+                                    reading_at(center, d, &c)
+                                        .is_some_and(|(m, z)| m > z + carve_pad)
+                                        || blocked_by_robot(
+                                            center, d, &c, robot_caps, payload, surf_tol,
+                                        )
+                                })
+                    }) {
                         free_this_tick.insert(cell);
                         continue;
                     }
@@ -308,6 +349,31 @@ fn camera_sees_through(
     true
 }
 
+/// Valid depth measured on the ray through `p`, and the depth of `p` itself.
+fn reading_at(p: [f32; 3], depth_m: &[f32], cam: &DepthCameraSpec) -> Option<(f32, f32)> {
+    let (u, v, depth) = project_point(p, cam)?;
+    let (w, h) = (cam.width as usize, cam.height as usize);
+    let m = *depth_m.get((v as usize).min(h - 1) * w + (u as usize).min(w - 1))?;
+    (m.is_finite() && m > 0.0).then_some((m, depth))
+}
+
+/// True when `cam` would see `p` but measures the robot, or the `(centre, radius)` payload, in front.
+fn blocked_by_robot(
+    p: [f32; 3],
+    depth_m: &[f32],
+    cam: &DepthCameraSpec,
+    robot_caps: &CapsuleSetSoA,
+    payload: Option<([f32; 3], f32)>,
+    tol_m: f32,
+) -> bool {
+    let Some((m, depth)) = reading_at(p, depth_m, cam).filter(|(m, z)| m + tol_m < *z) else {
+        return false;
+    };
+    let hit = [0, 1, 2].map(|k| cam.cam_pos[k] + (p[k] - cam.cam_pos[k]) * m / depth);
+    point_inside_robot(hit, robot_caps, tol_m)
+        || payload.is_some_and(|(c, r)| point_segment_dist(hit, c, c) <= r + tol_m)
+}
+
 fn point_inside_robot(p: [f32; 3], caps: &CapsuleSetSoA, half_diag: f32) -> bool {
     for c in 0..caps.len() {
         let a = [caps.ax[c], caps.ay[c], caps.az[c]];
@@ -416,6 +482,7 @@ mod tests {
             &esdf,
             &[(&depth_top, cam_top)],
             &no_robot,
+            None,
             cfg.tracking_sigma_m,
             10,
         );
@@ -439,6 +506,7 @@ mod tests {
             &esdf,
             &[(&depth_top, cam_top), (&depth_front, cam_front)],
             &no_robot,
+            None,
             cfg.tracking_sigma_m,
             20,
         );
@@ -453,12 +521,82 @@ mod tests {
             &esdf,
             &[(&depth_top, cam_top), (&depth_nan, cam_front)],
             &no_robot,
+            None,
             cfg.tracking_sigma_m,
             2_000,
         );
         assert!(
             vis.is_occluded([0.0, 0.0, 0.08], &esdf),
             "expired free-space memory + invalid depth must restore occlusion"
+        );
+    }
+
+    /// Block on the table under an overhead camera; `depth_at` replaces the reading over the block.
+    fn hidden_after_reading(depth_at: f32) -> bool {
+        let slot = ObjectSlot {
+            pos_world: [0.0, 0.0, 0.03],
+            quat_world: [1.0, 0.0, 0.0, 0.0],
+            half_extents: [0.03, 0.03, 0.03],
+            ..Default::default()
+        };
+        let frame = (vec![depth_at; 96 * 96], overhead_cam(96, 96, 1.0));
+        may_be_hidden(&slot, &[frame], 0.002)
+    }
+
+    #[test]
+    fn only_a_reading_behind_the_object_proves_it_left() {
+        assert!(hidden_after_reading(0.60), "an arm in front hides it");
+        assert!(
+            !hidden_after_reading(1.00),
+            "the bare table shows it is gone"
+        );
+    }
+
+    #[test]
+    fn free_space_is_remembered_only_behind_the_robot_and_only_for_a_while() {
+        let cfg = SpatialConfig::derive_from_sensor(0.005, 0.001, 0.002, 0.024, 1_000).unwrap();
+        let mut esdf = SparseEsdf::new(&cfg);
+        esdf.set_table_z(0.0);
+        let mut cloud = PointCloudSoA::with_capacity(16);
+        cloud.push([0.0, 0.0, 0.10]);
+        esdf.update_from_cloud(&cloud, &[], 0);
+        let (w, h) = (96, 96);
+        let top = overhead_cam(w, h, 1.0);
+        let seen = vec![0.90f32; (w * h) as usize];
+        let side = front_cam(w, h, 0.60, 0.08);
+        let open = vec![1.5f32; (w * h) as usize];
+        let arm_in_front = vec![0.30f32; (w * h) as usize];
+        let mut arm = CapsuleSetSoA::default();
+        arm.push_tagged([0.30, -0.5, 0.08], [0.30, 0.5, 0.08], 0.05, 1, false);
+        let below = [0.0, 0.0, 0.06];
+        let hidden_at =
+            |vis: &mut VisibilityGrid, side_depth: &[f32], robot: &CapsuleSetSoA, now| {
+                vis.update_shadows(
+                    &esdf,
+                    &[(&seen, top), (side_depth, side)],
+                    robot,
+                    None,
+                    0.002,
+                    now,
+                );
+                vis.is_occluded(below, &esdf)
+            };
+        let grid = || {
+            let (lo, hi) = ([-0.25, -0.25, 0.0], [0.25, 0.25, 0.35]);
+            VisibilityGrid::new(lo, hi, cfg.voxel_size_m, 1_000).unwrap()
+        };
+        let none = CapsuleSetSoA::default();
+        let mut vis = grid();
+        assert!(!hidden_at(&mut vis, &open, &none, 0));
+        let later = 1_000_000_000;
+        assert!(!hidden_at(&mut vis, &arm_in_front, &arm, later), "own arm");
+        assert!(
+            hidden_at(&mut vis, &arm_in_front, &none, later),
+            "a stranger"
+        );
+        assert!(
+            hidden_at(&mut vis, &arm_in_front, &arm, 5 * later),
+            "too old"
         );
     }
 }

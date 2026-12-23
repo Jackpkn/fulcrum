@@ -9,6 +9,7 @@
 
 use crate::delta_log::EpisodicDeltaLog;
 use crate::registry::{ObjectRegistry, quat_to_world_to_local_rows};
+use crate::visibility::HIDDEN_HORIZON_NS;
 use fulcrum_simd::{PointCloudSoA, count_points_in_obb};
 use fulcrum_types::{DeltaEventKind, FaultKind, ObjectKey, SpatialConfig, VisibilityState};
 
@@ -149,6 +150,7 @@ impl LiveDisturbanceTracker {
         registry: &mut ObjectRegistry,
         deltas: &mut EpisodicDeltaLog,
         cfg: &SpatialConfig,
+        maybe_hidden: &[ObjectKey],
         now_ns: u64,
     ) -> Vec<(ObjectKey, [f32; 3])> {
         let mut relocated = Vec::new();
@@ -199,12 +201,12 @@ impl LiveDisturbanceTracker {
                         .max(cfg.tracker_assoc_radius_m),
                 ) {
                     let c = clusters[ci];
-                    if partial::holds_another(slot, &c, &known) {
+                    if partial::holds_another(slot, &c, &known, maybe_hidden.contains(&slot.key)) {
                         // Merged with a neighbour: neither its centre nor its size is this object's.
                         slot.vel_world = [0.0; 3];
                     } else if !partial::is_full_view(slot, &c) {
                         // Points still fill the old place, so a far fragment is something else.
-                        let pos = partial::covering_position(slot, &c, cloud);
+                        let pos = partial::covering_position(slot, &c, cloud, &known);
                         let jump = (pos[0] - prev[0]).hypot(pos[1] - prev[1]);
                         used_cluster[ci] = jump < slot.half_extents[0].max(slot.half_extents[1]);
                         // A correction below the depth resolution is noise, not motion.
@@ -224,6 +226,8 @@ impl LiveDisturbanceTracker {
                             slot.half_extents = c.half_extents;
                         }
                         if let Some(q) = c.quat {
+                            slot.half_extents =
+                                partial::sizes_along(slot.half_extents, c.half_extents);
                             slot.quat_world = crate::registry::normalize_quat(q);
                             slot.top_normal_world = crate::registry::rotate_vec_by_quat(
                                 slot.quat_world,
@@ -281,15 +285,30 @@ impl LiveDisturbanceTracker {
                 )
             });
 
-            // Nothing is left at the old place, so only a complete view can name a new one.
-            let matched = matched.filter(|&(ci, _)| partial::is_full_view(slot, &clusters[ci]));
+            // Nothing is left at the old place, so only a complete view or elimination can name a
+            // new one.
+            let hidden = maybe_hidden.contains(&slot.key);
+            let mut eliminated = false;
+            let matched = matched.filter(|&(ci, _)| {
+                eliminated =
+                    !hidden && partial::is_only_explanation(slot, &clusters[ci], &known, clusters);
+                (eliminated || partial::is_full_view(slot, &clusters[ci]))
+                    && !partial::holds_another(slot, &clusters[ci], &known, hidden)
+            });
             if let Some((ci, dist)) = matched {
                 used_cluster[ci] = true;
                 let c = clusters[ci];
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-3);
                 slot.vel_world = smooth_velocity(slot.vel_world, slot.pos_world, c.centroid, dt_s);
                 slot.pos_world = c.centroid;
-                if (c.half_extents[2] - slot.half_extents[2]).abs()
+                let known = partial::sizes_along(slot.half_extents, c.half_extents);
+                if c.quat.is_some() {
+                    slot.half_extents = known;
+                }
+                if eliminated {
+                    // Either view may have left out an edge, and neither can add one.
+                    slot.half_extents = [0, 1, 2].map(|k| known[k].max(c.half_extents[k]));
+                } else if (c.half_extents[2] - slot.half_extents[2]).abs()
                     > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
                 {
                     slot.half_extents = c.half_extents;
@@ -312,6 +331,11 @@ impl LiveDisturbanceTracker {
                     FaultKind::None,
                 );
                 relocated.push((slot.key, c.centroid));
+            } else if maybe_hidden.contains(&slot.key)
+                && now_ns.saturating_sub(slot.last_seen_ns) < HIDDEN_HORIZON_NS
+            {
+                // Something blocks the view, often the robot itself. That is no sign of motion.
+                slot.visibility = VisibilityState::Occluded as u8;
             } else if now_ns.saturating_sub(slot.last_seen_ns) > cfg.tracking_max_age_ns {
                 // Hard fail-fast: never hallucinate pose when object genuinely disappeared.
                 slot.visibility = VisibilityState::TrackingLost as u8;

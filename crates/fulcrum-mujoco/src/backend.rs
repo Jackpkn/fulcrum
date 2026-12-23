@@ -14,7 +14,7 @@ use fulcrum_memory::{
     perceive_from_depth_frames, rotate_vec_by_quat,
 };
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
-use fulcrum_types::{LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec};
+use fulcrum_types::{LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec, VisibilityState};
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
 use std::ffi::{CStr, CString};
 use std::io::Write;
@@ -576,7 +576,18 @@ impl MujocoBackend {
         if let Some(vis) = mem.visibility.as_mut() {
             let cam_frames: Vec<(&[f32], DepthCameraSpec)> =
                 frames.iter().map(|(d, c)| (d.as_slice(), *c)).collect();
-            vis.update_shadows(&mem.esdf, &cam_frames, robot_caps, sigma, now_ns);
+            let payload = mem
+                .objects
+                .active_slots()
+                .iter()
+                .find(|s| s.visibility == VisibilityState::HeldByGripper as u8)
+                .map(|s| {
+                    (
+                        s.pos_world,
+                        s.half_extents.iter().map(|h| h * h).sum::<f32>().sqrt(),
+                    )
+                });
+            vis.update_shadows(&mem.esdf, &cam_frames, robot_caps, payload, sigma, now_ns);
         }
     }
 
@@ -988,7 +999,7 @@ impl RobotBackend for MujocoBackend {
                 // (e.g. a small lime hidden beneath the Panda palm during approach), fuse
                 // calibrated `wrist_cam` depth (with < 0.125 m throat cutoff) and re-cluster.
                 let needs_wrist = mem.objects.active_slots().iter().any(|s| {
-                    s.visibility != fulcrum_types::VisibilityState::HeldByGripper as u8
+                    s.visibility != VisibilityState::HeldByGripper as u8
                         && s.last_seen_ns < st.timestamp_ns
                         && !clusters.iter().any(|c| {
                             (c.centroid[0] - s.pos_world[0]).hypot(c.centroid[1] - s.pos_world[1])
@@ -1015,6 +1026,7 @@ impl RobotBackend for MujocoBackend {
                     }
                 }
                 mem.esdf.set_table_z(table_z);
+                mem.note_views(&owned_frames);
                 mem.tick(cloud_scratch, &clusters, st.timestamp_ns, None);
                 self.update_visibility(mem, &owned_frames, &robot_caps, st.timestamp_ns);
             }

@@ -11,7 +11,7 @@ use crate::skills::place::execute_place;
 use crate::skills::pour::execute_pour;
 use crate::skills::pull::execute_pull_articulated;
 use crate::skills::push::execute_push;
-use crate::skills::rearrange::{park_blocker_aside, run_with_optional_blocker_clear};
+use crate::skills::rearrange::{park_blocker_aside, run_with_optional_blocker_clear, set_down};
 use crate::skills::stack::execute_stack;
 use crate::skills::{SkillContext, TraceRecorder};
 use crate::swept::{HeldVolume, SweptVerifier};
@@ -62,9 +62,25 @@ impl ManipulationKernel {
         if self.held.is_some() {
             return Ok(());
         }
-        let sim_start_ns = backend.state().timestamp_ns;
         backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
-        let mut ctx = SkillContext {
+        self.free_context(backend).retreat_up(backend, &[touching])
+    }
+
+    /// Set the payload down on a free piece of table near the hand. It is no longer where the task
+    /// wants it, but the hand can see, clear blockers and approach afresh.
+    pub fn set_down(&mut self, backend: &mut dyn RobotBackend) -> Result<(), SafetyFault> {
+        backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
+        let mut ctx = self.free_context(backend);
+        let result = set_down(&mut ctx, backend);
+        self.held = ctx.held;
+        backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
+        result
+    }
+
+    /// Context for motions the supervisor makes between commands.
+    fn free_context(&mut self, backend: &dyn RobotBackend) -> SkillContext<'_> {
+        let sim_start_ns = backend.state().timestamp_ns;
+        SkillContext {
             cfg: &self.cfg,
             mem: &mut self.mem,
             planner: &mut self.planner,
@@ -72,14 +88,13 @@ impl ManipulationKernel {
             observer: &mut self.observer,
             shm: None,
             cmd_id: 0,
-            held: None,
+            held: self.held,
             pushed: None,
             peak_force_n: 0.0,
             min_clearance_m: f32::MAX,
             cloud_scratch: &mut self.cloud_scratch,
             trace: TraceRecorder::with_capacity(sim_start_ns),
-        };
-        ctx.retreat_up(backend, &[touching])
+        }
     }
 
     /// Execute one zero-copy `CommandPacket` synchronously against `backend` and return a strict
@@ -217,7 +232,9 @@ impl ManipulationKernel {
                 })
             }
             x if x == CommandOp::Push as u32 => {
-                execute_push(&mut ctx, backend, cmd.primary, cmd.target_pos).map(|()| false)
+                run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {
+                    execute_push(c, b, cmd.primary, cmd.target_pos)
+                })
             }
             x if x == CommandOp::Pour as u32 => {
                 run_with_optional_blocker_clear(&mut ctx, backend, auto_clear, |c, b| {

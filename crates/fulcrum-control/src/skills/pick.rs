@@ -157,6 +157,13 @@ pub fn execute_pick_with_rot(
         pre_pos,
     } = plan_grasp_pose(ctx, &slot, target_key, requested_mode, rot)?;
     let excluded = [target_key];
+    let (base_rot, side) = if allow_yaw_alternatives && !use_rim_grasp {
+        clear_grasp(ctx, backend, &slot, base_rot, grasp_pos)
+    } else {
+        (base_rot, Vector3::zeros())
+    };
+    let (rim_offset_xy, grasp_pos, pre_pos) =
+        (rim_offset_xy + side, grasp_pos + side, pre_pos + side);
 
     // If default grasp yaw clips a neighbor with open fingers, try a 90° wrist-yaw grasp
     // (still strictly swept-CCD verified — zero unsafe fallback!).
@@ -165,8 +172,11 @@ pub fn execute_pick_with_rot(
     let alt_width = (2.0 * slot.half_extents[0].max(slot.half_extents[1])) as f64;
     // Callers that mandate a wrist frame (e.g. flips that need the palm aligned with the flip axis)
     // disable the antipodal yaw alternatives.
-    let can_try_yaw90 =
-        allow_yaw_alternatives && !use_rim_grasp && alt_width <= ctx.cfg.robot.gripper_max_width_m;
+    // A sideways shift only fits the wrist angle it was chosen for.
+    let can_try_yaw90 = side == Vector3::zeros()
+        && allow_yaw_alternatives
+        && !use_rim_grasp
+        && alt_width <= ctx.cfg.robot.gripper_max_width_m;
     // Grasp selection as search: rank the antipodal yaw candidates by the certified clearance of
     // their grasp configuration (fingers may touch only the target) and try the best first.
     let (base_rot, yaw90_rot) = if can_try_yaw90
@@ -429,6 +439,51 @@ pub fn execute_pick_with_rot(
         FaultKind::None,
     );
     Ok(())
+}
+
+/// Largest share of the object's half-size, and distance (m), the fingers may grip off-center.
+const MAX_SIDE_SHARE: f64 = 0.45;
+const MAX_SIDE_M: f64 = 0.011;
+
+/// Wrist frame and sideways shift for a top grasp next to a neighbour. The centered grasp is kept
+/// when the hand fits there. Otherwise the fingers move along the faces they squeeze, or turn a
+/// quarter, to wherever the certified clearance is largest.
+pub fn clear_grasp(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    slot: &ObjectSlot,
+    rot: nalgebra::Matrix3<f64>,
+    grasp_pos: Vector3<f64>,
+) -> (nalgebra::Matrix3<f64>, Vector3<f64>) {
+    let quarter = crate::skills::rotate_around_axis(rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
+    let (a, b) = (
+        slot.half_extents[0].min(slot.half_extents[1]) as f64,
+        slot.half_extents[0].max(slot.half_extents[1]) as f64,
+    );
+    // `rot` closes the jaws across the narrow side, so the faces it squeezes run along the wide one.
+    let mut frames = vec![(rot, b)];
+    if 2.0 * b <= ctx.cfg.robot.gripper_max_width_m {
+        frames.push((quarter, a));
+    }
+    let contact = [slot.key];
+    let mut margin =
+        |rot, side| ctx.grasp_clearance_margin(backend, grasp_pos + side, rot, &contact);
+    let centered = frames
+        .iter()
+        .find(|&&(r, _)| margin(r, Vector3::zeros()) >= 0.0);
+    if let Some(&(r, _)) = centered {
+        return (r, Vector3::zeros());
+    }
+    let shifted = frames.into_iter().flat_map(|(r, along)| {
+        let m = (MAX_SIDE_SHARE * along).min(MAX_SIDE_M);
+        // Jaws open along the hand's y axis; its x axis runs along the squeezed faces.
+        [-m, -0.5 * m, 0.5 * m, m].map(|s| (r, r.column(0) * s))
+    });
+    shifted
+        .map(|(r, side)| (margin(r, side), r, side))
+        .filter(|(m, _, _)| *m >= 0.0)
+        .max_by(|x, y| x.0.total_cmp(&y.0))
+        .map_or((rot, Vector3::zeros()), |(_, r, side)| (r, side))
 }
 
 /// Largest height error (m) between an object's underside and the top it rests on.

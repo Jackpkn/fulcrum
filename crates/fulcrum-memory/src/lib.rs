@@ -36,7 +36,7 @@ pub use tracker::{
 pub use visibility::VisibilityGrid;
 
 use fulcrum_shm::{ClusterTableSnapshot, ShmBus};
-use fulcrum_simd::PointCloudSoA;
+use fulcrum_simd::{DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{
     MAX_CLUSTERS, MaterialClass, ObjectKey, SafetyFault, SpatialConfig, UnlabeledCluster,
 };
@@ -55,6 +55,8 @@ pub struct WorldMemory {
     pub clusters: Vec<UnlabeledCluster>,
     /// Known-free / occluded-shadow memory (active when calibrated depth cameras feed perception).
     pub visibility: Option<VisibilityGrid>,
+    /// Objects no camera could see through in the current frames (see `note_views`).
+    maybe_hidden: Vec<ObjectKey>,
     /// Simulation/wall timestamp (ns) of the latest perception tick.
     pub last_tick_ns: u64,
     cluster_rgbs: Vec<Option<[f32; 3]>>,
@@ -73,10 +75,23 @@ impl WorldMemory {
             tracker: LiveDisturbanceTracker::new(4),
             clusters: Vec::with_capacity(MAX_CLUSTERS),
             visibility: None,
+            maybe_hidden: Vec::new(),
             last_tick_ns: 0,
             cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),
             next_cluster_id: 1,
         }
+    }
+
+    /// Tell the next `tick` what the cameras measured, so an object that is merely out of sight is
+    /// not mistaken for one that left. Without this, unseen objects are treated as gone.
+    pub fn note_views(&mut self, frames: &[(Vec<f32>, DepthCameraSpec)]) {
+        self.maybe_hidden = self
+            .objects
+            .active_slots()
+            .iter()
+            .filter(|s| visibility::may_be_hidden(s, frames, self.cfg.tracking_sigma_m))
+            .map(|s| s.key)
+            .collect();
     }
 
     /// Run one 60–200 Hz System 2 update: re-track human disturbances (position & orientation),
@@ -97,6 +112,7 @@ impl WorldMemory {
             &mut self.objects,
             &mut self.deltas,
             &self.cfg,
+            &std::mem::take(&mut self.maybe_hidden),
             now_ns,
         );
         self.sync_clusters(observed);

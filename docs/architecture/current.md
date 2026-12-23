@@ -1,5 +1,40 @@
 # Current experiment
 
+## Ten-step task: getting unstuck · branch physics/long-task
+
+Same task as below. The 8 of 20 layouts that still failed were traced to these causes and fixed:
+
+| Unseen seeds, check and repair | fa57c65 | Now | Now: said done, but wrong |
+|---|---:|---:|---:|
+| 321-360, final version | 27/40 | **36/40** | 1 |
+| 301-320, version before review fixes | 16/20 | 19/20 | 0 |
+
+Run once without checks, the 301-320 version finishes 8/20 and wrongly claims success 11 times.
+Layouts 201-220 and 1-10 were used for debugging, 316 after its score. All of these are now seen.
+
+- Memory: an object has left only if a camera sees through its place. While something blocks the
+  view it stays `Occluded` for up to 4 s. Free space behind the robot is remembered as long.
+- Belief: a cluster shared with a neighbour does not move an object whose old place may be hidden.
+  A missing object can be recognised by elimination, which also corrects a size first seen half hidden.
+- `rearrange.rs`: `carry` and every `push` round check the way and move a blocker aside first. After a
+  refusal the payload is set down, so the next attempt starts with an empty hand.
+- `pick.rs`: beside a neighbour the hand turns a quarter or grips up to 11 mm off-center.
+- `task.rs`: the final state must be seen, not just "not seen to be wrong".
+
+**Safety assumption changed:** before, unseen objects and free space were distrusted after 0.4 s with
+up to 54 mm extra clearance. Now a blocked view keeps them for 4 s with one extra voxel (8 mm). A person
+reaching in behind the arm during that time is caught only by the force reflex. The safety
+certification tests pass, but they do not cover this case.
+
+Regressions: zoo 14/18, disturbance 24/32, push 18/20 and heading 11/20, MCP 5/6 (the same test fails),
+all unchanged. Held-out pushes (202 + 303) are 29/32 at goal and 22/32 with heading. The push branch had
+30/32 and 23/32; fa57c65 had already lowered this to 28/32 and 22/32, which was not reported then.
+
+Open: 344 and 345 stop on `MotionStalled` with a joint error just above the 4 mrad limit. In 340 the
+hand does not fit between cube and base. In 338 a can moved 5 cm was believed closer to its old place, so
+the task wrongly claimed success: a partial view moves the box only as far as needed. One fixed plan,
+one arm, rigid objects, simulation only. Next: the stall limit and the 338 belief error, scored on 361+.
+
 ## Ten-step task with a person interfering · branch physics/long-task
 
 Ten steps on six objects (stack, carry, push, unstack) while a simulated person moves one object

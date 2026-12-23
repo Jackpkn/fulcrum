@@ -8,6 +8,7 @@ use crate::backend::RobotBackend;
 use crate::push_dynamics::{
     Load, Pose2, Push, PushBelief, PushLimits, PushedObject, plan_push, predict,
 };
+use crate::skills::rearrange::require_free_way;
 use crate::skills::{SkillContext, rotate_around_axis};
 use fulcrum_types::{DeltaEventKind, FaultKind, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::Vector3;
@@ -61,6 +62,9 @@ pub fn execute_push(
     if ctx.held.is_some() {
         return Err(SafetyFault::simple(FaultKind::GripperOccupied));
     }
+    if !target_pos.iter().all(|v| v.is_finite()) {
+        return Err(SafetyFault::invalid_target(target_key));
+    }
     let spatial = ctx.cfg.spatial;
     let tol_m = 2.0 * (spatial.safety_clearance_m + ctx.mem.esdf.quantization_error_m());
     let first = *ctx.mem.objects.require_tracked(
@@ -68,6 +72,8 @@ pub fn execute_push(
         backend.state().timestamp_ns,
         spatial.tracking_max_age_ns,
     )?;
+    let goal_xyz = [target_pos[0], target_pos[1], first.pos_world[2]];
+    let mut now = first;
     let mut pose = planar_pose(&first, None);
     let goal = Pose2 {
         xy: [target_pos[0] as f64, target_pos[1] as f64],
@@ -97,6 +103,9 @@ pub fn execute_push(
         if round == MAX_ROUNDS {
             break;
         }
+        // Checked every round: each push turns the object, and people move things meanwhile.
+        let here = [now.pos_world[0], now.pos_world[1]];
+        require_free_way(ctx, backend, &now, Some(here), goal_xyz)?;
         let limits = PushLimits {
             edge_margin_m: ctx.cfg.robot.gripper_finger_half_thick_m,
             cone_rad: STICK_CONE_RAD,
@@ -117,6 +126,7 @@ pub fn execute_push(
             spatial.tracking_max_age_ns,
         )?;
         let after = planar_pose(&slot, Some(pose.yaw));
+        now = slot;
         belief.observe(pose, &done, after, YAW_SIGMA_RAD, DRIFT_SIGMA_M);
         pose = after;
     }

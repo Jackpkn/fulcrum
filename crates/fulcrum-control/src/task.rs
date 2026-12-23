@@ -77,6 +77,8 @@ const TRIES_PER_STEP: u32 = 4;
 /// Total commands allowed per planned step, so repairs always terminate.
 const COMMANDS_PER_STEP: u32 = 3;
 const AT_TOL_M: f32 = 0.035;
+/// Times the hand moves out of the way for a last look before the task counts as unconfirmed.
+const FINAL_LOOKS: u32 = 3;
 
 /// Steps whose result must still hold after `done` steps: the latest one for each object, except the
 /// object the next step moves anyway (it is picked up from wherever it is now).
@@ -86,6 +88,11 @@ fn standing(steps: &[Step], done: usize) -> impl Iterator<Item = usize> + '_ {
             .iter()
             .all(|later| later.object != steps[i].object)
     })
+}
+
+/// Faults after which nothing may move again without a new order.
+fn is_fatal(kind: FaultKind) -> bool {
+    matches!(kind, FaultKind::Cancelled | FaultKind::EmergencyStop)
 }
 
 pub struct TaskRunner<'a> {
@@ -133,6 +140,14 @@ impl<'a> TaskRunner<'a> {
         if holds { Check::Holds } else { Check::Violated }
     }
 
+    /// First final result the camera does not confirm.
+    fn unconfirmed(&mut self, backend: &dyn RobotBackend, steps: &[Step]) -> Option<usize> {
+        if self.policy == Policy::Once {
+            return None;
+        }
+        standing(steps, steps.len()).find(|&i| self.check(backend, &steps[i]) != Check::Holds)
+    }
+
     fn command(&mut self, backend: &mut dyn RobotBackend, step: &Step) -> Result<(), SafetyFault> {
         self.next_cmd += 1;
         let mut cmd = CommandPacket {
@@ -167,6 +182,7 @@ impl<'a> TaskRunner<'a> {
         let budget = COMMANDS_PER_STEP * steps.len() as u32;
         let mut tries = vec![0u32; steps.len()];
         let mut done = 0;
+        let mut looks = 0;
         loop {
             let undone = match self.policy {
                 Policy::Once => None,
@@ -183,7 +199,21 @@ impl<'a> TaskRunner<'a> {
                     i
                 }
                 None if done == steps.len() => {
-                    report.finished = true;
+                    // "Not seen to be wrong" is not "seen to be right".
+                    let unseen = self.unconfirmed(backend, steps);
+                    if unseen.is_some() && looks < FINAL_LOOKS {
+                        looks += 1;
+                        if let Err(f) = self.kernel.retreat(backend, steps[done - 1].object)
+                            && is_fatal(f.kind)
+                        {
+                            report.last_fault = f;
+                            report.stuck_at = unseen;
+                            return report;
+                        }
+                        continue;
+                    }
+                    report.finished = unseen.is_none();
+                    report.stuck_at = unseen;
                     return report;
                 }
                 None => done,
@@ -201,6 +231,19 @@ impl<'a> TaskRunner<'a> {
                     attempt: tries[current],
                 },
             );
+            // A hand still full from an interrupted step cannot serve another object.
+            if self.policy == Policy::CheckAndRepair
+                && self
+                    .kernel
+                    .held
+                    .is_some_and(|h| h.key != steps[current].object)
+                && let Err(fault) = self.kernel.set_down(backend)
+                && is_fatal(fault.kind)
+            {
+                report.last_fault = fault;
+                report.stuck_at = Some(current);
+                return report;
+            }
             let result = self.command(backend, &steps[current]);
             let now = backend.state().timestamp_ns;
             if let Err(fault) = result {
@@ -212,13 +255,25 @@ impl<'a> TaskRunner<'a> {
                         fault,
                     },
                 );
-                let fatal = matches!(fault.kind, FaultKind::Cancelled | FaultKind::EmergencyStop);
-                if fatal || self.policy == Policy::Once {
+                if is_fatal(fault.kind) || self.policy == Policy::Once {
                     report.stuck_at = Some(current);
                     return report;
                 }
-                // Clear the view and leave contact before deciding again.
-                let _ = self.kernel.retreat(backend, steps[current].object);
+                // The same refused placement would be refused again: free the hand, then clear the
+                // view and leave contact before deciding again. If this fails, the next attempt
+                // reports why.
+                let freed = self.kernel.set_down(backend);
+                let recovered = match freed {
+                    Err(f) if is_fatal(f.kind) => Err(f),
+                    _ => self.kernel.retreat(backend, steps[current].object),
+                };
+                if let Err(f) = recovered
+                    && is_fatal(f.kind)
+                {
+                    report.last_fault = f;
+                    report.stuck_at = Some(current);
+                    return report;
+                }
             }
             let confirmed = match self.policy {
                 Policy::Once => true,
