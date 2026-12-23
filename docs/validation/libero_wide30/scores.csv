@@ -1,0 +1,31 @@
+index,suite,task_id,init_state_idx,goal,success,success_at_any_step,sim_steps,contacts,why_failed
+0,libero_10,0,19,put both the alphabet soup and the tomato sauce in the basket,0,0,236,2,"first object placed, not confirmed, second never tried"
+1,libero_object,2,20,pick up the salad dressing and place it in the basket,1,1,263,0,
+2,libero_90,1,23,close the top drawer of the cabinet and put the black bowl on top of it,1,1,534,2,
+3,libero_90,8,16,open the top drawer of the cabinet and put the bowl in it,0,0,279,0,needs a second look: drawer starts closed
+4,libero_90,75,28,pick up the book and place it in the right compartment of the caddy,1,1,275,3,
+5,libero_90,79,38,pick up the book and place it in the left compartment of the caddy,1,1,390,3,
+6,libero_object,8,43,pick up the chocolate pudding and place it in the basket,1,1,302,0,
+7,libero_90,68,20,put the yellow and white mug on the right plate,0,0,270,0,on the plate but off its centre: plate cut off by the image edge
+8,libero_90,83,37,pick up the book and place it in the right compartment of the caddy,1,1,271,3,
+9,libero_90,47,18,pick up the cream cheese box and put it in the basket,1,1,262,1,
+10,libero_10,9,43,put the yellow and white mug in the microwave and close it,0,0,203,1,release blocked at the microwave
+11,libero_90,65,42,put the red mug on the left plate,1,1,308,0,
+12,libero_10,6,41,put the white mug on the plate and put the chocolate pudding to the right of the plate,0,0,283,0,"first object placed, plate then lost, second never tried"
+13,libero_spatial,7,25,pick up the black bowl on the stove and place it on the plate,0,0,459,5,"bowl never left the stove, reported as merged"
+14,libero_goal,5,14,push the plate to the front of the stove,0,0,54,1,push refused
+15,libero_90,5,27,put the chocolate pudding in the top drawer of the cabinet and close it,0,0,269,3,"object in the drawer, not confirmed, drawer never closed"
+16,libero_spatial,4,26,pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate,1,1,526,3,
+17,libero_goal,7,38,turn on the stove,1,1,203,0,
+18,libero_90,37,35,put the white bowl to the right of the plate,0,1,335,4,bowl tipped against the plate
+19,libero_90,85,40,pick up the white mug and place it to the right of the caddy,1,1,276,0,
+20,libero_90,52,44,pick up the milk and put it in the basket,0,0,238,0,milk knocked over
+21,libero_object,1,32,pick up the cream cheese and place it in the basket,1,1,294,1,
+22,libero_90,33,22,close the microwave,0,0,49,0,door push refused
+23,libero_90,23,31,close the bottom drawer of the cabinet and open the top drawer,0,0,318,5,drawer closed about two thirds
+24,libero_90,2,23,put the black bowl in the top drawer of the cabinet,1,1,339,4,
+25,libero_10,5,37,pick up the book and place it in the back compartment of the caddy,0,1,277,3,"book in the back slot, goal not met"
+26,libero_90,67,19,put the white mug on the left plate,0,0,273,2,on the plate but off its centre: plate cut off by the image edge
+27,libero_90,24,29,put the black bowl in the bottom drawer of the cabinet,1,1,360,4,
+28,libero_90,86,27,pick up the book in the middle and place it on the cabinet shelf,0,0,238,3,book dropped outside the shelf
+29,libero_90,16,35,stack the black bowl at the front on the black bowl in the middle,0,0,133,0,stacking refused as a collision

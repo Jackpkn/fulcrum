@@ -1,5 +1,26 @@
 # Current experiment
 
+## LIBERO: 30 random fresh tasks · 580770b
+
+Wide check after the two-arm work, one arm. Tasks and layouts drawn at random (seed 20261224) from all five
+suites. One decision per task, written from the first camera image before any run; one attempt; saved
+decisions replayed, so not a live closed loop. Decisions and scores in `docs/validation/libero_wide30/`.
+
+**14/30.** Earlier one-decision panel: 57/100; the difference is within chance for 30 tasks. By eye:
+
+| Cause of the 16 misses | Tasks |
+|---|---|
+| First step done, result not confirmed, rest of the plan dropped | 0, 12, 15 |
+| Mug on the plate but off centre, because the image edge cuts the plate | 7, 26 |
+| Pushing a door, drawer or plate refused or short | 14, 22, 23 |
+| Release or stacking refused near a wall, shelf or bowl | 10, 28, 29 |
+| Poor grasp or bad landing | 13, 18, 20 |
+| Book in the back slot (known) / needs a second look (closed drawer) | 25 / 3 |
+
+Next: confirm a placement inside a container or on a plate by what changed in the image, and carry on when
+the next step does not depend on it. Then estimate a cut-off plate's true centre from its rim. Score both
+on new tasks.
+
 ## Two arms: the second arm holds a camera · branch physics/two-arms
 
 Failure: with one fixed camera the working arm loses objects behind itself and may not enter space it
