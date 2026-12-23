@@ -1,14 +1,20 @@
 pub mod affordance;
 pub mod delta_log;
 pub mod denoise;
+pub mod doubt;
 pub mod esdf;
+pub mod eye_bias;
 pub mod eyes;
+pub mod grasp_belief;
 pub mod known_bodies;
 pub mod motion;
+pub mod own_shell;
 pub mod perception;
 pub mod registry;
 pub mod segment;
+pub mod settled;
 pub mod skill_cache;
+pub mod skirt;
 pub mod tracker;
 pub mod transparent;
 pub mod visibility;
@@ -23,7 +29,7 @@ pub use perception::{
     extract_foreground_clusters_rgb, fit_oriented_cluster,
     fulcrum_check_capsules_against_depth_cloud, fulcrum_rgbd_extract_clusters,
     fulcrum_rgbd_extract_multiview, localize_from_masks, perceive_from_depth_frames,
-    perceive_from_rgbd_frames, sample_cluster_rgb, sample_cluster_rgb_stats,
+    perceive_from_rgbd_frames, perceive_with_signs, sample_cluster_rgb, sample_cluster_rgb_stats,
 };
 pub use registry::{
     ObjectRegistry, normalize_quat, quat_to_world_to_local_rows, rotate_vec_by_quat,
@@ -56,6 +62,13 @@ pub struct WorldMemory {
     pub clusters: Vec<UnlabeledCluster>,
     /// What the learned eyes saw last, with real surface points; empty without them.
     pub seen: Vec<eyes::Seen>,
+    /// See-through things that may or may not be there.
+    pub doubts: doubt::Doubts,
+    pub settled: settled::Settled,
+    /// What failed grasps say about where things really are.
+    pub grasps: grasp_belief::GraspBeliefs,
+    /// How far the fixed cameras are off, learned by touch.
+    pub eye_bias: eye_bias::EyeBias,
     /// Known-free / occluded-shadow memory (active when calibrated depth cameras feed perception).
     pub visibility: Option<VisibilityGrid>,
     /// Where the hand was last asked to go: the place an extra camera should show first.
@@ -98,6 +111,10 @@ impl WorldMemory {
             tracker: LiveDisturbanceTracker::new(4),
             clusters: Vec::with_capacity(MAX_CLUSTERS),
             seen: Vec::new(),
+            doubts: doubt::Doubts::default(),
+            settled: settled::Settled::default(),
+            grasps: grasp_belief::GraspBeliefs::default(),
+            eye_bias: eye_bias::EyeBias::default(),
             visibility: None,
             hand_goal: None,
             maybe_hidden: None,
@@ -134,9 +151,12 @@ impl WorldMemory {
         now_ns: u64,
         shm: Option<&ShmBus>,
     ) -> Vec<(ObjectKey, [f32; 3])> {
+        let is_new_picture = now_ns > self.last_tick_ns;
         self.last_tick_ns = now_ns;
+        let observed = &skirt::without_support(observed, cloud)[..];
         let observed =
             &known_bodies::separate_known_bodies(observed, self.objects.active_slots(), cloud)[..];
+        let hidden = self.maybe_hidden.clone().unwrap_or_default();
         let relocated = self.tracker.update(
             cloud,
             observed,
@@ -146,6 +166,12 @@ impl WorldMemory {
             self.maybe_hidden.take().as_deref(),
             now_ns,
         );
+        if is_new_picture {
+            let slots = self.objects.active_slots_mut();
+            self.settled.learn_sizes(slots, observed, &hidden);
+        }
+        self.settled.settle(self.objects.active_slots_mut(), now_ns);
+        self.check_release(now_ns);
         self.sync_clusters(observed);
         self.esdf
             .update_from_cloud(cloud, self.objects.active_slots(), now_ns);
@@ -160,6 +186,35 @@ impl WorldMemory {
             self.publish_to_shm(bus);
         }
         relocated
+    }
+
+    /// Compare where a thing lies now with where the hand let it go.
+    fn check_release(&mut self, now_ns: u64) {
+        let Some((key, since_ns)) = self.eye_bias.waits_for() else {
+            return;
+        };
+        let at = self
+            .objects
+            .get(key)
+            .and_then(|s| self.settled.at_rest(s, since_ns));
+        if let Some(at) = at {
+            let step = self.eye_bias.seen_after(key, at.map(f64::from), now_ns);
+            self.correct_places(step);
+        }
+    }
+
+    /// The believed shift of the cameras changed: what was seen so far lies elsewhere.
+    pub fn correct_places(&mut self, step: Option<[f64; 2]>) {
+        let Some(by) = step.map(|s| s.map(|v| -v as f32)) else {
+            return;
+        };
+        self.settled.shift(by);
+        for s in self.objects.active_slots_mut() {
+            if s.visibility != fulcrum_types::VisibilityState::HeldByGripper as u8 {
+                s.pos_world[0] += by[0];
+                s.pos_world[1] += by[1];
+            }
+        }
     }
 
     /// Maintain stable 1-based `cluster_id`s across frames and link each cluster to its
@@ -270,6 +325,7 @@ impl WorldMemory {
         if let Some(slot) = self.objects.get_mut(key) {
             slot.has_liquid = u8::from(has_liquid);
         }
+        self.settled.forget(key);
         self.clusters[idx].tagged_key = key;
         Ok(key)
     }

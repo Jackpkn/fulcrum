@@ -1,5 +1,6 @@
 pub mod advance;
 pub mod carry;
+pub mod closing;
 pub mod contact_program;
 pub mod executor;
 pub mod feel;
@@ -7,6 +8,7 @@ pub mod flip;
 pub mod free_place;
 pub mod grasp_choice;
 pub mod insert;
+pub mod look_again;
 pub mod pick;
 pub mod pick_program;
 pub mod place;
@@ -177,6 +179,20 @@ impl<'a> SkillContext<'a> {
         bus.publish_telemetry(&telem);
     }
 
+    /// Ask the motors for what makes `tau` arrive at the joints; returns what was asked for.
+    pub(crate) fn drive(
+        &self,
+        backend: &mut dyn RobotBackend,
+        tau: &[f64],
+        qdot: &[f64],
+        jaw_m: f64,
+    ) -> Vec<f64> {
+        let limits = &self.cfg.robot.torque_limits_nm;
+        let sent = self.observer.motors.command(tau, qdot, limits);
+        backend.step_torque(&sent, jaw_m);
+        sent
+    }
+
     /// Close or open the gripper while holding arm posture, exiting early once jaws settle.
     pub fn settle_gripper(
         &mut self,
@@ -198,7 +214,7 @@ impl<'a> SkillContext<'a> {
                 &st.q,
                 &st.qdot,
             );
-            backend.step_torque(&tau, target_width_m);
+            self.drive(backend, &tau, &st.qdot, target_width_m);
             if step % 16 == 0 {
                 if publish_mem {
                     backend.perceive_into_memory(self.mem, self.cloud_scratch);
@@ -239,7 +255,7 @@ impl<'a> SkillContext<'a> {
                 &st.q,
                 &st.qdot,
             );
-            backend.step_torque(&tau, jaw);
+            self.drive(backend, &tau, &st.qdot, jaw);
         }
         self.publish_telemetry(backend, ControllerMode::SafeHold, Vector3::zeros(), fault);
     }
@@ -346,6 +362,20 @@ impl<'a> SkillContext<'a> {
             h.radius_m,
             h.key,
         );
+    }
+
+    /// Remember where the held thing is believed to be when the hand opens: seeing it there tells how far the
+    /// cameras are off.
+    pub(crate) fn note_release(&mut self, backend: &dyn RobotBackend) {
+        self.sync_held_slot_pose(backend);
+        let st = backend.state();
+        let yaw = closing::hand_yaw(&backend.forward_kinematics(&st.q).ee_rot);
+        if let Some(slot) = self.held.and_then(|h| self.mem.objects.get(h.key)) {
+            let at = [slot.pos_world[0], slot.pos_world[1]].map(f64::from);
+            self.mem
+                .eye_bias
+                .released(slot.key, yaw, at, st.timestamp_ns);
+        }
     }
 
     /// Sync the held object's world position and orientation from live robot FK before perception.

@@ -11,6 +11,7 @@
 use crate::ObservedCluster;
 use crate::affordance::{ClusterAffordanceC, analyze_cluster_affordance};
 use crate::denoise;
+use crate::doubt::Signs;
 use crate::segment;
 use crate::transparent;
 use fulcrum_simd::{
@@ -1226,14 +1227,43 @@ pub fn perceive_from_depth_frames(
 /// Unified multi-view RGB-D perception pipeline:
 ///   1. Estimates depth noise `sigma_m` and applies edge-preserving bilateral smoothing when noisy.
 ///   2. Unprojects non-robot depth points and extracts noise-adapted + RGB-segmented clusters.
-///   3. Recovers transparent / missing-depth vessels from RGB contrast over `table_z` and stamps
-///      their protective boundary points into `cloud_out` so `SparseEsdf` protects them.
+///   3. Recovers transparent / missing-depth vessels from RGB contrast over `table_z` and takes every
+///      one for real. A caller that sees many pictures should use `perceive_with_signs` and `doubt`.
 pub fn perceive_from_rgbd_frames(
     frames: &[(&[f32], Option<&[u8]>, Option<&[u8]>, DepthCameraSpec)],
     robot_caps: &CapsuleSetSoA,
     cfg: &DepthPerceptionConfig,
     cloud_out: &mut PointCloudSoA,
 ) -> (f32, Vec<ObservedCluster>) {
+    let (table_z, mut clusters, signs) = perceive_with_signs(frames, robot_caps, cfg, cloud_out);
+    for h in &signs.hints {
+        let half_z = h.cluster.half_extents[2];
+        for z in [0.012, half_z, 2.0 * half_z - 0.004] {
+            for p in &h.places {
+                cloud_out.push([p[0], p[1], table_z + z]);
+            }
+        }
+        clusters.push(h.cluster);
+    }
+    (table_z, in_order(clusters))
+}
+
+fn in_order(mut clusters: Vec<ObservedCluster>) -> Vec<ObservedCluster> {
+    clusters.sort_by(|a, b| {
+        a.centroid[0]
+            .total_cmp(&b.centroid[0])
+            .then_with(|| a.centroid[1].total_cmp(&b.centroid[1]))
+    });
+    clusters
+}
+
+/// Steps 1 and 2 above, and the signs of see-through things apart from what was measured.
+pub fn perceive_with_signs(
+    frames: &[(&[f32], Option<&[u8]>, Option<&[u8]>, DepthCameraSpec)],
+    robot_caps: &CapsuleSetSoA,
+    cfg: &DepthPerceptionConfig,
+    cloud_out: &mut PointCloudSoA,
+) -> (f32, Vec<ObservedCluster>, Signs) {
     cloud_out.clear();
     let mut max_raw_sigma = 0.0f32;
     let smoothed: Vec<Vec<f32>> = frames
@@ -1267,7 +1297,7 @@ pub fn perceive_from_rgbd_frames(
     };
     let (z_cut, _) =
         denoise::adaptive_table_cut_m(cloud_out, table_z, cfg.table_margin_m, noise_hint);
-    let mut clusters = extract_foreground_clusters_rgb_with_sigma(
+    let clusters = extract_foreground_clusters_rgb_with_sigma(
         cloud_out,
         table_z,
         cfg,
@@ -1329,19 +1359,19 @@ pub fn perceive_from_rgbd_frames(
     cloud_out.z.truncate(write);
 
     // Recover transparent/specular missing-depth objects when calibrated RGB is provided.
+    let mut signs = Signs::default();
     for ((_, mask, rgb_opt, cam), depth) in frames.iter().zip(smoothed.iter()) {
         let Some(rgb_u8) = rgb_opt else { continue };
-        let mut trans = transparent::recover_transparent_from_rgbd(
-            depth, rgb_u8, *mask, cam, table_z, robot_caps, cfg, &clusters, cloud_out,
-        );
-        clusters.append(&mut trans);
+        signs
+            .hints
+            .extend(transparent::recover_transparent_from_rgbd(
+                depth, rgb_u8, *mask, cam, table_z, robot_caps, cfg, &clusters,
+            ));
+        signs
+            .bare
+            .extend(transparent::bare_table(depth, cam, table_z, cfg));
     }
-    clusters.sort_by(|a, b| {
-        a.centroid[0]
-            .total_cmp(&b.centroid[0])
-            .then_with(|| a.centroid[1].total_cmp(&b.centroid[1]))
-    });
-    (table_z, clusters)
+    (table_z, in_order(clusters), signs)
 }
 
 /// Mask-guided 3D localization (Robota-RSI Eq. 8): given a 2D semantic mask (e.g. from SAM / VLM)

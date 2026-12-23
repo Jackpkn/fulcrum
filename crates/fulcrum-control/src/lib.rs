@@ -6,6 +6,7 @@ pub mod fabric;
 pub mod helper_view;
 pub mod kernel;
 pub mod motion;
+pub mod motor_belief;
 pub mod observer;
 pub mod planner;
 pub mod shield;

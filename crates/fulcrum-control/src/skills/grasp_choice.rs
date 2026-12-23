@@ -8,6 +8,8 @@ use crate::skills::pick::{
 };
 use crate::skills::surface_grasp::{Fingers, Hold, holds};
 use crate::skills::{SkillContext, rotate_around_axis};
+use fulcrum_memory::grasp_belief::{Close, Seen};
+use fulcrum_memory::rotate_vec_by_quat;
 use fulcrum_types::{GraspMode, ObjectSlot, SafetyFault};
 use nalgebra::{Matrix3, Vector3};
 
@@ -20,6 +22,10 @@ const MOST_CHECKS: usize = 40;
 /// Holds nearer to a refused one than this are refused too.
 const SAME_PLACE_M: f64 = 0.006;
 const SAME_ANGLE_RAD: f64 = 0.2;
+/// A usual grasp that works in fewer versions of the thing than this is not tried at all.
+const CERTAIN_MISS: f64 = 0.05;
+/// Smallest distance of the finger tips to the table (m).
+const TIP_ROOM_M: f64 = 0.005;
 /// Parts thinner than this are pinched like a rim: the fingers close fully on them (m).
 const WALL_M: f64 = 0.012;
 
@@ -28,6 +34,8 @@ const WALL_M: f64 = 0.012;
 pub struct Grasp {
     pub pose: GraspPose,
     pub side: Vector3<f64>,
+    /// How far beside the object's middle the held part lies.
+    pub beside: Vector3<f64>,
     /// The fingers close fully on a thin wall.
     pub thin: bool,
     /// The wrist angle was chosen for this place and does not fit another one.
@@ -47,6 +55,15 @@ pub fn choose_grasp(
         return Ok(g);
     }
     let pose = plan_grasp_pose(ctx, slot, slot.key, mode, rot)?;
+    if free && !pose.use_rim_grasp {
+        let seen = as_seen(slot);
+        let usual = closing_hand(ctx, pose.grasp_pos, &pose.base_rot);
+        let doubtful =
+            ctx.mem.grasps.has_failed(&seen) || ctx.mem.grasps.chance(&seen, &usual) < CERTAIN_MISS;
+        if doubtful && let Some(g) = likeliest_grasp(ctx, backend, slot, &pose) {
+            return Ok(g);
+        }
+    }
     let (rot, side) = if free && !pose.use_rim_grasp {
         clear_grasp(ctx, backend, slot, pose.base_rot, pose.grasp_pos)
     } else {
@@ -55,8 +72,82 @@ pub fn choose_grasp(
     Ok(Grasp {
         pose: pose.moved(rot, side),
         side,
+        beside: Vector3::zeros(),
         thin: pose.use_rim_grasp,
         fixed_angle: side != Vector3::zeros(),
+    })
+}
+
+/// The thing as the cameras show it, for beliefs about grasps.
+pub fn as_seen(slot: &ObjectSlot) -> Seen {
+    let side = rotate_vec_by_quat(slot.quat_world, [1.0, 0.0, 0.0]);
+    Seen {
+        key: slot.key,
+        at: [slot.pos_world[0], slot.pos_world[1]].map(f64::from),
+        yaw: f64::from(side[1].atan2(side[0])),
+        half: [slot.half_extents[0], slot.half_extents[1]].map(f64::from),
+        top: f64::from(slot.pos_world[2] + slot.half_extents[2]),
+    }
+}
+
+/// The open hand at a grasp, for beliefs about grasps.
+pub fn closing_hand(ctx: &SkillContext<'_>, at: Vector3<f64>, rot: &Matrix3<f64>) -> Close {
+    Close {
+        at: [at.x, at.y],
+        across: [rot[(0, 1)], rot[(1, 1)]],
+        tip_z: at.z - ctx.cfg.robot.gripper_tip_overhang_m,
+        open: ctx.cfg.robot.gripper_max_width_m,
+    }
+}
+
+/// After a failed grasp: of all grasps nearby, higher and lower, the one that works in most versions of where the
+/// thing may be and at which the hand touches nothing else.
+fn likeliest_grasp(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    slot: &ObjectSlot,
+    pose: &GraspPose,
+) -> Option<Grasp> {
+    let seen = as_seen(slot);
+    // How low the hand may really go is decided by the clearance check below.
+    let table_z = f64::from(ctx.mem.esdf.table_z().unwrap_or(0.0));
+    let lowest = table_z + ctx.cfg.robot.gripper_tip_overhang_m + TIP_ROOM_M;
+    let quarter = rotate_around_axis(pose.base_rot, Vector3::z(), std::f64::consts::FRAC_PI_2);
+    let mut tries: Vec<(f64, Matrix3<f64>, Vector3<f64>)> = Vec::new();
+    for rot in [pose.base_rot, quarter] {
+        for (along, across, up) in nearby_shifts() {
+            let half = seen.half[0].max(seen.half[1]);
+            let shift = rot.column(0) * (along * half) + rot.column(1) * across;
+            let mut at = pose.grasp_pos + shift;
+            at.z = (at.z + up).max(lowest);
+            let chance = ctx.mem.grasps.chance(&seen, &closing_hand(ctx, at, &rot));
+            tries.push((chance, rot, at - pose.grasp_pos));
+        }
+    }
+    tries.sort_by(|a, b| b.0.total_cmp(&a.0));
+    tries
+        .into_iter()
+        .take(MOST_CHECKS)
+        .filter(|t| t.0 > 0.0)
+        .find(|(_, rot, shift)| {
+            let at = pose.grasp_pos + shift;
+            ctx.grasp_clearance_margin(backend, at, *rot, &[slot.key]) >= 0.0
+        })
+        .map(|(_, rot, side)| Grasp {
+            pose: pose.moved(rot, side),
+            side,
+            beside: Vector3::zeros(),
+            thin: false,
+            fixed_angle: true,
+        })
+}
+
+/// (Share of the half length along the pads, metres across them, metres up); the unchanged grasp comes first.
+fn nearby_shifts() -> impl Iterator<Item = (f64, f64, f64)> {
+    [0.0, -0.5, 0.5, -1.0, 1.0].into_iter().flat_map(|along| {
+        [0.0, -0.008, 0.008].into_iter().flat_map(move |across| {
+            [0.0, -0.010, -0.020, -0.035, 0.010].map(move |up| (along, across, up))
+        })
     })
 }
 
@@ -96,6 +187,7 @@ fn surface_grasp(
             return Some(Grasp {
                 pose: pose.moved(rot, Vector3::zeros()),
                 side,
+                beside: side,
                 thin: hold.width < WALL_M,
                 fixed_angle: true,
             });

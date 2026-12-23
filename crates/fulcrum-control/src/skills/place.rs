@@ -176,6 +176,7 @@ pub fn execute_place_turned(
 
     // 3. Open fingers cleanly (early-exit settle) and update System 2 memory.
     let open_w = let_go.open;
+    ctx.note_release(backend);
     ctx.settle_gripper(backend, open_w, 35, 120, false);
 
     ctx.held = None;

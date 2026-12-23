@@ -145,7 +145,7 @@ impl SkillContext<'_> {
         if !tau.iter().all(|v| v.is_finite()) {
             return Err(SafetyFault::simple(FaultKind::EmergencyStop));
         }
-        backend.step_torque(&tau, how.jaw);
+        self.drive(backend, &tau, &st.qdot, how.jaw);
         let after = backend.state();
         let dt = robot.control_dt_s;
         if !valid_feedback(&after, robot.dof)

@@ -66,6 +66,11 @@ impl ManipulationKernel {
         self.free_context(backend).retreat_up(backend, &[touching])
     }
 
+    /// Hold still for a moment and take in the new pictures, for example because something expected was not seen.
+    pub fn look(&mut self, backend: &mut dyn RobotBackend) {
+        self.free_context(backend).look(backend);
+    }
+
     /// Set the payload down on a free piece of table near the hand. It is no longer where the task
     /// wants it, but the hand can see, clear blockers and approach afresh.
     pub fn set_down(&mut self, backend: &mut dyn RobotBackend) -> Result<(), SafetyFault> {
@@ -140,6 +145,11 @@ impl ManipulationKernel {
             _ => GraspMode::TopPinch,
         };
 
+        let is_motion =
+            cmd.op != CommandOp::TagObject as u32 && cmd.op != CommandOp::EmergencyStop as u32;
+        if is_motion && !shm.is_some_and(|b| b.is_cancelled(cmd.cmd_id)) {
+            ctx.get_to_know(backend, &[cmd.primary, cmd.secondary]);
+        }
         let cancelled_in_queue = shm.is_some_and(|b| b.is_cancelled(cmd.cmd_id));
         let outcome: Result<bool, SafetyFault> = match cmd.op {
             _ if cancelled_in_queue => Err(SafetyFault::simple(FaultKind::Cancelled)),

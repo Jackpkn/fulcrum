@@ -176,7 +176,7 @@ pub fn execute_pour(
             &st.q,
             &st.qdot,
         );
-        backend.step_torque(&tau, jaw_hold);
+        ctx.drive(backend, &tau, &st.qdot, jaw_hold);
         if step % 16 == 0 {
             ctx.publish_telemetry(
                 backend,

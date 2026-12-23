@@ -106,7 +106,7 @@ pub fn execute_press(
             &st.q,
             &st.qdot,
         );
-        backend.step_torque(&tau, closed_w);
+        ctx.drive(backend, &tau, &st.qdot, closed_w);
     }
 
     // 4. Retract back to approach pose cleanly.

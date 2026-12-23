@@ -12,6 +12,8 @@ use serde::Serialize;
 
 /// A pointed-at place and the found thing may differ by this much.
 const POINT_TOL_M: f64 = 0.06;
+/// Pictures taken before a thing that was pointed at counts as not there.
+const LOOKS: usize = 6;
 const RUN_SEED: u64 = 7;
 const WALL_EDGE_M: f64 = 0.015;
 
@@ -131,12 +133,21 @@ impl Hands {
     }
 
     fn find(&mut self, world: &mut dyn Workcell, thing: &Pointed) -> Option<ObjectKey> {
-        let seen = self.look(world);
-        let best = seen
-            .iter()
-            .min_by(|a, b| gap(a.at, thing.at).total_cmp(&gap(b.at, thing.at)))
-            .filter(|s| gap(s.at, thing.at) <= POINT_TOL_M)?;
-        self.name_cluster(world, best.id, &thing.name, thing.container)
+        for _ in 0..LOOKS {
+            let seen = self.look(world);
+            let best = seen
+                .iter()
+                .min_by(|a, b| gap(a.at, thing.at).total_cmp(&gap(b.at, thing.at)))
+                .filter(|s| gap(s.at, thing.at) <= POINT_TOL_M);
+            let named =
+                best.and_then(|b| self.name_cluster(world, b.id, &thing.name, thing.container));
+            if named.is_some() {
+                return named;
+            }
+            // One picture may miss it: noise, or two things seen as one.
+            self.kernel.look(world);
+        }
+        None
     }
 
     fn steps(&mut self, world: &mut dyn Workcell, things: &[Pointed], orders: &[Order]) {

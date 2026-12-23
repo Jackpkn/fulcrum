@@ -1,6 +1,7 @@
 //! 1 kHz Sensorless Generalized-Momentum External Force Observer (MIHC).
 //! Detects touchdown, jam, unexpected contact, and payload slip with zero F/T sensor.
 
+use crate::motor_belief::MotorBelief;
 use fulcrum_types::{FaultKind, SafetyConfig, SafetyFault};
 use nalgebra::{DMatrix, DVector, Vector3};
 
@@ -20,6 +21,8 @@ pub struct MomentumObserver {
     integral: DVector<f64>,
     initialized: bool,
     nominal_payload_n: f64,
+    /// Kept over resets: the motors stay the same.
+    pub motors: MotorBelief,
 }
 
 impl MomentumObserver {
@@ -31,6 +34,7 @@ impl MomentumObserver {
             integral: DVector::zeros(dof),
             initialized: false,
             nominal_payload_n: 0.0,
+            motors: MotorBelief::new(dof),
         }
     }
 
@@ -39,6 +43,11 @@ impl MomentumObserver {
         self.integral.fill(0.0);
         self.initialized = false;
         self.nominal_payload_n = 0.0;
+    }
+
+    /// Joint torque that the model does not explain (N m).
+    pub fn residual(&self) -> &[f64] {
+        self.r_hat.as_slice()
     }
 
     pub fn latch_payload(&mut self, payload_n: f64) {

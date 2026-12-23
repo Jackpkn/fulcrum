@@ -13,7 +13,7 @@
 
 use crate::backend::RobotBackend;
 use crate::planner::IkQuery;
-use crate::skills::free_place::{LET_GO_M, is_between_walls, place_in};
+use crate::skills::free_place::{is_between_walls, place_in};
 use crate::skills::grasp_choice::choose_grasp;
 use crate::skills::pick::{execute_pick, object_grasp_yaw_rad};
 use crate::skills::place::{LetGo, execute_place_turned};
@@ -85,12 +85,12 @@ fn resolve_destination(
             (dst.pos_world[2] - dst.half_extents[2] * 0.35 + src_hz).max(dst.pos_world[2]);
         let (mut at, mut let_go) = ([dst.pos_world[0], dst.pos_world[1]], let_go);
         if let Some((held, width)) = held {
-            let place = place_in(ctx, &dst, held, width)
+            let (place, by) = place_in(ctx, &dst, held, width)
                 .ok_or_else(|| SafetyFault::unreachable(NO_ROOM, dst.pos_world))?;
             at = place.at;
             let_go = LetGo {
                 yaw: place.yaw.into(),
-                open: (width + LET_GO_M).min(let_go.open),
+                open: (width + by).min(let_go.open),
             };
         }
         Ok(Destination {

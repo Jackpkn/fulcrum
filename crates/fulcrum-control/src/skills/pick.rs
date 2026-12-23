@@ -3,7 +3,8 @@
 
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
-use crate::skills::grasp_choice::{Grasp, choose_grasp};
+use crate::skills::closing::{as_held, hand_yaw};
+use crate::skills::grasp_choice::{Grasp, as_seen, choose_grasp, closing_hand};
 use crate::swept::HeldVolume;
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::Vector3;
@@ -148,6 +149,7 @@ pub fn execute_pick_with_rot(
     let Grasp {
         pose,
         side,
+        beside,
         thin,
         fixed_angle,
     } = choose_grasp(
@@ -318,12 +320,23 @@ pub fn execute_pick_with_rot(
         fault.subject = target_key;
         fault.metric_a = post_jaw as f32;
         fault.metric_b = empty_jaw_m as f32;
+        if !use_rim_grasp && !thin {
+            let fk = backend.forward_kinematics(&backend.state().q);
+            let hand = closing_hand(ctx, fk.ee_pos, &fk.ee_rot);
+            ctx.mem.grasps.found_nothing(as_seen(&live_slot), &hand);
+        }
         ctx.settle_gripper(backend, open_w, 35, 100, false);
         return Err(fault);
     }
+    ctx.mem.grasps.forget(target_key);
 
     // 4. Register held volume with exact EE-local center offset (handles both center & rim grasps!).
     let fk_grasp = backend.forward_kinematics(&backend.state().q);
+    let live_slot = if use_rim_grasp || thin {
+        live_slot
+    } else {
+        as_held(&live_slot, fk_grasp.ee_pos, fk_grasp.ee_rot, beside)
+    };
     let world_center_off = Vector3::new(
         live_slot.pos_world[0] as f64 - fk_grasp.ee_pos.x,
         live_slot.pos_world[1] as f64 - fk_grasp.ee_pos.y,
@@ -357,6 +370,11 @@ pub fn execute_pick_with_rot(
     ctx.mem
         .objects
         .set_held(target_key, true, backend.state().timestamp_ns);
+    ctx.mem.doubts.forget_under(&live_slot);
+    let pads = fk_grasp.ee_rot.column(0);
+    ctx.mem
+        .eye_bias
+        .gripped(target_key, [pads.x, pads.y], hand_yaw(&fk_grasp.ee_rot));
     ctx.claim_payload_voxels(backend);
 
     // The payload still touches whatever it rests on, so that object is a contact until it is clear.

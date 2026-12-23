@@ -95,7 +95,7 @@ fn split(
 }
 
 /// Points of `c`, in world coordinates.
-fn points_of(c: &ObservedCluster, cloud: &PointCloudSoA) -> Vec<[f32; 3]> {
+pub(crate) fn points_of(c: &ObservedCluster, cloud: &PointCloudSoA) -> Vec<[f32; 3]> {
     let q = normalize_quat(c.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]));
     (0..cloud.len())
         .map(|i| [cloud.x[i], cloud.y[i], cloud.z[i]])

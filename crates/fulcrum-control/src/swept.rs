@@ -301,6 +301,11 @@ impl ObstacleSet {
                 }
             }
         }
+        if mem.doubts.heeded {
+            for p in mem.doubts.open_questions() {
+                self.strict.push(p);
+            }
+        }
         self.uncertain.retain(|(_, cloud)| !cloud.is_empty());
         self.table_z = mem.esdf.table_z();
         self.quantization_m = mem.esdf.quantization_error_m();

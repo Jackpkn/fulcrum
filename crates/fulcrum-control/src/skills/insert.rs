@@ -5,8 +5,9 @@
 //! out: a thing that merely stands on the receptacle is not in it.
 
 use crate::backend::RobotBackend;
+use crate::skills::closing::hand_yaw;
 use crate::skills::feel::{Feel, spiral};
-use crate::skills::free_place::{Footprint, InHand, is_over};
+use crate::skills::free_place::{Footprint, InHand, LET_GO_M, is_over};
 use crate::skills::pick::execute_pick;
 use crate::skills::{SkillContext, rotate_around_axis};
 use fulcrum_types::{
@@ -14,7 +15,7 @@ use fulcrum_types::{
 };
 use nalgebra::{Matrix3, Vector3};
 use std::collections::VecDeque;
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::time::Instant;
 
 /// Deeper than this below the opening's edge the tip is inside and not standing on it (m).
@@ -163,6 +164,12 @@ fn enter(
         return Err(not_in(job.keys[0], job.keys[1], 0.0));
     }
     let hand = backend.forward_kinematics(&backend.state().q).ee_pos;
+    let further = [hand.x - job.over.x, hand.y - job.over.y];
+    let step = ctx
+        .mem
+        .eye_bias
+        .felt(job.keys[0], hand_yaw(&job.rot), further);
+    ctx.mem.correct_places(step);
     push_home(ctx, backend, &job, [hand.x, hand.y])?;
     let_go(ctx, backend, &job, hover)?;
     Ok(job)
@@ -177,10 +184,13 @@ fn prepare(
     let held = ctx
         .held
         .ok_or_else(|| SafetyFault::simple(FaultKind::GripperEmpty))?;
-    let in_hand = InHand::new(ctx, &held, backend.state().jaw_width_m);
-    // Sides are set parallel; a quarter turn more or less makes no difference to a rectangle's sides.
-    let turn = Footprint::of(rec).yaw - in_hand.thing.yaw;
-    let turn = f64::from((turn + FRAC_PI_4).rem_euclid(FRAC_PI_2) - FRAC_PI_4);
+    let in_hand = InHand::new(ctx, &held, backend.state().jaw_width_m, LET_GO_M);
+    let hand_now = backend.forward_kinematics(&backend.state().q).ee_rot;
+    // Sides are set parallel; a quarter turn more or less makes no difference to a rectangle's sides. The least
+    // turn from how the hand is now is best: what the cameras got wrong then stays the same at both ends.
+    let now = f64::from(in_hand.thing.yaw) + hand_yaw(&hand_now);
+    let turn = f64::from(Footprint::of(rec).yaw) - now;
+    let turn = (turn + FRAC_PI_4).rem_euclid(FRAC_PI_2) - FRAC_PI_4 + hand_yaw(&hand_now);
     let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), turn);
     let offset = rot * Vector3::from(held.offset_ee_local.map(f64::from));
     let half_z = ctx.mem.objects.get(source_key).map(|s| s.half_extents[2]);

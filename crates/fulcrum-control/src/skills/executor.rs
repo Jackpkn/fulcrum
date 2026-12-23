@@ -7,6 +7,7 @@ use crate::observer::ContactReflex;
 use crate::planner::{IkQuery, rotation_error_vec};
 use crate::shield::{SafetyShield, ShieldAction};
 use crate::skills::SkillContext;
+use crate::skills::look_again::{CAREFUL_M_S, MOST_DETOURS};
 use crate::swept::{HeldVolume, ObstacleScope, ObstacleSet, segment_motion_bound_m};
 use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, SafetyFault};
 use nalgebra::{Matrix3, Vector3};
@@ -189,6 +190,8 @@ impl<'a> SkillContext<'a> {
     ///
     /// Every torque passes through `SafetyShield`. A waypoint that stops converging for three
     /// controller time constants or exceeds its finite motion-bound tick cap raises `MotionStalled`.
+    /// See-through things in doubt near the path are settled first, and a free motion stopped by a new
+    /// obstacle goes round it (`look_again`).
     #[allow(clippy::too_many_arguments)]
     pub fn execute_verified_path_at_speed(
         &mut self,
@@ -201,8 +204,61 @@ impl<'a> SkillContext<'a> {
         force_limit_n: f64,
         max_speed_m_s: Option<f64>,
     ) -> Result<ContactReflex, SafetyFault> {
+        let (mut path, careful) = self.settle_doubts(backend, path, contact);
+        let speed = if careful {
+            Some(max_speed_m_s.unwrap_or(f64::MAX).min(CAREFUL_M_S))
+        } else {
+            max_speed_m_s
+        };
+        for _ in 0..MOST_DETOURS {
+            let result = self.follow_path(
+                backend,
+                &path,
+                gripper_width_m,
+                contact,
+                live_track_key,
+                expect_touchdown,
+                force_limit_n,
+                speed,
+                max_speed_m_s.is_some(),
+            );
+            match result {
+                Err(f) if f.kind == FaultKind::SweptCollision && max_speed_m_s.is_none() => {
+                    match self.way_round(backend, &path, contact) {
+                        Some(other) => path = other,
+                        None => return Err(f),
+                    }
+                }
+                done => return done,
+            }
+        }
+        self.follow_path(
+            backend,
+            &path,
+            gripper_width_m,
+            contact,
+            live_track_key,
+            expect_touchdown,
+            force_limit_n,
+            speed,
+            max_speed_m_s.is_some(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn follow_path(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        path: &[Vec<f64>],
+        gripper_width_m: f64,
+        contact: &[ObjectKey],
+        live_track_key: Option<(ObjectKey, Vector3<f64>)>,
+        expect_touchdown: bool,
+        force_limit_n: f64,
+        max_speed_m_s: Option<f64>,
+        allow_contact_limit: bool,
+    ) -> Result<ContactReflex, SafetyFault> {
         let mut motion_cfg = self.cfg.motion;
-        let allow_contact_limit = max_speed_m_s.is_some();
         if let Some(v_cap) = max_speed_m_s {
             motion_cfg.fabric_max_speed_m_s = motion_cfg.fabric_max_speed_m_s.min(v_cap);
         }
@@ -219,6 +275,8 @@ impl<'a> SkillContext<'a> {
         let path = densify_joint_path(&self.cfg.robot, path, blend_pos_tol, self.held);
         let path = path.as_slice();
         let mut global_tick = 0usize;
+        // Nothing may touch the arm in such a motion, so what the observer feels is the motors.
+        let is_free = contact.is_empty() && self.held.is_none() && !expect_touchdown;
 
         for (wp_idx, q_wp) in path.iter().enumerate().skip(1) {
             let fk_wp = backend.forward_kinematics(q_wp);
@@ -353,7 +411,7 @@ impl<'a> SkillContext<'a> {
                 if !tau.iter().all(|v| v.is_finite()) || !gripper_width_m.is_finite() {
                     return Err(SafetyFault::simple(FaultKind::EmergencyStop));
                 }
-                backend.step_torque(&tau, gripper_width_m);
+                let sent = self.drive(backend, &tau, &st.qdot, gripper_width_m);
 
                 let st_next = backend.state();
                 // A software hold also needs valid feedback. Never synthesize
@@ -366,6 +424,12 @@ impl<'a> SkillContext<'a> {
                 let f_ext =
                     self.observer
                         .update(&m_mat, &h_bias, &fk.jac_p, &st_next.qdot, &tau, dt);
+                if is_free {
+                    let unexplained = self.observer.residual().to_vec();
+                    self.observer
+                        .motors
+                        .learn(&sent, &tau, &st.qdot, &unexplained);
+                }
                 if let Err(fault) = self
                     .observer
                     .check_residual(&self.cfg.robot.torque_limits_nm)

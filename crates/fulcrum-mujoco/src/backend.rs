@@ -15,9 +15,10 @@ use crate::scene::{
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
 use fulcrum_memory::eyes::{Eyes, Seen};
+use fulcrum_memory::own_shell::drop_own_shell;
 use fulcrum_memory::{
     DepthPerceptionConfig, ObjectRegistry, ObservedCluster, VisibilityGrid, WorldMemory,
-    perceive_from_rgbd_frames, rotate_vec_by_quat,
+    perceive_with_signs, rotate_vec_by_quat,
 };
 use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{
@@ -1222,6 +1223,11 @@ impl RobotBackend for MujocoBackend {
                     colours,
                 } = self.newest_capture();
                 let fixed_views = owned_frames.len();
+                let shift = mem.eye_bias.shift();
+                for (_, cam) in &mut owned_frames {
+                    cam.cam_pos[0] -= shift[0] as f32;
+                    cam.cam_pos[1] -= shift[1] as f32;
+                }
                 if let Some(h) = &self.helper {
                     if let Some((mut depth, mut cam)) = h.frame(self) {
                         self.sensor
@@ -1269,8 +1275,8 @@ impl RobotBackend for MujocoBackend {
                 // The learned eyes read the colours themselves; the older colour rules would only add guesses.
                 let rule_colours: &[Vec<u8>] = if self.eyes.is_some() { &[] } else { &colours };
                 let mut refs = with_colour(&owned_frames, rule_colours);
-                let (mut table_z, mut clusters) =
-                    perceive_from_rgbd_frames(&refs, &robot_caps, &cfg, cloud_scratch);
+                let (mut table_z, mut clusters, mut signs) =
+                    perceive_with_signs(&refs, &robot_caps, &cfg, cloud_scratch);
 
                 // Active eye-in-hand fallback: if a previously-tracked object sits inside an
                 // un-held active slot that was missed/occluded by the overhead fixed cameras
@@ -1288,10 +1294,11 @@ impl RobotBackend for MujocoBackend {
                     if let Some(frame) = wrist.take().or_else(|| self.sense_wrist()) {
                         owned_frames.push(frame);
                         refs = with_colour(&owned_frames, rule_colours);
-                        let (tz2, cl2) =
-                            perceive_from_rgbd_frames(&refs, &robot_caps, &cfg, cloud_scratch);
+                        let (tz2, cl2, signs2) =
+                            perceive_with_signs(&refs, &robot_caps, &cfg, cloud_scratch);
                         table_z = tz2;
                         clusters = cl2;
+                        signs = signs2;
                     }
                 }
                 if let Some(seen) = self.look(
@@ -1312,6 +1319,10 @@ impl RobotBackend for MujocoBackend {
                     clusters = seen.iter().map(|s| s.cluster).chain(missed).collect();
                     mem.seen = seen;
                 }
+                drop_own_shell(cloud_scratch, &robot_caps, table_z);
+                mem.doubts.weigh(&signs, table_z, taken_ns);
+                clusters.extend(mem.doubts.believed(&signs));
+                mem.doubts.stamp(cloud_scratch);
                 mem.esdf.set_table_z(table_z);
                 mem.note_views(&owned_frames);
                 if let Some(h) = &self.helper {

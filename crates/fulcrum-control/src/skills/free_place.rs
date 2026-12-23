@@ -11,8 +11,18 @@ const STEP_M: f32 = 0.008;
 const WALL_M: f32 = 0.005;
 /// Room wanted round the thing and the fingers (m).
 const ROOM_M: f32 = 0.008;
-/// The fingers open this much more than the thing is wide, over both sides (m).
+/// Enough where a wider choice would leave no room for the next thing (m).
+const TIGHT_M: f32 = 0.005;
+/// Still enough if nothing else leaves room for the next thing: a camera error less than the distance to the wall (m).
+const LEAST_ROOM_M: f32 = 0.002;
+/// Other things may be touched less than a wall: the safety check wants this much more distance to them (m).
+const BESIDE_M: f32 = 0.018;
+/// Places tried for whether another thing fits beside: every so many of the sorted ones.
+const PLACES_SKIPPED: usize = 4;
+/// The fingers open this much more than the thing is wide, over both sides (m): the usual amount, and the least
+/// one for a narrow container.
 pub const LET_GO_M: f64 = 0.024;
+const LET_GO_LEAST_M: f64 = 0.012;
 /// Turning the hand a quarter costs as much as going this far from the middle (m).
 const TURN_COST_M: f32 = 0.01;
 /// Container walls are seen as things now and then; what is lower than this over the floor is no obstacle (m).
@@ -85,9 +95,55 @@ pub struct Place {
     pub room: f32,
 }
 
-/// The place with enough room that is nearest to the middle, or the roomiest one if none has enough.
+/// The place with enough room that is nearest to the middle, or the roomiest one if none has enough. A place that
+/// leaves room for another thing like this one comes before any that does not.
 /// `things` are points of what already lies inside.
 pub fn free_place(container: &Footprint, things: &[[f32; 2]], held: &InHand) -> Option<Place> {
+    let all = places(container, things, held, STEP_M);
+    place_leaving_room(container, things, held, &all).or(all.first().copied())
+}
+
+fn place_leaving_room(
+    container: &Footprint,
+    things: &[[f32; 2]],
+    held: &InHand,
+    all: &[Place],
+) -> Option<Place> {
+    [TIGHT_M, LEAST_ROOM_M]
+        .into_iter()
+        .find_map(|least| with_room_beside(container, things, held, all, least))
+}
+
+/// The place nearest to the middle that has, and leaves the next thing, at least this much room.
+fn with_room_beside(
+    container: &Footprint,
+    things: &[[f32; 2]],
+    held: &InHand,
+    all: &[Place],
+    least: f32,
+) -> Option<Place> {
+    let leaves_room = |p: &&Place| {
+        let mut then = things.to_vec();
+        then.extend(outline(&Footprint {
+            at: p.at,
+            half: held.thing.half,
+            yaw: held.thing.yaw + p.yaw,
+        }));
+        let next = places(container, &then, held, 2.0 * STEP_M);
+        next.first().is_some_and(|n| n.room >= least)
+    };
+    let mut enough: Vec<&Place> = all.iter().filter(|p| p.room >= least).collect();
+    let middle = |p: &Place| (p.at[0] - container.at[0]).hypot(p.at[1] - container.at[1]);
+    enough.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    enough
+        .into_iter()
+        .step_by(PLACES_SKIPPED)
+        .find(leaves_room)
+        .copied()
+}
+
+/// All places a step apart, the best one first.
+fn places(container: &Footprint, things: &[[f32; 2]], held: &InHand, step_m: f32) -> Vec<Place> {
     let inner = Footprint {
         half: container.half.map(|h| h - WALL_M),
         ..*container
@@ -96,12 +152,12 @@ pub fn free_place(container: &Footprint, things: &[[f32; 2]], held: &InHand) -> 
     // The thing's sides, not the hand's, go parallel to the walls.
     let square = inner.yaw - held.thing.yaw;
     let yaws = [0.0, fold(square), fold(square + FRAC_PI_2)];
-    let steps = inner.half.map(|h| (h.max(0.0) / STEP_M) as i32);
-    let mut best: Option<(bool, f32, Place)> = None;
+    let steps = inner.half.map(|h| (h.max(0.0) / step_m) as i32);
+    let mut all: Vec<(bool, f32, Place)> = Vec::new();
     for yaw in yaws {
         for i in -steps[0]..=steps[0] {
             for j in -steps[1]..=steps[1] {
-                let local = [i as f32 * STEP_M, j as f32 * STEP_M];
+                let local = [i as f32 * step_m, j as f32 * step_m];
                 let at = inner.world(local);
                 let room = room_at(&inner, things, held, at, yaw);
                 let fits = room >= ROOM_M;
@@ -110,13 +166,12 @@ pub fn free_place(container: &Footprint, things: &[[f32; 2]], held: &InHand) -> 
                 } else {
                     room
                 };
-                if best.is_none_or(|(f, s, _)| (fits, score) > (f, s)) {
-                    best = Some((fits, score, Place { at, yaw, room }));
-                }
+                all.push((fits, score, Place { at, yaw, room }));
             }
         }
     }
-    best.map(|b| b.2)
+    all.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    all.into_iter().map(|p| p.2).collect()
 }
 
 /// `at` is where the thing's middle goes.
@@ -144,14 +199,15 @@ fn room_at(inner: &Footprint, things: &[[f32; 2]], held: &InHand, at: [f32; 2], 
         .iter()
         .flat_map(|part| {
             let walls = part.corners().map(|c| -inner.gap(c));
-            let others = things.iter().map(|p| part.gap(*p));
+            let others = things.iter().map(|p| part.gap(*p) - BESIDE_M);
             walls.into_iter().chain(others)
         })
         .fold(f32::MAX, f32::min)
 }
 
 impl InHand {
-    pub fn new(ctx: &SkillContext<'_>, held: &HeldVolume, width: f64) -> Self {
+    /// `opens_by` is how much wider than the thing the hand will open.
+    pub fn new(ctx: &SkillContext<'_>, held: &HeldVolume, width: f64, opens_by: f64) -> Self {
         // A hand pointing down at yaw 0 has its y axis along -y and its z axis along -z.
         let down = |v: [f32; 3]| [v[0], -v[1]];
         let axis = |v| down(rotate_vec_by_quat(held.quat_ee_local, v));
@@ -168,7 +224,7 @@ impl InHand {
                 yaw,
             },
             finger: [0.010, thick],
-            finger_at: 0.5 * (width + LET_GO_M).min(robot.gripper_max_width_m) as f32 + thick,
+            finger_at: 0.5 * (width + opens_by).min(robot.gripper_max_width_m) as f32 + thick,
         }
     }
 }
@@ -230,16 +286,28 @@ pub fn is_over(slot: &ObjectSlot, container: &ObjectSlot) -> bool {
     Footprint::of(container).contains([slot.pos_world[0], slot.pos_world[1]])
 }
 
-/// The place for the held thing in the container, or `None` if it does not fit even with the cameras' error.
+/// The place for the held thing in the container and how far the hand opens there, or `None` if it does not fit even
+/// with the cameras' error. The hand opens less where only that leaves room for one more thing.
 pub fn place_in(
     ctx: &SkillContext<'_>,
     container: &ObjectSlot,
     held: &HeldVolume,
     width: f64,
-) -> Option<Place> {
+) -> Option<(Place, f64)> {
     let area = Footprint::of(container);
     let things = things_inside(ctx, container, held.key);
-    free_place(&area, &things, &InHand::new(ctx, held, width)).filter(|p| p.room > -ROOM_M)
+    let hand = |by| InHand::new(ctx, held, width, by);
+    let roomy = [LET_GO_M, LET_GO_LEAST_M].into_iter().find_map(|by| {
+        let all = places(&area, &things, &hand(by), STEP_M);
+        place_leaving_room(&area, &things, &hand(by), &all).map(|p| (p, by))
+    });
+    roomy
+        .or_else(|| {
+            let last = |by| free_place(&area, &things, &hand(by)).map(|p| (p, by));
+            let (wide, narrow) = (last(LET_GO_M)?, last(LET_GO_LEAST_M)?);
+            Some(if wide.0.room >= TIGHT_M { wide } else { narrow })
+        })
+        .filter(|(p, _)| p.room > -ROOM_M)
 }
 
 #[cfg(test)]
@@ -271,12 +339,41 @@ mod tests {
         assert!(p.room >= ROOM_M);
     }
 
+    /// The belt's sorting box takes two blocks only if the first one does not stand in the middle. Seen a little
+    /// smaller, and the block held a little off the middle of the hand, that is still so.
+    #[test]
+    fn the_first_block_leaves_room_for_the_second() {
+        for (half, off) in [([0.061, 0.081], 0.0), ([0.0585, 0.079], 0.002)] {
+            let small = Footprint { half, ..LONG_BOX };
+            let block = InHand {
+                thing: Footprint {
+                    at: [off, 0.0],
+                    half: [0.021; 2],
+                    ..can().thing
+                },
+                finger: [0.010, 0.011],
+                finger_at: 0.038,
+            };
+            let first = free_place(&small, &[], &block).unwrap();
+            let inside = outline(&Footprint {
+                at: first.at,
+                yaw: first.yaw,
+                ..block.thing
+            });
+            let second = free_place(&small, &inside, &block).unwrap();
+            assert!(
+                first.room >= LEAST_ROOM_M && second.room >= LEAST_ROOM_M,
+                "{first:?} {second:?}"
+            );
+        }
+    }
+
     #[test]
     fn five_things_fit_beside_each_other() {
         let mut inside = Vec::new();
         for n in 0..5 {
             let p = free_place(&LONG_BOX, &inside, &can()).unwrap();
-            assert!(p.room > 0.0, "thing {n}: {p:?}");
+            assert!(p.room > -ROOM_M, "thing {n}: {p:?}");
             inside.extend(outline(&Footprint {
                 at: p.at,
                 ..can().thing

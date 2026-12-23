@@ -3,12 +3,12 @@
 //! Structured-light / stereo RGB-D cameras drop depth (`d <= 0` or `NaN`) or refract deep below
 //! the table when viewing glass, clear plastic, or glossy bottles. This module discovers those
 //! missing-depth objects directly from RGB contrast against valid surrounding table pixels,
-//! ray-intersects them with the calibrated support plane `z = table_z`, and populates both
-//! `ObservedCluster`s and protective ESDF surface points so the arm never collides blindly.
+//! ray-intersects them with the calibrated support plane `z = table_z`, and reports them as `Hint`s.
 
 use crate::ObservedCluster;
+use crate::doubt::Hint;
 use crate::perception::{DepthPerceptionConfig, fit_oriented_cluster};
-use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
+use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec};
 use std::collections::VecDeque;
 
 #[inline]
@@ -54,7 +54,7 @@ fn intersect_plane_z(orig: [f32; 3], dir: [f32; 3], plane_z: f32) -> Option<[f32
     Some([orig[0] + t * dir[0], orig[1] + t * dir[1], plane_z])
 }
 
-fn point_capsule_distance(p: [f32; 3], a: [f32; 3], b: [f32; 3], r: f32) -> f32 {
+pub(crate) fn point_capsule_distance(p: [f32; 3], a: [f32; 3], b: [f32; 3], r: f32) -> f32 {
     let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
     let ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
@@ -185,9 +185,30 @@ fn is_ringed_by_table(
     on_table.count() as f32 >= TABLE_RING_SHARE * ring.len() as f32
 }
 
+/// Places where a picture measured the bare table.
+pub fn bare_table(
+    depth_m: &[f32],
+    cam: &DepthCameraSpec,
+    table_z: f32,
+    cfg: &DepthPerceptionConfig,
+) -> impl Iterator<Item = [f32; 2]> {
+    const TOL_M: f32 = 0.012;
+    let w = cam.width.max(0) as usize;
+    let n = (w * cam.height.max(0) as usize).min(depth_m.len());
+    let axis = [cam.cam_rot[2], cam.cam_rot[5], cam.cam_rot[8]];
+    (0..n)
+        .filter(|&i| depth_m[i].is_finite() && depth_m[i] > 0.04)
+        .filter_map(move |i| {
+            let (orig, dir) = pixel_ray_world(i % w, i / w, cam);
+            let cos: f32 = (0..3).map(|k| dir[k] * axis[k]).sum();
+            let p = [0, 1, 2].map(|k| orig[k] + dir[k] * depth_m[i] / cos.abs().max(0.1));
+            let inside = (0..2).all(|k| (cfg.ws_min[k]..=cfg.ws_max[k]).contains(&p[k]));
+            (inside && (p[2] - table_z).abs() < TOL_M).then_some([p[0], p[1]])
+        })
+}
+
 /// Discover transparent or specular objects whose depth pixels dropped out (`d <= 0.04` / `NaN`)
-/// or refracted below the table plane, appending protective surface points into `cloud_out` so
-/// `SparseEsdf` protects them during collision checking.
+/// or refracted below the table plane. One picture is only a sign: see `doubt`.
 pub fn recover_transparent_from_rgbd(
     depth_m: &[f32],
     rgb_u8: &[u8],
@@ -197,8 +218,7 @@ pub fn recover_transparent_from_rgbd(
     robot_caps: &CapsuleSetSoA,
     cfg: &DepthPerceptionConfig,
     existing_clusters: &[ObservedCluster],
-    cloud_out: &mut PointCloudSoA,
-) -> Vec<ObservedCluster> {
+) -> Vec<Hint> {
     let w = cam.width.max(0) as usize;
     let h = cam.height.max(0) as usize;
     if w == 0 || h == 0 || depth_m.len() < w * h || rgb_u8.len() < w * h * 3 {
@@ -333,13 +353,10 @@ pub fn recover_transparent_from_rgbd(
         let inv_n = 1.0 / (pts.len() as f32);
         cl.mean_rgb = Some([rgb_sum[0] * inv_n, rgb_sum[1] * inv_n, rgb_sum[2] * inv_n]);
 
-        // Stamp lower/mid/rim boundary points into `cloud_out` so `SparseEsdf` protects the vessel.
-        for p in &pts {
-            cloud_out.push([p[0], p[1], table_z + 0.012]);
-            cloud_out.push([p[0], p[1], table_z + cl.half_extents[2]]);
-            cloud_out.push([p[0], p[1], table_z + 2.0 * cl.half_extents[2] - 0.004]);
-        }
-        recovered.push(cl);
+        recovered.push(Hint {
+            cluster: cl,
+            places: pts.iter().map(|p| [p[0], p[1]]).collect(),
+        });
     }
     recovered
 }

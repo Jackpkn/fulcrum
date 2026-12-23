@@ -1,0 +1,99 @@
+//! What closing the hand tells about a thing.
+//!
+//! Two flat pads that close on a body turn it until its sides lie flat against them and bring it to the middle.
+//! So once it is held, its turn and its place between the pads are known better than any camera saw them.
+
+use fulcrum_types::ObjectSlot;
+use nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+/// Seen turned against the pads by more than this, it is not held by its flat sides (rad).
+const MOST_TURN_RAD: f64 = 0.45;
+
+/// Turn of the hand about the vertical (rad).
+pub fn hand_yaw(rot: &Matrix3<f64>) -> f64 {
+    rot[(1, 0)].atan2(rot[(0, 0)])
+}
+
+/// The held thing as the pads have it. `beside` is how far beside its middle the hand meant to grip it.
+pub fn as_held(
+    seen: &ObjectSlot,
+    hand: Vector3<f64>,
+    hand_rot: Matrix3<f64>,
+    beside: Vector3<f64>,
+) -> ObjectSlot {
+    let closing: Vector3<f64> = hand_rot.column(1).into();
+    let [w, x, y, z] = seen.quat_world.map(f64::from);
+    let turn = UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z));
+    let side = turn * Vector3::x();
+    let off = closing.y.atan2(closing.x) - side.y.atan2(side.x);
+    let off = (off + FRAC_PI_4).rem_euclid(FRAC_PI_2) - FRAC_PI_4;
+    if off.abs() > MOST_TURN_RAD || closing.z.abs() > 0.3 {
+        return *seen;
+    }
+    let turned = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), off) * turn;
+    let middle = Vector3::from(seen.pos_world.map(f64::from));
+    let wrong = (middle - (hand - beside)).dot(&closing);
+    let middle = middle - closing * wrong;
+    ObjectSlot {
+        pos_world: [middle.x, middle.y, middle.z].map(|v| v as f32),
+        quat_world: [turned.w, turned.i, turned.j, turned.k].map(|v| v as f32),
+        ..*seen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skills::{SkillContext, rotate_around_axis};
+
+    fn slot(x: f32, y: f32, yaw: f32) -> ObjectSlot {
+        ObjectSlot {
+            pos_world: [x, y, 0.03],
+            quat_world: [(0.5 * yaw).cos(), 0.0, 0.0, (0.5 * yaw).sin()],
+            half_extents: [0.03, 0.015, 0.03],
+            ..Default::default()
+        }
+    }
+
+    fn yaw(s: &ObjectSlot) -> f32 {
+        2.0 * s.quat_world[3].atan2(s.quat_world[0])
+    }
+
+    fn hand(yaw: f64) -> Matrix3<f64> {
+        rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw)
+    }
+
+    #[test]
+    fn the_thing_lies_flat_between_the_pads() {
+        // Seen 8 degrees askew and 5 mm off, along and across the pads.
+        let at = Vector3::new(0.5, 0.1, 0.04);
+        let s = as_held(&slot(0.505, 0.105, 0.14), at, hand(0.0), Vector3::zeros());
+        assert!(yaw(&s).abs() < 1e-5);
+        assert!(
+            (s.pos_world[1] - 0.1).abs() < 1e-5,
+            "centred across the pads"
+        );
+        assert!((s.pos_world[0] - 0.505).abs() < 1e-5, "free along them");
+    }
+
+    #[test]
+    fn a_grip_beside_the_middle_stays_beside_it() {
+        let at = Vector3::new(0.5, 0.1, 0.04);
+        let beside = Vector3::new(0.0, 0.01, 0.0);
+        let s = as_held(&slot(0.5, 0.093, 0.0), at, hand(0.0), beside);
+        assert!((s.pos_world[1] - 0.09).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_corner_grip_is_left_as_seen() {
+        let seen = slot(0.5, 0.1, 0.7);
+        let s = as_held(
+            &seen,
+            Vector3::new(0.5, 0.1, 0.04),
+            hand(0.0),
+            Vector3::zeros(),
+        );
+        assert_eq!(s.quat_world, seen.quat_world);
+    }
+}
