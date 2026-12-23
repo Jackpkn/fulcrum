@@ -1,5 +1,42 @@
 # Current experiment
 
+## LIBERO: books into narrow slots · branch physics/libero
+
+Merge d70b0fa had deleted the LIBERO runner, so no episode could start. 3f634c5 restores it, and the
+six saved plans pass 6/6. Books into the caddy were the largest failure group in both older 100-layout
+panels. The skill never turned the book to fit: it was pushed down across the slot and released on the rim.
+
+Both versions got the same decision on each of 22 fresh layouts (11 tasks, seed 20261223). Each decision
+was written from the first camera image before any run. One attempt, no replanning. These are paired
+replays of visual decisions, not a live closed-loop score. Data in `docs/validation/libero_books/`.
+
+| 22 fresh layouts | Before (3f634c5) | Now (4471e96) |
+|---|---:|---:|
+| Goal holds at the end | 5 | **16** |
+| Book really in the asked slot, by eye | 5 | 18 |
+| LIBERO's rule: goal held at any step | 9 | 20 |
+
+No layout got worse. By slot, goal at the end: right 0 to 6 of 6, left 4 to 6 of 6, front 1 to 4 of 6,
+back 0 to 0 of 4. LIBERO's rule is too generous here: it also counts books that only passed over the
+slot and then fell. In the back slot a correctly standing book rests 4 mm below LIBERO's limit.
+
+- `opening.py` measures the free rectangle between the walls from depth. A wall is anything above the
+  slot's floor, so stepped rims work. Mostly within a few mm of the true walls.
+- `place_program/fit.rs`: with room to spare nothing changes. Otherwise the payload turns the short
+  way to line up and is centered.
+- `place_program.rs` settles above the slot, lowers the payload 20 mm past the rim and feels. A wall
+  pushes the hand away from itself, so the hand backs up, steps 6 mm that way and retries. After three
+  tries it reports `InsertionBlocked` with the payload still held.
+
+Six old layouts were used for debugging: 0/6 before, 5/6 at the end.
+
+Open: in 0 and 1 the entry move keeps pushing after first touch and twists the book in the fingers. In
+7 and 21 the book also missed the back slot. Recorded contacts rose from 45 to 63, four of them the
+book brushing the rim during the carry. The controller reports `PlacementUnverified` even when the book
+is in, because book and caddy merge into one cluster. Eight old shared-memory and daemon tests in
+`agent/tests` fail, before and after. Next: stop at first touch, then books onto and under the shelf
+(needs laying the book flat). Score on new layouts.
+
 ## Ten-step task: the last four failures · branch physics/long-task
 
 Layouts 338, 340, 344 and 345 still failed at 5480996. The code was frozen before scoring, and both

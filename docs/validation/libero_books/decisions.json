@@ -1,0 +1,1129 @@
+{
+ "seed": 20261223,
+ "controller": "4471e96",
+ "baseline": "3f634c5",
+ "decisions": {
+  "0": {
+   "tags": [
+    {
+     "box_uv": [
+      239,
+      195,
+      292,
+      280
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      99,
+      170,
+      156,
+      195
+     ],
+     "label": "front_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "front_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "front_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "1": {
+   "tags": [
+    {
+     "box_uv": [
+      257,
+      194,
+      308,
+      279
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      104,
+      168,
+      161,
+      194
+     ],
+     "label": "front_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "front_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "front_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "2": {
+   "tags": [
+    {
+     "box_uv": [
+      264,
+      199,
+      294,
+      290
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      36,
+      129,
+      97,
+      196
+     ],
+     "label": "left_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "left_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "left_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "3": {
+   "tags": [
+    {
+     "box_uv": [
+      239,
+      191,
+      288,
+      276
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      37,
+      127,
+      100,
+      193
+     ],
+     "label": "left_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "left_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "left_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "4": {
+   "tags": [
+    {
+     "box_uv": [
+      260,
+      191,
+      299,
+      279
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      166,
+      128,
+      230,
+      161
+     ],
+     "label": "right_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "right_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "right_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "5": {
+   "tags": [
+    {
+     "box_uv": [
+      248,
+      187,
+      298,
+      272
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      159,
+      129,
+      224,
+      163
+     ],
+     "label": "right_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "right_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "right_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "6": {
+   "tags": [
+    {
+     "box_uv": [
+      140,
+      195,
+      193,
+      280
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      99,
+      126,
+      157,
+      166
+     ],
+     "label": "back_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "back_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "back_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "7": {
+   "tags": [
+    {
+     "box_uv": [
+      138,
+      196,
+      182,
+      284
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      99,
+      130,
+      157,
+      170
+     ],
+     "label": "back_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "back_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "back_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "8": {
+   "tags": [
+    {
+     "box_uv": [
+      150,
+      194,
+      190,
+      284
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      99,
+      168,
+      155,
+      194
+     ],
+     "label": "front_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "front_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "front_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "9": {
+   "tags": [
+    {
+     "box_uv": [
+      142,
+      189,
+      191,
+      274
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      98,
+      167,
+      154,
+      193
+     ],
+     "label": "front_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "front_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "front_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "10": {
+   "tags": [
+    {
+     "box_uv": [
+      156,
+      199,
+      207,
+      283
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      32,
+      127,
+      95,
+      193
+     ],
+     "label": "left_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "left_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "left_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "11": {
+   "tags": [
+    {
+     "box_uv": [
+      158,
+      198,
+      186,
+      288
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      32,
+      127,
+      95,
+      193
+     ],
+     "label": "left_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "left_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "left_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "12": {
+   "tags": [
+    {
+     "box_uv": [
+      145,
+      193,
+      173,
+      280
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      161,
+      127,
+      227,
+      159
+     ],
+     "label": "right_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "right_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "right_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "13": {
+   "tags": [
+    {
+     "box_uv": [
+      148,
+      196,
+      186,
+      286
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      164,
+      129,
+      228,
+      162
+     ],
+     "label": "right_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "right_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "right_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "14": {
+   "tags": [
+    {
+     "box_uv": [
+      95,
+      190,
+      133,
+      276
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      103,
+      170,
+      161,
+      196
+     ],
+     "label": "front_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "front_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "front_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "15": {
+   "tags": [
+    {
+     "box_uv": [
+      99,
+      203,
+      153,
+      290
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      98,
+      168,
+      154,
+      194
+     ],
+     "label": "front_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "front_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "front_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "16": {
+   "tags": [
+    {
+     "box_uv": [
+      89,
+      187,
+      127,
+      274
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      32,
+      128,
+      96,
+      194
+     ],
+     "label": "left_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "left_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "left_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "17": {
+   "tags": [
+    {
+     "box_uv": [
+      93,
+      194,
+      141,
+      281
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      37,
+      129,
+      101,
+      197
+     ],
+     "label": "left_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "left_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "left_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "18": {
+   "tags": [
+    {
+     "box_uv": [
+      106,
+      196,
+      135,
+      285
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      161,
+      127,
+      227,
+      159
+     ],
+     "label": "right_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "right_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "right_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "19": {
+   "tags": [
+    {
+     "box_uv": [
+      87,
+      198,
+      125,
+      289
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      162,
+      127,
+      227,
+      159
+     ],
+     "label": "right_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "right_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "right_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "20": {
+   "tags": [
+    {
+     "box_uv": [
+      246,
+      199,
+      294,
+      286
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      99,
+      127,
+      158,
+      167
+     ],
+     "label": "back_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "back_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "back_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  },
+  "21": {
+   "tags": [
+    {
+     "box_uv": [
+      244,
+      193,
+      271,
+      282
+     ],
+     "label": "book",
+     "is_container": false
+    },
+    {
+     "box_uv": [
+      104,
+      128,
+      160,
+      166
+     ],
+     "label": "back_compartment",
+     "is_container": true
+    }
+   ],
+   "plan": [
+    {
+     "skill": "insert",
+     "args": {
+      "label": "book",
+      "target_label": "back_compartment",
+      "pick_yaw_rad": "auto",
+      "via": [
+       [
+        0.5,
+        0,
+        0.04
+       ]
+      ]
+     }
+    }
+   ],
+   "goal": [
+    {
+     "subject": "book",
+     "relation": "INSIDE",
+     "target": "back_compartment"
+    }
+   ],
+   "preempt": false,
+   "done": false,
+   "more": false
+  }
+ }
+}
