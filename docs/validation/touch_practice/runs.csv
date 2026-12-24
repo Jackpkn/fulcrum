@@ -101,3 +101,105 @@ matched 39,7d470e3,single_control,messy+surprise,115,1,1.0,1,13.3,13.2,obj_cube
 matched 39,7d470e3,single_control,messy+surprise,116,1,1.0,1,14.2,13.3,obj_cube
 matched 39,7d470e3,single_control,messy+surprise,117,1,1.0,1,9.9,5.4,obj_cube
 matched 39,7d470e3,single_control,messy+surprise,118,1,1.0,1,8.1,12.2,obj_cube
+matched 39 second time,3bcca4f,single_control,messy,115,1,1.0,1,8.5,11.5,obj_cube
+matched 39 second time,3bcca4f,single_control,messy+surprise,115,1,1.0,1,13.3,13.2,obj_cube
+matched 39 second time,3bcca4f,plug,messy,115,1,1.0,1,17.9,53.9,obj_socket
+matched 39 second time,3bcca4f,bin,messy,115,1,1.0,1,9.7,6.2,obj_bin
+matched 39 second time,3bcca4f,single_control,messy,116,1,1.0,1,8.3,4.1,obj_cube
+matched 39 second time,3bcca4f,plug,messy+surprise,115,1,1.0,1,29.1,46.2,obj_socket
+matched 39 second time,3bcca4f,bin,messy+surprise,115,0,0.0,0,10.8,6.2,obj_bin
+matched 39 second time,3bcca4f,single_control,messy+surprise,116,1,1.0,1,14.2,13.3,obj_cube
+matched 39 second time,3bcca4f,plug,messy,116,1,1.0,1,16.1,55.5,obj_socket
+matched 39 second time,3bcca4f,bin,messy,116,0,0.0,0,5.5,0.0,
+matched 39 second time,3bcca4f,bin,messy+surprise,116,0,0.0,0,5.5,0.0,
+matched 39 second time,3bcca4f,single_control,messy,117,1,1.0,1,7.9,6.0,obj_cube
+matched 39 second time,3bcca4f,single_control,messy+surprise,117,1,1.0,1,9.9,5.4,obj_cube
+matched 39 second time,3bcca4f,bin,messy,117,0,0.0,0,1.8,0.0,
+matched 39 second time,3bcca4f,plug,messy+surprise,116,1,1.0,1,23.7,59.9,obj_socket
+matched 39 second time,3bcca4f,bin,messy+surprise,117,0,0.0,0,1.8,0.0,
+matched 39 second time,3bcca4f,single_control,messy,118,1,1.0,1,7.5,7.0,obj_cube
+matched 39 second time,3bcca4f,single_control,messy+surprise,118,1,1.0,1,8.1,12.2,obj_cube
+matched 39 second time,3bcca4f,plug,messy,117,1,1.0,1,18.6,25.6,obj_socket
+matched 39 second time,3bcca4f,plug,messy+surprise,117,1,1.0,1,22.6,42.4,obj_socket
+matched 39 second time,3bcca4f,plug,messy+surprise,118,0,0.0,0,8.0,373.8,obj_plug
+matched 39 second time,3bcca4f,bin,messy,118,0,0.0,0,8.6,0.0,
+matched 39 second time,3bcca4f,bin,messy+surprise,118,0,0.0,0,8.6,0.0,
+matched 39 second time,3bcca4f,plug,messy,118,1,1.0,1,30.4,45.2,obj_socket
+matched 39 second time,3bcca4f,conveyor,messy,118,1,1.0,1,30.1,20.3,obj_can_box
+matched 39 second time,3bcca4f,conveyor,messy,116,1,1.0,1,34.6,9.2,belt
+matched 39 second time,3bcca4f,conveyor,messy,117,0,0.75,0,35.4,9.1,obj_block_0
+matched 39 second time,3bcca4f,conveyor,messy,115,0,0.75,0,67.5,15.7,obj_can_box
+matched 39 second time,3bcca4f,conveyor,messy+surprise,117,1,1.0,1,28.1,9.1,obj_block_0
+matched 39 second time,3bcca4f,conveyor,messy+surprise,116,0,0.75,0,55.1,38.0,obj_can_2
+matched 39 second time,3bcca4f,conveyor,messy+surprise,115,0,0.75,0,64.9,15.7,obj_can_box
+matched 39 second time,3bcca4f,plug,messy,121,1,1.0,0,13.0,43.9,obj_socket
+matched 39 second time,3bcca4f,plug,messy,122,1,1.0,1,17.5,22.0,obj_socket
+matched 39 second time,3bcca4f,plug,messy,123,1,1.0,1,16.8,72.2,obj_socket
+matched 39 second time,3bcca4f,conveyor,messy,123,1,1.0,1,31.0,12.1,obj_block_box
+matched 39 second time,3bcca4f,plug,messy,124,1,1.0,1,13.8,56.0,obj_socket
+matched 39 second time,3bcca4f,conveyor,messy,124,1,1.0,1,32.5,15.3,obj_can_box
+matched 39 second time,3bcca4f,conveyor,messy,122,1,1.0,1,53.9,95.1,obj_can_2
+matched 39 second time,3bcca4f,conveyor,messy,121,1,1.0,1,57.8,166.8,obj_block_box
+matched 39 second time,4092fcc,single_control,messy,115,1,1.0,1,8.5,11.5,obj_cube
+matched 39 second time,4092fcc,single_control,messy+surprise,115,1,1.0,1,13.3,13.2,obj_cube
+matched 39 second time,4092fcc,plug,messy,115,1,1.0,1,17.9,53.9,obj_socket
+matched 39 second time,4092fcc,bin,messy,115,1,1.0,1,8.2,6.2,obj_bin
+matched 39 second time,4092fcc,single_control,messy,116,1,1.0,1,8.3,4.1,obj_cube
+matched 39 second time,4092fcc,plug,messy+surprise,115,1,1.0,1,30.0,49.4,obj_socket
+matched 39 second time,4092fcc,single_control,messy+surprise,116,1,1.0,1,14.2,13.3,obj_cube
+matched 39 second time,4092fcc,plug,messy,116,1,1.0,1,16.1,55.5,obj_socket
+matched 39 second time,4092fcc,plug,messy+surprise,116,1,1.0,1,23.7,59.9,obj_socket
+matched 39 second time,4092fcc,bin,messy,116,1,1.0,1,14.1,11.2,obj_thing_3
+matched 39 second time,4092fcc,bin,messy+surprise,115,1,1.0,1,26.8,8.1,obj_thing_8
+matched 39 second time,4092fcc,single_control,messy,117,1,1.0,1,7.9,6.0,obj_cube
+matched 39 second time,4092fcc,bin,messy+surprise,116,1,1.0,1,14.1,11.2,obj_thing_3
+matched 39 second time,4092fcc,bin,messy,117,0,0.0,0,1.8,0.0,
+matched 39 second time,4092fcc,single_control,messy+surprise,117,1,1.0,1,9.9,5.4,obj_cube
+matched 39 second time,4092fcc,bin,messy+surprise,117,0,0.0,0,1.8,0.0,
+matched 39 second time,4092fcc,single_control,messy,118,1,1.0,1,7.5,7.0,obj_cube
+matched 39 second time,4092fcc,single_control,messy+surprise,118,1,1.0,1,8.1,12.2,obj_cube
+matched 39 second time,4092fcc,plug,messy,117,1,1.0,1,18.6,25.6,obj_socket
+matched 39 second time,4092fcc,plug,messy+surprise,118,0,0.0,0,8.0,373.8,obj_plug
+matched 39 second time,4092fcc,bin,messy,118,1,1.0,1,16.0,6.3,obj_wanted
+matched 39 second time,4092fcc,plug,messy,118,1,1.0,1,30.5,42.3,obj_socket
+matched 39 second time,4092fcc,plug,messy+surprise,117,1,1.0,1,43.0,22.4,obj_socket
+matched 39 second time,4092fcc,bin,messy+surprise,118,1,1.0,1,16.0,6.3,obj_wanted
+matched 39 second time,4092fcc,conveyor,messy,116,1,1.0,1,48.2,9.5,belt
+matched 39 second time,4092fcc,conveyor,messy,117,1,1.0,0,63.5,9.1,obj_block_0
+matched 39 second time,4092fcc,conveyor,messy,115,0,0.75,0,78.4,16.5,obj_block_2
+matched 39 second time,4092fcc,conveyor,messy,118,0,0.75,0,93.2,13.1,obj_block_box
+matched 39 second time,4092fcc,conveyor,messy+surprise,117,1,1.0,1,28.2,9.1,obj_block_0
+matched 39 second time,4092fcc,conveyor,messy+surprise,116,0,0.75,0,49.2,11.5,obj_can_2
+matched 39 second time,4092fcc,conveyor,messy+surprise,115,1,1.0,1,60.6,18.9,obj_can_box
+matched 39 second time,4092fcc,plug,messy,121,1,1.0,0,13.0,43.9,obj_socket
+matched 39 second time,4092fcc,plug,messy,122,1,1.0,1,17.5,22.0,obj_socket
+matched 39 second time,4092fcc,plug,messy,123,1,1.0,1,16.8,72.2,obj_socket
+matched 39 second time,4092fcc,conveyor,messy,121,1,1.0,1,44.4,10.7,obj_can_box
+matched 39 second time,4092fcc,conveyor,messy,122,1,1.0,1,45.5,17.8,obj_can_box
+matched 39 second time,4092fcc,plug,messy,124,1,1.0,1,13.8,56.0,obj_socket
+matched 39 second time,4092fcc,conveyor,messy,124,1,1.0,1,78.9,15.3,obj_can_box
+matched 39 second time,4092fcc,conveyor,messy,123,1,1.0,1,105.8,12.1,obj_block_box
+fresh 12,3bcca4f,bin,messy,107,0,0.0,0,1.8,0.0,
+fresh 12,3bcca4f,bin,messy,111,0,0.0,0,4.4,0.0,
+fresh 12,3bcca4f,bin,messy,109,1,1.0,1,9.1,7.3,obj_thing_3
+fresh 12,3bcca4f,bin,messy,108,1,1.0,1,8.8,4.6,obj_wanted
+fresh 12,3bcca4f,bin,messy,112,1,1.0,1,8.2,10.3,obj_wanted
+fresh 12,3bcca4f,bin,messy,110,1,1.0,1,15.8,10.2,obj_wanted
+fresh 12,3bcca4f,conveyor,messy,104,1,1.0,1,38.2,9.3,obj_block_0
+fresh 12,3bcca4f,conveyor,messy,103,1,1.0,1,60.7,16.9,obj_can_box
+fresh 12,3bcca4f,conveyor,messy,102,0,0.5,0,84.5,6.9,obj_can_2
+fresh 12,3bcca4f,conveyor,messy,105,1,1.0,1,42.7,12.4,obj_can_box
+fresh 12,3bcca4f,conveyor,messy,101,0,0.25,0,82.7,97.3,obj_can_2
+fresh 12,3bcca4f,conveyor,messy,106,0,0.5,0,76.2,17.2,obj_can_1
+fresh 12,4092fcc,bin,messy,107,0,0.0,0,1.8,0.0,
+fresh 12,4092fcc,bin,messy,109,1,1.0,1,9.4,7.3,obj_thing_3
+fresh 12,4092fcc,bin,messy,110,1,1.0,1,9.1,6.8,obj_thing_3
+fresh 12,4092fcc,bin,messy,108,1,1.0,1,9.4,7.2,obj_clutter_0
+fresh 12,4092fcc,bin,messy,112,1,1.0,1,8.4,10.3,obj_wanted
+fresh 12,4092fcc,bin,messy,111,0,0.0,0,79.0,60.2,obj_bin
+fresh 12,4092fcc,conveyor,messy,102,1,1.0,1,50.5,8.1,obj_can_2
+fresh 12,4092fcc,conveyor,messy,104,1,1.0,1,59.3,14.6,obj_can_box
+fresh 12,4092fcc,conveyor,messy,105,1,1.0,1,47.8,14.9,obj_block_box
+fresh 12,4092fcc,conveyor,messy,103,0,0.75,0,93.7,19.1,obj_can_box
+fresh 12,4092fcc,conveyor,messy,101,1,1.0,1,105.5,14.8,obj_can_box
+fresh 12,4092fcc,conveyor,messy,106,0,0.25,0,78.0,32.7,obj_block_box

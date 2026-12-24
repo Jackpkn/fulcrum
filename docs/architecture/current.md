@@ -1,32 +1,44 @@
 # Current experiment
 
-## Move while touching: better, not merged yet · physics/touch-move at 7d470e3
+## Move while touching: better, not merged yet · physics/touch-move at 4092fcc
 
 Failure: in a bin or a part-filled box the robot refused grasps and places because the usual 16 mm to everything cannot be kept there. Owner:
 grasp choice, the way down and the collision scope in control. **Not merged into `physics/bench`**: the rule fixed beforehand allows no press above
-32 N on anything but the plug's socket, and one run has 60 N. Seeds 601-605 are unused, so there is no `bench_v5`.
+32 N on anything but the plug's socket, and two of the 12 fresh runs have more. Seeds 601-605 are unused, so there is no `bench_v5`.
 
-39 matched practice runs, 320x240 colour cameras. Both programs use the same stand-in for the VLM and the same force meter:
+39 matched practice runs, 320x240 colour cameras. Both programs use the stand-in for the VLM of f5a2e50 and the same force meter:
 
-| Task | 3bcca4f | 7d470e3 | Largest press on a loose or fixed thing, before / now (N) |
+| Task | 3bcca4f | 4092fcc | Largest press on a loose or fixed thing, before / now (N) |
 |---|---:|---:|---:|
 | Control: one cube | 8 of 8 | 8 of 8 | 13 / 13 |
 | Plug into socket | 11 of 12 | 11 of 12 | 374 / 374: a person throws a thing into the held plug (118); socket left out |
 | One thing from a bin | 1 of 8 | **6 of 8** | 6 / 11 |
-| Moving belt, sort four | 6 of 11 | 7 of 11 | 167 / **60** |
-| All 39 | 26 | **32** | |
-| Wrongly claimed done | 0 | 0 | |
+| Moving belt, sort four | 7 of 11 | 8 of 11 | 167 / **19** |
+| All 39 | 27 | **33** | |
+
+12 fresh runs, used once, after the program was final and committed:
+
+| Task | 3bcca4f | 4092fcc | Largest press, before / now (N) |
+|---|---:|---:|---:|
+| One thing from a bin, 107-112 | 4 of 6 | 4 of 6 | 10 / **60** |
+| Moving belt, 101-106 | 3 of 6 | 4 of 6 | 97 / **33** |
 
 | Condition | Result |
 |---|---|
-| At least 4 more finished | met: 6 gained, none lost |
-| False claims not higher | met: 0 and 0 |
-| No press above 32 N | **not met**: belt 115 with surprise, 60 N on the belt |
-| 12 runs not used before, not lower | not run for this revision, since the rule had failed already |
+| At least 4 more of the 39 finished | met: +6. 7 gained, 1 lost (belt 118) |
+| False claims not higher | met: 0 and 0 in all 102 runs |
+| No press above 32 N in the 39 | met, apart from the socket and the person in plug 118 |
+| The 12 fresh not lower | met: 8 and 7 |
+| No press above 32 N in the 12 fresh | **not met**: bin 111 with 60 N, belt 106 with 32.7 N |
 
-An earlier revision (df34ddc) was tried on 12 held-out runs (bin 125-130, belt 107-112): 7 against 5 finished, bin 1 and 1, belt 6 and 4.
-It pressed the bin with 61 N. Those seeds count as seen now. Rows of all these runs: `docs/validation/touch_practice/runs.csv`.
-Seeds 115-118 and 121-124 were used while working, so the gain on them is likely larger than on new scenes.
+Both presses have one cause: as the jaws closed, a finger just above or beside a wall caught it and pressed with the whole grip. In bin 111 the
+thing leaned close to the wall. The way down is checked with open fingers, but not what they sweep over as they close.
+
+Belt 118 is a borderline scene: of three builds of the old program (they differ only in the stand-in and the meter) one passed. On the fresh belt
+101 and 102 were gained and 103 lost. One belt run says little.
+The gain is on the practice bins, 5 of 8, which were used while working. On fresh bins there was none.
+Rows of all these runs, and of the earlier revisions: `docs/validation/touch_practice/runs.csv`. The rows of 7d470e3 (32 against 26, but 60 N on the
+belt) and of df34ddc stay there as earlier attempts.
 
 Causes, measured on recordings with the true geometry:
 
@@ -35,7 +47,10 @@ Causes, measured on recordings with the true geometry:
 - 138 N on the bin (128): the grip came up empty, and the hand left at 14 cm/s while a finger was still beside the wall.
 - Slow was also weak: at 2 cm/s the controller pulled with 2.5 N and could not lift 250 g. Slow motions counted as stalled too.
 - Bin 118: the way down was straight in joint angles and bowed by up to 1 cm into the wall. There was 0.9 mm of air.
-- 60 N on the belt: the memory had pinned the name of a block to a patch of bare belt, 12 mm thick, since second 46. The hand went to grip it.
+- 60 N on the belt (115 with surprise): the hand went to grip bare belt. A block had gone out of view behind the arm at second 36.7. A patch of belt
+  5 cm away cost 2.9 as a "partial view", saying the block was gone cost 8, so the patch won the name. Colour could not object: the block had been named
+  out of a blob of two and never got one. Slivers then shrank its believed size until the patch fitted.
+- 40 s for the first can on belt 115: it stopped on the box wall, slipped out of the fingers and fell into its box. The robot took it out again.
 
 What changed, for all tasks alike:
 
@@ -44,26 +59,28 @@ What changed, for all tasks alike:
 - `skills/touching.rs`: the usual grasp comes first, the roomiest one only if there is no room. The hand goes down straight, notes where it ran into
   something and tries beside it, and always leaves gently. A thing that stands too high is not let go.
 - `skills/hanging.rs`: a thing of which only the top was seen is lifted higher until all of it is in view.
-- Stand-in of the benchmark: a pointed-at place must be the middle of what is named. This changed no result of 3bcca4f on the bin or elsewhere up to
-  the last tightening (f5a2e50), which was not rerun with the old program.
+- Memory (0d817e4): what the support explains by itself is no sign of the thing on it. A cluster that stays below half of a thing's smallest size is
+  never paired with it, slivers do not make a thing thinner, and a thing named without a colour gets it from the first whole view.
+- `carry` (4092fcc): after a loss the robot looks first, and leaves a thing that dropped where it belongs. The first can takes 18 s now, 7.6 before.
+- Stand-in of the benchmark: a pointed-at place must be the middle of what is named (f5a2e50). Both programs have it.
 
-Film, 3bcca4f above, 7d470e3 below, bin 115-118 messy (practice scenes): `videos/physics/bin_practice_old_vs_touch.mp4` (local, not in git).
+Films, old above, new below, local and not in git: `videos/physics/bin_practice_old_vs_touch.mp4` (bin 115-118 messy, 7d470e3) and
+`videos/physics/belt_and_bin_111_old_vs_touch2.mp4` (belt 115-117 with surprise, and fresh bin 111 with its 60 N press).
 
-Regressions: 341 tests pass, 2 ignored. 13 of them are new simulated tests of the touch mode and its limits. No separate reviewer: the author
+Regressions: 346 tests pass, 2 ignored. The 1 ms budget test fails while simulations run beside it and passes alone. No separate reviewer: the author
 reviewed the code and fixed two serious findings (the contact mode stayed open after a flip; a normal retreat had changed).
 
 Open:
 
-- Memory: a name can move to a patch of the belt when the real thing is out of view. A thing that was 44 mm high cannot be 12 mm thin.
-  This blocks the merge. Bin 128 also shows two stacked things taken for one, in colours that differ.
+- The closing fingers are not checked against walls. This blocks the merge.
+- Bin 128 still fails, now with 28 N at most: two stacked things are taken for one, in colours that differ.
 - Bin 117: the wanted thing is not told apart from its neighbours, and the run ends at once with "cannot see".
-- Worse than before: on belt 115 the first can takes 35 to 40 s instead of 8. It stops too high in the box, is not let go and is tried
-  again slowly, while the rest passes by. The old program let go there and was right. With surprise the run falls from 75% to 25% of its goals,
-  and the belt as a whole from 89% to 86%, though one more run is finished.
+- Worse than before: belt runs take longer, 63 s against 45 s on average. A thing that stops too high is not let go but tried again slowly.
+- A thing lost while it is being picked up is gripped again even if it lies at its goal: picking knows of no goal.
 - "Compare with what was felt" is still simple: a place that was hit is ruled out. The direction of the push is not used.
 
-Next: stop names from moving to surfaces, then repeat the 39 runs, and the 12 on unused bin 107-112 and belt 101-106.
-If that passes, merge and score both programs once on 601-605.
+Next: check what the fingers sweep over while they close, in the usual and in the touch mode. Then the 39 again, and 12 new fresh seeds: bin 107-112
+and belt 101-106 count as seen now. If that passes, merge and score both programs once on 601-605.
 
 ## Hold: who is who, and honest claims · 3bcca4f
 
