@@ -1,5 +1,56 @@
 # Current experiment
 
+## The model can point at things and is asked ahead of time · 8c24c1d (branch physics/vlm, not merged)
+
+Failure: in `vlm_v1` the model saw things it could not name, because they had no number, and the robot stood still while the
+model thought. Owner: the interface between the planner and the hands (`fulcrum-bench/src/vlm*`), not the model.
+
+Cause of the missing numbers: marks came from one depth picture. Of 67 things in 8 scenes, 53 were a cluster of their own in
+the first look, 61 in at least 3 of 10 looks, 64 in any. The rest touch something or are stacked.
+
+- Marks are now gathered over a second of pictures.
+- A step may give a pixel instead of a number. The robot takes the region of that colour, finds the depth points under it and
+  measures them. Against the true places in 4 messy scenes (still, moving and in the bin): 28 of 28 visible things within
+  1.5 cm and 1.2 cm in height; 5 more lay under others.
+- When a step is given up and others are left, the hand backs away, the model is asked, and the robot goes on. No motion uses
+  an answer before the time the model really took. Things the answer names are named in the picture that was asked about,
+  as a robot would do that replays its last pictures.
+- Goals that fit two things on the table are left out. By this rule cubes 701, 702 and 704 of `vlm_v1` were unclear too.
+
+Frozen, then scored once on new scenes, messy with surprise, 320x240 colour cameras, same program for both planners:
+
+| Task | Stand-in, told the true start places | Real model, goal in words |
+|---|---:|---:|
+| One cube | 4 of 4 | 4 of 4 |
+| Plug | 2 of 4 | 3 of 4 |
+| Bin | 0 of 5 | 2 of 5 |
+| Belt, sort four | 2 of 4 | 0 of 4 (each 3 of 4 things) |
+| All 17 | 8 (54%) | 9 (71%) |
+| Wrongly claimed done | 1 | 1 |
+| Simulated seconds per run | 29 | 59 |
+
+3.5 questions per run, 4.4 s per answer. Tokens not measured. Rows in `docs/validation/vlm_v2/scores.csv`. Seeds 711-714 for
+all tasks, 715 and 719 more for the bin; bin 713, 716, 717, 718 left out before the run because two equal things made the
+words unclear. In both finished bin runs of the model nothing else left the box (checked in the recordings).
+
+**`vlm_v1` was 7 of 17 on other scenes. Two more in 17 is within luck; so is the difference between the planners.** Practice
+on 10 scenes of `vlm_v1`: 2 before, 5 after, with a build from before the review fixes. Of 4 of these run again with the final
+build, 1 was done; plug 703 went from done to failed. Single runs are noisy.
+
+Causes of the 8 failures, from the recordings:
+
+- Belt, 4: the last thing leaves the reach. In 713 and 714 four tries for one thing cost over 35 s. The stand-in starts about
+  6 s earlier and finished 2 of 4.
+- Bin 714 and 715, plug 711: the fingers or the thing in the hand would touch a neighbour (clearance below 16 mm), slips,
+  empty grasps.
+- Bin 712, the wrong claim: a person moved the purple block while the model thought; memory gave its name to an equal block
+  that had been lying outside the box all the time. A thing that was already there cannot be the one that moved.
+
+Not solved: two touching things of one colour are taken as one.
+
+Next: the hand. Make room by gentle pushing (`physics/touch-move`) and lose less time on tries that fail the same way; and
+keep the names of equal things apart. Seeds 701-719 are used now; 601-605 and 131-136 are not.
+
 ## A real vision-language model plans from a picture and words · 8c842d8 (branch physics/vlm, not merged)
 
 Failure: the planner in every score so far was a stand-in. It was told the true start places and the list of steps, so
@@ -46,8 +97,7 @@ Causes of the failures, from the recordings:
 - Belt: the first answer costs 6-8 s, the belt speeds up, and in all four runs at least one thing left the reach of the arm.
 - Bin and plug: collisions and slips that the hand cannot solve, with either planner.
 
-Next: let the model point at a thing that has no number, and let the robot go on working while the model thinks.
-Seeds 701-709 are used now; 601-605 and 131-136 are not.
+Both missing abilities, pointing and working while the model thinks, came with 8c24c1d (above).
 
 ## Hold: who is who, and honest claims · 3bcca4f
 
