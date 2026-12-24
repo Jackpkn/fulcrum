@@ -1,5 +1,54 @@
 # Current experiment
 
+## A real vision-language model plans from a picture and words · 8c842d8 (branch physics/vlm, not merged)
+
+Failure: the planner in every score so far was a stand-in. It was told the true start places and the list of steps, so
+"goal in words, plan, act, check, recover" was never tested on the benchmark. The user chose to do this now and to leave
+"move while touching" on `physics/touch-move` (b77aeef), which did not pass its rule.
+
+The solver `vlm` gets a picture with a number on everything the depth cameras found, and the goal in words. It answers with
+steps, the robot carries them out and checks them, and a new picture follows. Simulated time goes on for as long as the
+answer took. Free places are black squares on the table. The model was Claude Sonnet as a separate agent that saw only the
+questions, through a folder used as mailbox; no API key. No simulator truth reaches it.
+
+Frozen, then scored once on new scenes, messy with surprise, 320x240 colour cameras. Same program for both planners:
+
+| Task | Stand-in | Real model |
+|---|---:|---:|
+| One cube | 4 of 4 | 3 of 4 |
+| Plug | 2 of 4 | 2 of 4 |
+| Bin | 1 of 5 | 2 of 5 |
+| Belt, sort four | 1 of 4 (75%) | 0 of 4 (69%) |
+| All 17 | 8 (59%) | 7 (57%) |
+| Wrongly claimed done | 0 | 1 |
+| Simulated seconds per run | 22 | 55 |
+
+The model was asked 3.5 times per run and took 5.6 s per answer. Tokens were not measured. Rows in
+`docs/validation/vlm_v1/scores.csv`. Seeds 701-704 for all tasks, 705-709 for the bin. 702, 703, 704 and 708 of the bin
+were left out before they ran, because two equal things made the words ambiguous; 705-709 were added for that reason before
+any bin result was seen.
+
+**17 runs do not tell the two planners apart.** What the numbers hide:
+
+- Cube 701, the one wrong claim: two equal red cubes were there and the goal said "the red cube". The model moved the other
+  one. The check for equal things does not look at clutter yet.
+- Bin 709 counts as done, but another thing came out with the wanted one. The judge does not check "leave the rest"; the
+  model saw it and did not say done.
+- Plug 704 was reported in by the robot 20 s after the time limit, after the model had changed the plan.
+
+Practice on 115 and 116 before that: 5 of 8, with two faults found and fixed. The arm sank while it waited, because every look
+held it anew where it was (`stand_by.rs`, tested). And a request for a new picture counted as giving up.
+
+Causes of the failures, from the recordings:
+
+- Things without a number of their own: a ball in the bin, a can that touches its box, stacked things seen as one. The model
+  sees them in the picture but cannot name them.
+- Belt: the first answer costs 6-8 s, the belt speeds up, and in all four runs at least one thing left the reach of the arm.
+- Bin and plug: collisions and slips that the hand cannot solve, with either planner.
+
+Next: let the model point at a thing that has no number, and let the robot go on working while the model thinks.
+Seeds 701-709 are used now; 601-605 and 131-136 are not.
+
 ## Hold: who is who, and honest claims · 3bcca4f
 
 Failure: on the belt the robot lost or mixed up things that look alike, and twice believed a goal was reached that was not. Owner:
