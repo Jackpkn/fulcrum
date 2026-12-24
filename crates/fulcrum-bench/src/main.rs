@@ -100,7 +100,7 @@ fn unknown(wanted: &[String], known: &[&str]) -> Result<(), String> {
 /// Whether words and a picture can tell this job. The others are left out, not counted as failed.
 fn can_be_said(job: &Job<'_>) -> bool {
     let mut episode = job.task.build(job.seed, job.cell.disturbed);
-    let said = episode.speak(job.task);
+    let said = episode.speak(job.task, &job.realism(), job.seed);
     if let Err(why) = &said {
         println!("left out: {} {}: {why}", job.task.name(), job.seed);
     }

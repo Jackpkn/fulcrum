@@ -54,6 +54,7 @@ impl Task for Single {
         Ok(Words {
             goal: "Put the red cube on the black square.".into(),
             squares: ep.request.spots(),
+            only_one: Some("cube".into()),
         })
     }
 }

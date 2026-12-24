@@ -104,6 +104,7 @@ impl Task for MessyBin {
                     household_name(k)
                 ),
                 squares: vec![GOAL],
+                only_one: None,
             }),
             _ => Err("words do not tell which of two equal things is meant".into()),
         }

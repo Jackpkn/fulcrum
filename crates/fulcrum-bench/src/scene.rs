@@ -70,6 +70,15 @@ impl Scene {
             .all(|(c, h)| (0..2).any(|i| (xy[i] - c[i]).abs() > h[i] + radius))
     }
 
+    /// Things that look the same as this one, itself included.
+    pub fn how_many_like(&self, thing: &str) -> usize {
+        let this = self.objects.iter().find(|o| o.name == thing);
+        let like = |a: &SceneObjectSpec| {
+            this.is_some_and(|b| a.shape == b.shape && a.rgba[..3] == b.rgba[..3])
+        };
+        self.objects.iter().filter(|o| like(o)).count()
+    }
+
     pub fn finished_parts(&self) -> SceneParts {
         let mut parts = self.parts.clone();
         parts.add_objects(&self.objects, &self.yaws);

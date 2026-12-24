@@ -3,6 +3,7 @@
 use crate::events::Event;
 use crate::fixtures::mark_on_table;
 use crate::goal::Milestone;
+use crate::realism::Realism;
 use crate::scene::Scene;
 use fulcrum_types::CommandOp;
 
@@ -21,6 +22,8 @@ pub struct Words {
     pub goal: String,
     /// Free places the words speak of as "the black square"; they are painted on the table.
     pub squares: Vec<[f64; 2]>,
+    /// A thing the words tell from others only by its looks. Another one like it makes them unclear.
+    pub only_one: Option<String>,
 }
 
 impl Words {
@@ -28,16 +31,24 @@ impl Words {
         Self {
             goal: goal.into(),
             squares: Vec::new(),
+            only_one: None,
         }
     }
 }
 
 impl Episode {
-    /// Leave only words in the request.
-    pub fn speak(&mut self, task: &dyn Task) -> Result<(), String> {
+    /// Leave only words in the request. The scene will be dressed with `realism` and `seed` later.
+    pub fn speak(&mut self, task: &dyn Task, realism: &Realism, seed: u64) -> Result<(), String> {
         let words = task.in_words(self)?;
         for at in words.squares {
             mark_on_table(&mut self.scene, at);
+        }
+        let mut dressed = self.scene.clone();
+        realism.dress(&mut dressed, seed);
+        if let Some(thing) = words.only_one
+            && dressed.how_many_like(&thing) > 1
+        {
+            return Err(format!("there are two things like the {thing}"));
         }
         self.instruction.clone_from(&words.goal);
         self.request = Request::Words(words.goal);

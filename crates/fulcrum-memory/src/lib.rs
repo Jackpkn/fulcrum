@@ -10,6 +10,7 @@ pub mod known_bodies;
 pub mod motion;
 pub mod own_shell;
 pub mod perception;
+pub mod pointed;
 pub mod registry;
 pub mod segment;
 pub mod settled;

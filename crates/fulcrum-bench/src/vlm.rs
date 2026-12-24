@@ -1,33 +1,39 @@
 //! The robot with a vision-language model as its planner: it gets the goal in words, a picture and nothing else.
 //!
 //! Picture, plan, act with checks, new picture, until the model sees the goal reached. The world goes on while
-//! the model thinks: the simulated time that passes is the time the answer really took.
+//! the model thinks: the simulated time that passes is the time the answer really took. If a step has to be given
+//! up while others are still to be done, the model is asked at once and the robot goes on meanwhile.
+//!
+//! The simulation stands still while the program waits for an answer, so the answer is known before its time has
+//! come. What it speaks of is named in the picture it was given, as a robot would do that replays its last
+//! seconds of pictures. No motion uses an answer before its time.
+
+mod marks;
+mod pointing;
 
 use crate::baseline::{Report, Solver};
-use crate::hands::{Hands, Seen, gap};
-use crate::planner::{Answer, Mark, Move, Planner, Question};
+use crate::hands::{Hands, Seen};
+use crate::planner::{Answer, Move, Planner, Question, Ref};
 use crate::task::{Order, Pointed, Request, To};
 use crate::world::Workcell;
 use fulcrum_mujoco::Photo;
-use fulcrum_mujoco::png::RgbCanvas;
-use fulcrum_types::{CommandOp, ObjectKey, ObjectSlot};
+use fulcrum_types::{CommandOp, ObjectKey};
+use marks::{DRIFT_M, LOOK_S, Marked};
 
 const CAMERA: &str = "overhead_cam";
 const PICTURE: [usize; 2] = [800, 600];
 /// Pictures the model may ask for in one job.
-const ASKS: usize = 8;
+const ASKS: u32 = 10;
 /// Times in a row that the model may ask for nothing but a new picture.
 const LOOKS_AGAIN: usize = 2;
-/// A thing moves less than this between two looks while the model thinks.
-const DRIFT_M: f64 = 0.03;
-const SAME_SIZE_M: f64 = 0.02;
-/// How long the robot watches what moves before each picture, and what counts as standing still.
+/// How long the robot watches the scene before a picture, with time to spare and in the middle of its work.
 const WATCH_S: f64 = 1.0;
-const STILL_M_S: f64 = 0.005;
-/// The marks are followed this often.
-const LOOK_S: f64 = 0.1;
-const NEW: [u8; 3] = [20, 24, 30];
-const KNOWN: [u8; 3] = [18, 138, 68];
+const GLANCE_S: f64 = 0.6;
+/// A joint this close to its resting angle is there.
+const AT_REST_RAD: f64 = 0.1;
+/// Start of the notes about what the model said.
+const VLM: &str = "VLM";
+const NAME: &str = "thing_";
 
 pub struct Vlm<P>(pub P);
 
@@ -44,243 +50,284 @@ impl<P: Planner> Solver for Vlm<P> {
         let Request::Words(goal) = request else {
             return Err("the model gets only words".into());
         };
-        let mut job = Job {
-            hands: Hands::new(world)?,
+        let mut hands = Hands::new(world)?;
+        let mut talk = Talk {
+            planner: &self.0,
+            goal,
             next: 1,
             story: Vec::new(),
             rest: world.state().q,
+            answer_s: 0.0,
         };
-        let mut idle = 0;
-        for _ in 0..ASKS {
-            if world.out_of_time() {
-                break;
-            }
-            let (question, mut marked) = job.question(world, goal)?;
-            let Some(answer) = job.ask(world, &self.0, &question, &mut marked)? else {
-                break;
-            };
-            if answer.done {
-                job.hands.report.claimed = !world.out_of_time();
-                break;
-            }
-            idle = if answer.steps.is_empty() { idle + 1 } else { 0 };
-            if idle > LOOKS_AGAIN {
-                job.hands.report.note(world, "the model sees no way on");
-                break;
-            }
-            job.act(world, &question, &answer, &marked);
-        }
-        Ok(job.hands.report)
+        talk.work(&mut hands, world)?;
+        Ok(hands.report)
     }
 }
 
-/// A mark and what the robot itself knows about it.
-struct Marked {
-    number: u32,
-    at: [f64; 2],
-    z: f32,
-    half: [f64; 3],
-    /// It has a name and is followed by the robot's memory.
-    known: bool,
+/// The model's steps with a number for every thing.
+struct Plan {
+    answer: Answer,
+    marked: Vec<Marked>,
+    question: Question,
 }
 
-impl Marked {
-    fn new(number: u32, seen: &Seen) -> Self {
-        Self {
-            number,
-            at: seen.at,
-            z: (seen.top_m - seen.half[2]) as f32,
-            half: seen.half,
-            known: false,
-        }
-    }
-
-    fn centre(&self) -> [f32; 3] {
-        [self.at[0] as f32, self.at[1] as f32, self.z]
-    }
-}
-
-fn positions(marked: &[Marked]) -> Vec<[f64; 2]> {
-    marked.iter().map(|m| m.at).collect()
-}
-
-struct Job {
-    hands: Hands,
+/// All that is said between the robot and the model in one job.
+struct Talk<'a> {
+    planner: &'a dyn Planner,
+    goal: &'a str,
     /// Number for the next new thing. A thing that was used keeps its number.
     next: u32,
     story: Vec<String>,
     /// Joint angles at the start: the arm waits there, out of the picture.
     rest: Vec<f64>,
+    /// When the model has thought about the last question.
+    answer_s: f64,
 }
 
 fn name(number: u32) -> String {
-    format!("thing_{number}")
+    format!("{NAME}{number}")
 }
 
-impl Job {
-    /// Watch for a moment, to see what moves by itself, then take the picture.
-    fn question(
-        &mut self,
-        world: &mut dyn Workcell,
-        goal: &str,
-    ) -> Result<(Question, Vec<Marked>), String> {
-        self.hands.look(world);
-        let mut marked = self.known(world);
-        for seen in self.hands.seen() {
-            marked.push(Marked::new(self.next, &seen));
-            self.next += 1;
-        }
-        let (start, since) = (positions(&marked), world.time_s());
-        self.wait(world, WATCH_S, &mut marked);
-        let watched_s = (world.time_s() - since).max(LOOK_S);
+/// The number of a thing in a finished plan; `Talk::resolve` has left no pixels in it.
+fn number(r: Ref) -> u32 {
+    match r {
+        Ref::Mark(n) => n,
+        Ref::Pixel(_) => 0,
+    }
+}
 
-        let mut photo = world.photo(CAMERA, PICTURE)?;
-        let mut marks = Vec::new();
-        for (m, was) in marked.iter().zip(start) {
-            let Some(pixel) = photo.pixel_of(m.centre()) else {
-                continue;
+impl Talk<'_> {
+    fn work(&mut self, hands: &mut Hands, world: &mut dyn Workcell) -> Result<(), String> {
+        let (mut idle, mut early) = (0, None);
+        loop {
+            // An answer to an earlier question may still be on its way.
+            self.wait_for_model(hands, world);
+            let plan = match early.take() {
+                Some(plan) => plan,
+                None if hands.report.asks >= ASKS || world.out_of_time() => return Ok(()),
+                None => match self.ask(hands, world, WATCH_S, None)? {
+                    Some(plan) => plan,
+                    None => return Ok(()),
+                },
             };
-            let speed = [0, 1].map(|i| (m.at[i] - was[i]) / watched_s);
-            let ahead = [0, 1].map(|i| m.at[i] + speed[i]);
-            let moves = speed[0].hypot(speed[1]) > STILL_M_S;
-            marks.push(Mark {
-                number: m.number,
-                pixel,
-                size_cm: m.half.map(|h| 200.0 * h),
-                next: photo
-                    .pixel_of([ahead[0] as f32, ahead[1] as f32, m.z])
-                    .filter(|_| moves),
-            });
+            self.wait_for_model(hands, world);
+            if world.out_of_time() {
+                return Ok(());
+            }
+            if plan.question.at_work.is_some() && plan.answer.steps.is_empty() {
+                // A picture of unfinished work cannot show that all is done.
+                continue;
+            }
+            if plan.answer.done {
+                hands.report.claimed = true;
+                return Ok(());
+            }
+            if plan.answer.steps.is_empty() {
+                idle += 1;
+                if idle > LOOKS_AGAIN {
+                    hands.report.note(world, "the model sees no way on");
+                    return Ok(());
+                }
+                self.story.push("You got a new picture.".into());
+                continue;
+            }
+            idle = 0;
+            early = self.act(hands, world, &plan)?;
         }
-        for m in &marks {
-            let known = marked.iter().any(|k| k.number == m.number && k.known);
-            let colour = if known { KNOWN } else { NEW };
-            draw(&mut photo, m.pixel, m.number, colour);
-        }
-        let question = Question {
-            goal: goal.into(),
-            sides: sides(&photo),
-            photo,
-            marks,
-            story: self.story.clone(),
-        };
-        Ok((question, marked))
     }
 
-    /// Things with a name that are in sight now.
-    fn known(&self, world: &dyn Workcell) -> Vec<Marked> {
-        let mem = &self.hands.kernel.mem;
-        let now = world.state().timestamp_ns;
-        let age = self.hands.kernel.cfg.spatial.tracking_max_age_ns;
-        let number = |o: &ObjectSlot| {
-            let name = self.hands.name_of(o.key)?;
-            name.strip_prefix("thing_")?.parse().ok()
-        };
-        let in_sight = |o: &&ObjectSlot| mem.objects.require_observed(o.key, now, age).is_ok();
-        let marked = |o: &ObjectSlot| {
-            Some(Marked {
-                number: number(o)?,
-                at: [o.pos_world[0].into(), o.pos_world[1].into()],
-                z: o.pos_world[2],
-                half: o.half_extents.map(f64::from),
-                known: true,
-            })
-        };
-        let slots = mem.objects.active_slots().iter();
-        slots.filter(in_sight).filter_map(marked).collect()
-    }
-
-    /// The answer, or nothing if it cannot be used the second time either. The world goes on meanwhile.
+    /// Show the scene and get a plan, or nothing if the answer cannot be used the second time either. The plan
+    /// must not be used before `answer_s`.
     fn ask(
         &mut self,
+        hands: &mut Hands,
         world: &mut dyn Workcell,
-        planner: &dyn Planner,
-        question: &Question,
-        marked: &mut [Marked],
-    ) -> Result<Option<Answer>, String> {
+        watch_s: f64,
+        at_work: Option<String>,
+    ) -> Result<Option<Plan>, String> {
+        let hold = self.hold(world);
+        let mut marked = marks::watch(hands, world, &hold, watch_s, &mut self.next);
+        let (mut question, clean) = marks::show(world, &marked, self.goal, &self.story)?;
+        question.at_work = at_work;
+        self.answer_s = world.time_s();
         for _ in 0..2 {
-            let reply = planner.ask(question)?;
-            let took = reply.took.as_secs_f64();
-            self.hands.report.asks += 1;
-            self.hands.report.thinking_s += took;
-            self.wait(world, took, marked);
+            let reply = self.planner.ask(&question)?;
+            let took_s = reply.took.as_secs_f64();
+            self.answer_s += took_s;
+            hands.report.asks += 1;
+            hands.report.thinking_s += took_s;
             match question.check(&reply.text) {
                 Ok(answer) => {
-                    let plan: Vec<String> = answer.steps.iter().map(Move::words).collect();
-                    let plan = match (answer.done, plan.is_empty()) {
-                        (true, _) => "done".into(),
-                        (false, true) => "look again".into(),
-                        _ => plan.join(", "),
-                    };
-                    let note = format!("VLM {took:.0} s: {plan} ({})", answer.why);
-                    self.hands.report.note(world, note);
-                    return Ok(Some(answer));
+                    note(hands, world, took_s, &answer);
+                    let answer = self.resolve(hands, world, answer, &mut marked, &clean);
+                    return Ok(Some(Plan {
+                        answer,
+                        marked,
+                        question,
+                    }));
                 }
                 Err(e) => {
-                    self.hands
-                        .report
-                        .note(world, format!("VLM answer unusable: {e}"));
+                    let note = format!("{VLM} answer unusable: {e}");
+                    hands.report.note(world, note);
                 }
             }
         }
         Ok(None)
     }
 
-    /// Hold still and follow the marked things, which may be on a belt, until the answer is there.
-    fn wait(&mut self, world: &mut dyn Workcell, seconds: f64, marked: &mut [Marked]) {
-        let until = world.time_s() + seconds;
-        while world.time_s() < until && !world.out_of_time() {
-            self.hands.kernel.wait_at(world, &self.rest, LOOK_S);
-            follow(marked, &self.hands.seen());
-            for now in self.known(world) {
-                if let Some(m) = marked.iter_mut().find(|m| m.number == now.number) {
-                    *m = now;
+    /// Give a name to everything the answer speaks of, and a number to what was only pointed at. The model is
+    /// told which steps cannot be done.
+    fn resolve(
+        &mut self,
+        hands: &mut Hands,
+        world: &mut dyn Workcell,
+        answer: Answer,
+        marked: &mut Vec<Marked>,
+        clean: &Photo,
+    ) -> Answer {
+        let mut steps = Vec::new();
+        for step in &answer.steps {
+            let found = step.with(|r| self.find(hands, world, r, marked, clean));
+            match found {
+                Some(s) if s.target() != Some(s.thing()) => steps.push(s),
+                Some(s) => {
+                    let what = format!(
+                        "Left out \"{}\": that is one and the same thing.",
+                        s.words()
+                    );
+                    self.story.push(what);
+                }
+                None => {
+                    let what = format!("Left out \"{}\": no single thing there.", step.words());
+                    self.story.push(what);
                 }
             }
         }
+        Answer { steps, ..answer }
     }
 
+    /// The number of a thing that has a name from now on.
+    fn find(
+        &mut self,
+        hands: &mut Hands,
+        world: &mut dyn Workcell,
+        r: Ref,
+        marked: &mut Vec<Marked>,
+        clean: &Photo,
+    ) -> Option<Ref> {
+        let number = match r {
+            Ref::Mark(n) => n,
+            Ref::Pixel(p) => {
+                let thing = pointing::look_at(hands, clean, p)?;
+                let seen = Seen::cluster(&thing);
+                // It may have a number after all, or be pointed at for the second time.
+                let same = |m: &&Marked| m.seen.is_like(&seen) && m.seen.is_at(&seen);
+                let known = marked.iter().find(same).map(|m| m.number);
+                let n = match known {
+                    Some(n) => n,
+                    None => {
+                        let n = self.next;
+                        if !hands.name_measured(world, &name(n), &thing) {
+                            return None;
+                        }
+                        self.next += 1;
+                        marked.push(Marked::new(n, seen, world.time_s()));
+                        n
+                    }
+                };
+                let [u, v] = p;
+                self.story
+                    .push(format!("What you pointed at {u:.0},{v:.0} is number {n}."));
+                n
+            }
+        };
+        if hands.known(&name(number)).is_none() {
+            let m = marked.iter().find(|m| m.number == number)?;
+            hands.name_seen(world, &name(number), &m.seen, DRIFT_M);
+        }
+        Some(Ref::Mark(number))
+    }
+
+    /// Where the arm waits: at its resting place, or right here if it did not get there. Nothing but a planned
+    /// path may lead it away from things.
+    fn hold(&self, world: &dyn Workcell) -> Vec<f64> {
+        let now = world.state().q;
+        let far = now
+            .iter()
+            .zip(&self.rest)
+            .any(|(a, b)| (a - b).abs() > AT_REST_RAD);
+        if far { now } else { self.rest.clone() }
+    }
+
+    /// Hold still until the model has answered.
+    fn wait_for_model(&self, hands: &mut Hands, world: &mut dyn Workcell) {
+        let hold = self.hold(world);
+        while world.time_s() < self.answer_s && !world.out_of_time() {
+            hands.kernel.wait_at(world, &hold, LOOK_S);
+        }
+    }
+
+    /// Carry out a plan. Returns the plan for afterwards if the model was asked meanwhile.
     fn act(
         &mut self,
+        hands: &mut Hands,
         world: &mut dyn Workcell,
-        question: &Question,
-        answer: &Answer,
-        marked: &[Marked],
-    ) {
-        if answer.steps.is_empty() {
-            let why = &answer.why;
-            self.story
-                .push(format!("You asked for a new picture: {why}"));
-            return;
-        }
-        let (things, orders) = order(question, answer, marked);
-        let before = self.hands.report.notes.len();
-        self.hands.steps(world, &things, &orders);
-        // Only the model decides when the goal is reached.
-        self.hands.report.claimed = false;
-        let plan: Vec<String> = answer
-            .steps
-            .iter()
-            .zip(1..)
+        plan: &Plan,
+    ) -> Result<Option<Plan>, String> {
+        let steps = &plan.answer.steps;
+        let (things, orders) = order(&plan.question, &plan.answer, &plan.marked);
+        let before = hands.report.notes.len();
+        let numbered = steps.iter().zip(1..);
+        let asked: Vec<String> = numbered
             .map(|(s, i)| format!("step {i}: {}", s.words()))
             .collect();
-        let came_of_it = outcome(&self.hands.report.notes[before..]);
         self.story
-            .push(format!("You asked for: {}.", plan.join("; ")));
+            .push(format!("You asked for: {}.", asked.join("; ")));
+        let mut early = Ok(None);
+        hands.steps_with(world, &things, &orders, &mut |hands, world, given_up| {
+            // One question at a time.
+            let free = matches!(early, Ok(None)) && world.time_s() >= self.answer_s;
+            if free && hands.report.asks < ASKS {
+                // A hand that got stuck is too close to something for the next step, and hides the scene.
+                self.step_back(hands, world, &given_up.thing);
+                let so_far = outcome(&hands.report.notes[before..]);
+                let now = format!("So far: {so_far}. The robot goes on with the steps after that.");
+                early = self.ask(hands, world, GLANCE_S, Some(now));
+            }
+        });
+        // Only the model decides when the goal is reached.
+        hands.report.claimed = false;
+        let came_of_it = outcome(&hands.report.notes[before..]);
         self.story.push(format!("The robot reports: {came_of_it}."));
-        if let Some(last) = answer.steps.last() {
-            self.step_back(world, &name(last.thing()));
+        let early = early?;
+        let usable = |p: &Plan| !p.answer.steps.is_empty() && world.time_s() >= self.answer_s;
+        if !early.as_ref().is_some_and(usable)
+            && let Some(last) = steps.last()
+        {
+            self.step_back(hands, world, &name(number(last.thing())));
         }
+        Ok(early)
     }
 
     /// Out of the picture, so that the model sees what was done.
-    fn step_back(&mut self, world: &mut dyn Workcell, last: &str) {
-        let touching = self.hands.known(last).unwrap_or(ObjectKey::EMPTY);
-        if let Err(f) = self.hands.kernel.step_back(world, &self.rest, touching) {
+    fn step_back(&self, hands: &mut Hands, world: &mut dyn Workcell, last: &str) {
+        let touching = hands.known(last).unwrap_or(ObjectKey::EMPTY);
+        if let Err(f) = hands.kernel.step_back(world, &self.rest, touching) {
             let note = format!("the arm stays where it is: {:?}", f.kind);
-            self.hands.report.note(world, note);
+            hands.report.note(world, note);
         }
     }
+}
+
+fn note(hands: &mut Hands, world: &dyn Workcell, took_s: f64, answer: &Answer) {
+    let plan: Vec<String> = answer.steps.iter().map(Move::words).collect();
+    let plan = match (answer.done, plan.is_empty()) {
+        (true, _) => "done".into(),
+        (false, true) => "look again".into(),
+        _ => plan.join(", "),
+    };
+    let note = format!("{VLM} {took_s:.0} s: {plan} ({})", answer.why);
+    hands.report.note(world, note);
 }
 
 /// The model's steps for the hands. `Question::check` has made sure that every number and place exists.
@@ -289,28 +336,31 @@ fn order(question: &Question, answer: &Answer, marked: &[Marked]) -> (Vec<Pointe
         answer
             .steps
             .iter()
-            .any(|s| matches!(s, Move::PutIn { target, .. } if *target == n))
+            .any(|s| matches!(s, Move::PutIn { target, .. } if number(*target) == n))
     };
     let used = |m: &&Marked| {
-        let by = |s: &Move| s.thing() == m.number || s.target() == Some(m.number);
+        let by = |s: &Move| {
+            let of = |r: Ref| r == Ref::Mark(m.number);
+            of(s.thing()) || s.target().is_some_and(of)
+        };
         answer.steps.iter().any(by)
     };
     let things = marked.iter().filter(used).map(|m| Pointed {
         container: is_filled(m.number),
-        ..Pointed::thing(&name(m.number), m.at)
+        ..Pointed::thing(&name(m.number), m.seen.at)
     });
     let to_order = |step: &Move| {
         let (op, to) = match *step {
-            Move::PutIn { target, .. } => (CommandOp::Carry, To::Into(name(target))),
-            Move::PutOn { target, .. } => (CommandOp::Carry, To::Thing(name(target))),
-            Move::PushInto { target, .. } => (CommandOp::Insert, To::Thing(name(target))),
+            Move::PutIn { target, .. } => (CommandOp::Carry, To::Into(name(number(target)))),
+            Move::PutOn { target, .. } => (CommandOp::Carry, To::Thing(name(number(target)))),
+            Move::PushInto { target, .. } => (CommandOp::Insert, To::Thing(name(number(target)))),
             Move::PutAt { thing, pixel } => {
                 let [x, y] = question.table_at(pixel)?.map(f64::from);
-                let half = marked.iter().find(|m| m.number == thing)?.half;
-                (CommandOp::Carry, To::Spot([x, y, half[2]]))
+                let thing = marked.iter().find(|m| Ref::Mark(m.number) == thing)?;
+                (CommandOp::Carry, To::Spot([x, y, thing.seen.half[2]]))
             }
         };
-        Some(Order::new(op, &name(step.thing()), to))
+        Some(Order::new(op, &name(number(step.thing())), to))
     };
     (
         things.collect(),
@@ -318,10 +368,11 @@ fn order(question: &Question, answer: &Answer, marked: &[Marked]) -> (Vec<Pointe
     )
 }
 
-/// What came of the steps, without the numbers only an engineer needs.
+/// What came of the steps, without what the model said itself and the numbers only an engineer needs.
 fn outcome(events: &[(f64, String)]) -> String {
     let words: Vec<&str> = events
         .iter()
+        .filter(|(_, e)| !e.starts_with(VLM))
         .map(|(_, e)| e.split(" (code").next().unwrap_or(e))
         .collect();
     if words.is_empty() {
@@ -329,64 +380,6 @@ fn outcome(events: &[(f64, String)]) -> String {
     } else {
         words.join(", ")
     }
-}
-
-/// Every mark goes along with the thing it was put on. Each thing is given to one mark only.
-fn follow(marked: &mut [Marked], seen: &[Seen]) {
-    let mut taken = vec![false; seen.len()];
-    for m in marked.iter_mut().filter(|m| !m.known) {
-        let like = |s: &Seen| (0..3).all(|i| (s.half[i] - m.half[i]).abs() < SAME_SIZE_M);
-        let next = seen
-            .iter()
-            .enumerate()
-            .filter(|(i, s)| !taken[*i] && gap(s.at, m.at) < DRIFT_M && like(s))
-            .min_by(|a, b| gap(a.1.at, m.at).total_cmp(&gap(b.1.at, m.at)));
-        if let Some((i, s)) = next {
-            taken[i] = true;
-            m.at = s.at;
-        }
-    }
-}
-
-fn draw(photo: &mut Photo, pixel: [i32; 2], number: u32, colour: [u8; 3]) {
-    let mut canvas = RgbCanvas {
-        width: photo.width as i32,
-        height: photo.height as i32,
-        buf: &mut photo.rgb,
-    };
-    canvas.draw_badge(pixel[0], pixel[1], &number.to_string(), colour);
-}
-
-/// Left and right are the robot's own, whatever way the camera looks.
-fn sides(photo: &Photo) -> String {
-    let side = |axis: usize| {
-        let along = [
-            photo.camera.cam_rot[3 * axis],
-            photo.camera.cam_rot[3 * axis + 1],
-        ];
-        match (
-            along[0].abs() > along[1].abs(),
-            along[0] > 0.0,
-            along[1] > 0.0,
-        ) {
-            (true, true, _) => "right",
-            (true, false, _) => "left",
-            (false, _, true) => "top",
-            (false, _, false) => "bottom",
-        }
-    };
-    let other = |s: &str| match s {
-        "right" => "left",
-        "left" => "right",
-        "top" => "bottom",
-        _ => "top",
-    };
-    let (front, left) = (side(0), side(1));
-    format!(
-        "The robot stands at the {} of the picture and looks towards the {front}. Its left is the {left} side of the picture, its right is the {} side. Left and right in the goal are the robot's.",
-        other(front),
-        other(left)
-    )
 }
 
 #[cfg(test)]

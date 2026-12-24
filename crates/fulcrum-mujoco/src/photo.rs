@@ -50,6 +50,74 @@ impl Photo {
     }
 }
 
+/// Shading may change the brightness this much within one thing, and its hue this much.
+const DARKER: f32 = 0.45;
+const HUE_TOL: f32 = 0.05;
+
+/// Brightness, and the shares of red, green and blue in it.
+fn tone(rgb: &[u8]) -> (f32, [f32; 3]) {
+    let c = [0, 1, 2].map(|i| f32::from(rgb[i]) + 1.0);
+    let sum: f32 = c.iter().sum();
+    (sum, c.map(|v| v / sum))
+}
+
+impl Photo {
+    /// The connected pixels that have the colour of the thing at `pixel`, as a mask over the picture.
+    pub fn region(&self, pixel: [f32; 2]) -> Vec<bool> {
+        let (w, h) = (self.width, self.height);
+        let mut mask = vec![false; w * h];
+        let [u, v] = pixel.map(|p| p as usize);
+        if u >= w || v >= h {
+            return mask;
+        }
+        let tone_at = |i: usize| tone(&self.rgb[3 * i..3 * i + 3]);
+        let (light, hue) = tone_at(v * w + u);
+        let alike = |i: usize| {
+            let (l, c) = tone_at(i);
+            let ratio = l.min(light) / l.max(light);
+            ratio > DARKER && (0..3).all(|k| (c[k] - hue[k]).abs() < HUE_TOL)
+        };
+        let mut open = vec![v * w + u];
+        mask[v * w + u] = true;
+        while let Some(i) = open.pop() {
+            let (x, y) = (i % w, i / w);
+            let beside = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < w).then_some(i + 1),
+                (y > 0).then(|| i - w),
+                (y + 1 < h).then_some(i + w),
+            ];
+            for n in beside.into_iter().flatten() {
+                if !mask[n] && alike(n) {
+                    mask[n] = true;
+                    open.push(n);
+                }
+            }
+        }
+        mask
+    }
+
+    /// Mean colour under a mask, 0 to 1.
+    pub fn colour_of(&self, mask: &[bool]) -> [f32; 3] {
+        let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+        for (c, _) in self.rgb.chunks_exact(3).zip(mask).filter(|(_, m)| **m) {
+            n += 255.0;
+            for k in 0..3 {
+                sum[k] += f32::from(c[k]);
+            }
+        }
+        sum.map(|s| s / n.max(1.0))
+    }
+
+    /// How far a point lies in front of the lens (m).
+    pub fn depth_of(&self, p: [f32; 3]) -> f32 {
+        let c = &self.camera;
+        -(0..3)
+            .map(|i| c.cam_rot[3 * i + 2] * (p[i] - c.cam_pos[i]))
+            .sum::<f32>()
+    }
+}
+
 impl MujocoBackend {
     pub fn photo(&self, camera: &str, width: usize, height: usize) -> Result<Photo, String> {
         let mut rgba = vec![0.0f32; 4 * width * height];
