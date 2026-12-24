@@ -25,7 +25,7 @@ const LEAST_TICKS: usize = 45;
 
 impl SkillContext<'_> {
     /// Move the jaws to `width_m`, or until they hold something. The arm still moves a little when it arrives, and
-    /// is held firmly where it is: with a soft hold the hand sank by a centimetre while it closed.
+    /// is held firmly at `stand`: with a soft hold the hand sank by a centimetre while it closed.
     ///
     /// Only sideways it gives way. A thing never stands exactly in the middle, so one finger meets it first, and the
     /// hand moves over to it instead of pushing it along. For the same reason a finger that meets something firm,
@@ -34,10 +34,13 @@ impl SkillContext<'_> {
         &mut self,
         backend: &mut dyn RobotBackend,
         width_m: f64,
+        stand: Stand,
         contact: &[ObjectKey],
     ) -> Result<(), SafetyFault> {
         let dt = self.cfg.robot.control_dt_s;
         let here = backend.forward_kinematics(&backend.state().q);
+        // The hand follows a moving target this much later.
+        let lag_s = self.cfg.motion.fabric_kd_pos / self.cfg.motion.fabric_kp_pos;
         let across: Vector3<f64> = here.ee_rot.column(1).into();
         let from_m = backend.state().jaw_width_m;
         let mut rest = JawRest::at(from_m);
@@ -54,7 +57,7 @@ impl SkillContext<'_> {
                 &h,
                 &st.q,
                 &st.qdot,
-                here.ee_pos + across * aside.moved_m,
+                stand.at + stand.speed * (dt * tick as f64 + lag_s) + across * aside.moved_m,
                 here.ee_rot,
                 None,
                 self.mem,
@@ -80,8 +83,34 @@ impl SkillContext<'_> {
     /// Open the hand after a grip that failed. A finger may stand between things then, so it opens as gently as it
     /// closed. When something is in the way the jaws stay as wide as they got.
     pub fn let_go(&mut self, backend: &mut dyn RobotBackend, width_m: f64, contact: &[ObjectKey]) {
-        if let Err(fault) = self.move_jaws(backend, width_m, contact) {
+        let stand = Stand::here(backend);
+        if let Err(fault) = self.move_jaws(backend, width_m, stand, contact) {
             self.publish_telemetry(backend, ControllerMode::Executing, Vector3::zeros(), fault);
+        }
+    }
+}
+
+/// Where the hand stands while its jaws move. A thing on a belt moves on meanwhile, and the hand goes with it.
+#[derive(Clone, Copy, Debug)]
+pub struct Stand {
+    pub at: Vector3<f64>,
+    /// How fast the place moves (m/s).
+    pub speed: Vector3<f64>,
+}
+
+impl Stand {
+    pub fn here(backend: &dyn RobotBackend) -> Self {
+        Self {
+            at: backend.forward_kinematics(&backend.state().q).ee_pos,
+            speed: Vector3::zeros(),
+        }
+    }
+
+    /// This far from the middle of a thing, where that is now.
+    pub fn beside(thing: &ObjectSlot, off: Vector3<f64>) -> Self {
+        Self {
+            at: Vector3::from(thing.pos_world.map(f64::from)) + off,
+            speed: Vector3::from(thing.vel_world.map(f64::from)),
         }
     }
 }

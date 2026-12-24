@@ -6,6 +6,7 @@ mod common;
 use common::context;
 use common::disturbed::DisturbedBackend;
 use fulcrum_control::skills::SkillContext;
+use fulcrum_control::skills::closing::Stand;
 use fulcrum_control::{ManipulationKernel, RobotBackend};
 use fulcrum_mujoco::{
     MujocoBackend, PerceptionMode, RobotPreset, SceneExtras, SceneObjectSpec, default_kernel_config,
@@ -112,7 +113,8 @@ fn the_hand_gives_way_to_what_one_finger_meets() {
     let [x, y] = FAR;
     // The wall lies 20 mm beside the middle of the hand.
     go_down(&mut ctx, &mut backend, [x, y - 0.020]);
-    let ended = ctx.move_jaws(&mut backend, 0.004, &[]);
+    let stand = Stand::here(&backend);
+    let ended = ctx.move_jaws(&mut backend, 0.004, stand, &[]);
     let hand = backend.forward_kinematics(&backend.state().q).ee_pos;
     let aside_mm = 1e3 * (hand.y - (y - 0.020)).abs();
     println!(
@@ -153,8 +155,29 @@ fn the_hand_does_not_sink_while_it_closes() {
     go_down(&mut ctx, &mut backend, [AT[0], -0.10]);
     let height = |b: &DisturbedBackend| b.forward_kinematics(&b.state().q).ee_pos.z;
     let before = height(&backend);
-    ctx.move_jaws(&mut backend, 0.02, &[]).unwrap();
+    let stand = Stand::here(&backend);
+    ctx.move_jaws(&mut backend, 0.02, stand, &[]).unwrap();
     let sank = before - height(&backend);
     println!("sank by {:.1} mm", 1e3 * sank);
     assert!(sank < 0.003, "{sank} m");
+}
+
+/// A can on a belt moved on while the fingers closed, and was squeezed out behind them.
+#[test]
+fn the_hand_goes_along_with_a_thing_that_moves() {
+    let (mut kernel, mut backend, _) = scene(FAR);
+    let mut cloud = PointCloudSoA::with_capacity(8192);
+    let mut ctx = context(&mut kernel, &backend, &mut cloud);
+    go_down(&mut ctx, &mut backend, [AT[0], -0.10]);
+    let hand = |b: &DisturbedBackend| b.forward_kinematics(&b.state().q).ee_pos;
+    let (before, from_ms) = (hand(&backend), backend.ticks);
+    let belt = Stand {
+        speed: Vector3::new(0.0, -0.03, 0.0),
+        ..Stand::here(&backend)
+    };
+    ctx.move_jaws(&mut backend, 0.02, belt, &[]).unwrap();
+    let time_s = 1e-3 * (backend.ticks - from_ms) as f64;
+    let behind = (hand(&backend) - before - belt.speed * time_s).norm();
+    println!("{:.1} mm behind after {time_s:.2} s", 1e3 * behind);
+    assert!(behind < 0.003, "{behind} m");
 }

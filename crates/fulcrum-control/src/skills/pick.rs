@@ -3,7 +3,7 @@
 
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
-use crate::skills::closing::{as_held, hand_yaw};
+use crate::skills::closing::{Stand, as_held, hand_yaw};
 use crate::skills::closing_room::half_width;
 use crate::skills::grasp_choice::{Grasp, as_seen, choose_grasp, closing_hand};
 use crate::skills::touching::{TOUCH_TRIES, ran_into_something};
@@ -351,6 +351,7 @@ fn pick_with_rot(
         }
         Err(e) => return Err(e),
     };
+    let off = Vector3::new(rim_offset_xy.x, rim_offset_xy.y, grasp_z_above_center);
     let half = grasp.half_width(&live_slot, &chosen_rot);
     ctx.require_closing_room((live_grasp, chosen_rot), (&live_slot, half))?;
     ctx.execute_verified_path(
@@ -358,10 +359,7 @@ fn pick_with_rot(
         &desc_path,
         open_w,
         &excluded,
-        Some((
-            target_key,
-            Vector3::new(rim_offset_xy.x, rim_offset_xy.y, grasp_z_above_center),
-        )),
+        Some((target_key, off)),
         false,
         ctx.cfg.safety.default_force_limit_n,
     )?;
@@ -379,7 +377,11 @@ fn pick_with_rot(
     } else {
         (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m)
     };
-    let closed = ctx.move_jaws(backend, close_w, &excluded);
+    let stand = match ctx.mem.objects.get(target_key) {
+        Some(thing) => Stand::beside(thing, off),
+        None => Stand::here(backend),
+    };
+    let closed = ctx.move_jaws(backend, close_w, stand, &excluded);
     ctx.trace.push_stage(
         "pick_close",
         t_grip.elapsed().as_micros() as u64,
