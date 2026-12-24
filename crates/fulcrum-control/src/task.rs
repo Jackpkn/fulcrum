@@ -6,9 +6,12 @@
 
 use crate::backend::RobotBackend;
 use crate::kernel::ManipulationKernel;
-use fulcrum_memory::rotate_vec_by_quat;
+use fulcrum_memory::{WorldMemory, rotate_vec_by_quat};
 use fulcrum_simd::PointCloudSoA;
-use fulcrum_types::{CommandOp, CommandPacket, FaultKind, ObjectKey, ObjectSlot, SafetyFault};
+use fulcrum_types::{
+    CommandOp, CommandPacket, DeltaEvent, DeltaEventKind, FaultKind, ObjectKey, ObjectSlot,
+    SafetyFault,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Goal {
@@ -105,6 +108,16 @@ fn standing(steps: &[Step], done: usize) -> impl Iterator<Item = usize> + '_ {
 /// Faults after which nothing may move again without a new order.
 fn is_fatal(kind: FaultKind) -> bool {
     matches!(kind, FaultKind::Cancelled | FaultKind::EmergencyStop)
+}
+
+/// Whether a thing is where it is believed to be although the skill failed: the hand let it go there after event
+/// `since_seq`, or the cameras have shown that very thing, whole and by itself, since `since_ns`. A belief alone may
+/// be about another thing.
+fn is_proven(mem: &WorldMemory, object: ObjectKey, since_seq: u64, since_ns: u64) -> bool {
+    let placed =
+        |e: &DeltaEvent| e.subject == object && e.kind == DeltaEventKind::PlaceSucceeded as u32;
+    let shown_ns = mem.tracker.clearly_seen_ns(object);
+    mem.deltas.since(since_seq).iter().any(placed) || shown_ns.is_some_and(|t| t > since_ns)
 }
 
 pub struct TaskRunner<'a> {
@@ -272,8 +285,10 @@ impl<'a> TaskRunner<'a> {
                 report.stuck_at = Some(current);
                 return report;
             }
+            let log_seq = self.kernel.mem.deltas.last_seq();
             let result = self.command(backend, &steps[current]);
             let now = backend.state().timestamp_ns;
+            let mut put_down = false;
             if let Err(fault) = result {
                 report.last_fault = fault;
                 log(
@@ -290,7 +305,12 @@ impl<'a> TaskRunner<'a> {
                 // The same refused placement would be refused again: free the hand, then clear the
                 // view and leave contact before deciding again. If this fails, the next attempt
                 // reports why.
+                let in_hand = self
+                    .kernel
+                    .held
+                    .is_some_and(|h| h.key == steps[current].object);
                 let freed = self.kernel.set_down(backend);
+                put_down = in_hand && freed.is_ok();
                 let recovered = match freed {
                     Err(f) if is_fatal(f.kind) => Err(f),
                     _ => self.kernel.retreat(backend, steps[current].object),
@@ -309,7 +329,11 @@ impl<'a> TaskRunner<'a> {
                 // Whether a tip is really inside only the skill can tell; from above it looks the same.
                 Policy::CheckAndRepair if steps[current].op == CommandOp::Insert => result.is_ok(),
                 Policy::CheckAndRepair => match self.check(backend, &steps[current]) {
-                    Check::Holds => true,
+                    Check::Holds => {
+                        result.is_ok()
+                            || put_down
+                            || is_proven(&self.kernel.mem, steps[current].object, log_seq, now)
+                    }
                     Check::Unknown => result.is_ok(),
                     Check::Violated => false,
                 },
@@ -330,6 +354,7 @@ impl<'a> TaskRunner<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fulcrum_types::SpatialConfig;
 
     #[test]
     fn inside_means_within_the_walls_of_a_turned_box() {
@@ -362,5 +387,24 @@ mod tests {
         assert_eq!(standing(&steps, 2).collect::<Vec<_>>(), [1]);
         assert_eq!(standing(&steps, 3).collect::<Vec<_>>(), [2]);
         assert_eq!(standing(&steps, 4).collect::<Vec<_>>(), [2, 3]);
+    }
+
+    /// A block was believed to lie in the box although the hand had never held it.
+    #[test]
+    fn after_a_failed_try_a_belief_alone_proves_nothing() {
+        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.001, 0.002, 0.024, 400_000_000);
+        let mut mem = WorldMemory::new(cfg.expect("valid"));
+        let [block, other] = ["block", "other"].map(|n| ObjectKey::from_label(n, 1));
+        let placed = |mem: &mut WorldMemory, key| {
+            let kind = DeltaEventKind::PlaceSucceeded;
+            let none = ObjectKey::EMPTY;
+            mem.deltas
+                .push(5, kind, key, none, [0.0; 3], 0.0, FaultKind::None)
+        };
+        let before = placed(&mut mem, block);
+        placed(&mut mem, other);
+        assert!(!is_proven(&mem, block, before, 4));
+        placed(&mut mem, block);
+        assert!(is_proven(&mem, block, before, 4));
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::known_bodies::points_of;
 use crate::perception::fit_oriented_cluster;
+use crate::segment::radius_components;
 use crate::tracker::ObservedCluster;
 use fulcrum_simd::PointCloudSoA;
 
@@ -16,6 +17,10 @@ const BODY: f32 = 0.5;
 const FOOT: f32 = 0.4;
 /// What sticks out less than this belongs to the thing (m).
 const EDGE_M: f32 = 0.005;
+/// A gap this wide separates things (m).
+const GAP_M: f32 = 0.02;
+/// Walls are thinner than this, and hollow things have nothing this close to their middle (half width, m).
+const SOLID_M: f32 = 0.008;
 const FEWEST_POINTS: usize = 12;
 const FEWEST_FOOT_POINTS: usize = 3;
 
@@ -26,11 +31,12 @@ pub fn without_support(
 ) -> Vec<ObservedCluster> {
     clusters
         .iter()
-        .map(|c| body_of(c, cloud).unwrap_or(*c))
+        .flat_map(|c| bodies_of(c, cloud).unwrap_or_else(|| vec![*c]))
         .collect()
 }
 
-fn body_of(c: &ObservedCluster, cloud: &PointCloudSoA) -> Option<ObservedCluster> {
+/// What stands on a piece of support, one or several things that only the support holds together.
+fn bodies_of(c: &ObservedCluster, cloud: &PointCloudSoA) -> Option<Vec<ObservedCluster>> {
     if c.half_extents[2] < LOWEST_HALF_M {
         return None;
     }
@@ -45,16 +51,13 @@ fn body_of(c: &ObservedCluster, cloud: &PointCloudSoA) -> Option<ObservedCluster
     if upper.len() < FEWEST_POINTS {
         return None;
     }
-    let body = fit_oriented_cluster(&upper, bottom)?;
-    let [w, _, _, z] = body.quat?;
-    let (s, k) = (2.0 * z.atan2(w)).sin_cos();
+    let bodies = match apart(&upper, bottom) {
+        Some(several) => several,
+        None => vec![fit_oriented_cluster(&upper, bottom)?],
+    };
     let mut foot: Vec<f32> = points
         .iter()
-        .filter(|p| {
-            let d = [p[0] - body.centroid[0], p[1] - body.centroid[1]];
-            let local = [d[0] * k + d[1] * s, d[1] * k - d[0] * s];
-            (0..2).any(|i| local[i].abs() > body.half_extents[i] + EDGE_M)
-        })
+        .filter(|p| bodies.iter().all(|b| is_beside(b, **p)))
         .map(|p| p[2])
         .collect();
     if foot.len() < FEWEST_FOOT_POINTS {
@@ -65,17 +68,53 @@ fn body_of(c: &ObservedCluster, cloud: &PointCloudSoA) -> Option<ObservedCluster
     if level > bottom + FOOT * height {
         return None;
     }
-    let top = body.centroid[2] + body.half_extents[2];
-    Some(ObservedCluster {
-        centroid: [body.centroid[0], body.centroid[1], 0.5 * (top + level)],
-        half_extents: [
-            body.half_extents[0],
-            body.half_extents[1],
-            0.5 * (top - level),
-        ],
-        mean_rgb: c.mean_rgb,
-        ..body
-    })
+    let one = bodies.len() == 1;
+    let on_support = |body: ObservedCluster| {
+        let top = body.centroid[2] + body.half_extents[2];
+        ObservedCluster {
+            centroid: [body.centroid[0], body.centroid[1], 0.5 * (top + level)],
+            half_extents: [
+                body.half_extents[0],
+                body.half_extents[1],
+                0.5 * (top - level),
+            ],
+            // The mean colour of several things is the colour of none.
+            mean_rgb: c.mean_rgb.filter(|_| one),
+            ..body
+        }
+    };
+    Some(bodies.into_iter().map(on_support).collect())
+}
+
+fn is_beside(body: &ObservedCluster, p: [f32; 3]) -> bool {
+    let [w, _, _, z] = body.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+    let (s, k) = (2.0 * z.atan2(w)).sin_cos();
+    let d = [p[0] - body.centroid[0], p[1] - body.centroid[1]];
+    let local = [d[0] * k + d[1] * s, d[1] * k - d[0] * s];
+    (0..2).any(|i| local[i].abs() > body.half_extents[i] + EDGE_M)
+}
+
+/// The things that `upper` consists of, if wide gaps lie between them. Walls, rims and other hollow shapes are
+/// pieces of one thing even where the view of them is broken.
+fn apart(upper: &[[f32; 3]], bottom: f32) -> Option<Vec<ObservedCluster>> {
+    let parts: Vec<Vec<[f32; 3]>> = radius_components(upper, GAP_M)
+        .into_iter()
+        .filter(|part| part.len() >= FEWEST_POINTS)
+        .map(|part| part.into_iter().map(|i| upper[i]).collect())
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    parts
+        .iter()
+        .map(|part| fit_oriented_cluster(part, bottom).filter(|b| is_solid(b, part)))
+        .collect()
+}
+
+fn is_solid(body: &ObservedCluster, points: &[[f32; 3]]) -> bool {
+    let off = |p: &[f32; 3]| (p[0] - body.centroid[0]).hypot(p[1] - body.centroid[1]);
+    body.half_extents[0].min(body.half_extents[1]) > SOLID_M
+        && points.iter().any(|p| off(p) < SOLID_M)
 }
 
 #[cfg(test)]
@@ -143,5 +182,27 @@ mod tests {
             without_support(&[mug], &cloud)[0].half_extents,
             mug.half_extents
         );
+    }
+
+    #[test]
+    fn two_blocks_joined_only_by_the_belt_are_two() {
+        let mut cloud = PointCloudSoA::default();
+        block(&mut cloud, [0.48, 0.0, 0.014], [0.52, 0.04, 0.058]);
+        block(&mut cloud, [0.48, 0.14, 0.014], [0.52, 0.18, 0.058]);
+        block(&mut cloud, [0.48, 0.04, 0.012], [0.52, 0.14, 0.014]);
+        let c = without_support(&[whole(&cloud)], &cloud);
+        assert_eq!(c.len(), 2, "{c:?}");
+        for b in c {
+            assert!(b.half_extents[0].max(b.half_extents[1]) < 0.024, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn the_walls_of_an_open_box_stay_one() {
+        let mut cloud = PointCloudSoA::default();
+        block(&mut cloud, [0.40, 0.0, 0.0], [0.408, 0.16, 0.05]);
+        block(&mut cloud, [0.50, 0.0, 0.0], [0.508, 0.16, 0.05]);
+        block(&mut cloud, [0.40, 0.0, 0.0], [0.508, 0.16, 0.004]);
+        assert_eq!(without_support(&[whole(&cloud)], &cloud).len(), 1);
     }
 }

@@ -31,13 +31,10 @@ pub(crate) fn is_full_view(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
 
 /// Largest part of a half-size that a first view may have missed (m).
 const MAX_MISSED_M: f32 = 0.008;
-/// Free space around a cluster that rules out a merged neighbour (m).
-const ALONE_GAP_M: f32 = 0.02;
-
 /// Largest share of a half-size that may stay out of view when only one object can explain it.
 const MAX_LEFT_OUT_RATIO: f32 = 0.20;
 
-fn nearly_fits(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
+pub(super) fn nearly_fits(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
     let size = sort3_extents_desc(slot.half_extents);
     let seen = sort3_extents_desc(c.half_extents);
     (0..3).all(|k| {
@@ -46,30 +43,14 @@ fn nearly_fits(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
     })
 }
 
-/// Whether `c` can only be the missing `slot`, although the sizes differ a little because the first
-/// view or this one left out an edge. The cluster must stand alone and fit no other known object. The
-/// caller must already know that the old place is empty.
-pub(super) fn is_only_explanation(
-    slot: &ObjectSlot,
-    c: &ObservedCluster,
-    known: &[ObjectSlot],
-    clusters: &[ObservedCluster],
-) -> bool {
-    let radius = |h: [f32; 3]| h[0].hypot(h[1]);
-    let apart = |p: [f32; 3], h: [f32; 3]| {
-        (p[0] - c.centroid[0]).hypot(p[1] - c.centroid[1])
-            > radius(h) + radius(c.half_extents) + ALONE_GAP_M
-    };
-    let mine = |o: &ObservedCluster| o.centroid == c.centroid;
-    nearly_fits(slot, c)
-        && clusters
-            .iter()
-            .all(|o| mine(o) || apart(o.centroid, o.half_extents))
-        && known.iter().filter(|o| o.key != slot.key).all(|o| {
-            // A lost object is not at its last place, but it could be this cluster.
-            let lost = o.visibility == VisibilityState::TrackingLost as u8;
-            (lost || apart(o.pos_world, o.half_extents)) && !nearly_fits(o, c)
-        })
+/// Whether the thing now stands on another of its sides: its height is much nearer to one of its former widths.
+/// A thing seen in part or together with its support has another height too, but not one of its own sides.
+pub(crate) fn toppled(known: [f32; 3], seen: [f32; 3]) -> bool {
+    let off = (seen[2] - known[2]).abs();
+    let side = |k: usize| (seen[2] - known[k]).abs();
+    let (known, seen) = (sort3_extents_desc(known), sort3_extents_desc(seen));
+    let whole = (0..3).all(|k| (known[k] - seen[k]).abs() < SIZE_TOL_RATIO * known[k] + EDGE_TOL_M);
+    whole && off > EDGE_TOL_M + side(0).min(side(1)) && off > 2.0 * EDGE_TOL_M
 }
 
 /// The known half-sizes in the axis order of a newly fitted box, whose length may lie along either
@@ -318,51 +299,15 @@ mod tests {
     }
 
     #[test]
-    fn a_size_measured_half_hidden_is_corrected_only_when_seen_alone() {
-        let me = named("cube", [0.447, 0.126, 0.024], [0.023, 0.018, 0.024]);
-        let whole = ObservedCluster {
-            centroid: [0.503, 0.150, 0.024],
-            half_extents: [0.024; 3],
-            quat: None,
-            point_count: 60,
-            mean_rgb: None,
-        };
-        assert!(!is_full_view(&me, &whole));
-        assert!(is_only_explanation(&me, &whole, &[me], &[whole]));
-        let near = named("near", [0.560, 0.150, 0.024], [0.03; 3]);
-        assert!(!is_only_explanation(&me, &whole, &[me, near], &[whole]));
-        let twin = named("twin", [0.300, 0.300, 0.024], [0.024; 3]);
+    fn a_plug_that_fell_over_has_its_former_width_as_height() {
+        let standing = [0.023, 0.016, 0.036];
+        assert!(toppled(standing, [0.032, 0.014, 0.024]));
+        assert!(toppled(standing, [0.022, 0.034, 0.015]));
+        assert!(!toppled(standing, [0.023, 0.016, 0.034]));
         assert!(
-            !is_only_explanation(&me, &whole, &[me, twin], &[whole]),
-            "could be the other cube"
+            !toppled(standing, [0.022, 0.015, 0.024]),
+            "its lower part is hidden"
         );
-    }
-
-    #[test]
-    fn a_missing_bar_with_one_end_out_of_view_is_found_by_elimination() {
-        let bar = named("bar", [0.418, 0.298, 0.022], [0.049, 0.018, 0.022]);
-        let cube = named("cube", [0.438, 0.122, 0.024], [0.024; 3]);
-        let seen = ObservedCluster {
-            centroid: [0.393, 0.248, 0.022],
-            half_extents: [0.018, 0.042, 0.022],
-            quat: None,
-            point_count: 58,
-            mean_rgb: None,
-        };
-        assert!(!is_full_view(&bar, &seen));
-        assert!(is_only_explanation(&bar, &seen, &[bar, cube], &[seen]));
-        let lost_twin = ObjectSlot {
-            visibility: VisibilityState::TrackingLost as u8,
-            ..named("bar2", [0.6, 0.0, 0.022], bar.half_extents)
-        };
-        assert!(!is_only_explanation(
-            &bar,
-            &seen,
-            &[bar, cube, lost_twin],
-            &[seen]
-        ));
-        let turned = sizes_along(bar.half_extents, seen.half_extents);
-        assert_eq!(turned, [0.018, 0.049, 0.022]);
     }
 
     #[test]

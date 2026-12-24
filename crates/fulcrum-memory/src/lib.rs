@@ -15,6 +15,7 @@ pub mod segment;
 pub mod settled;
 pub mod skill_cache;
 pub mod skirt;
+mod standers;
 pub mod tracker;
 pub mod transparent;
 pub mod visibility;
@@ -140,6 +141,10 @@ impl WorldMemory {
             .map(|s| s.key)
             .collect();
         self.maybe_hidden = Some(hidden);
+        let sigma = self.cfg.tracking_sigma_m;
+        self.tracker
+            .standers
+            .note_hidden(|s| visibility::may_be_hidden(s, frames, sigma));
     }
 
     /// Run one 60–200 Hz System 2 update: re-track human disturbances (position & orientation),
@@ -152,7 +157,10 @@ impl WorldMemory {
         shm: Option<&ShmBus>,
     ) -> Vec<(ObjectKey, [f32; 3])> {
         let is_new_picture = now_ns > self.last_tick_ns;
+        let since_last_s = now_ns.saturating_sub(self.last_tick_ns) as f32 * 1e-9;
         self.last_tick_ns = now_ns;
+        self.settled
+            .move_on(self.objects.active_slots_mut(), now_ns, since_last_s);
         let observed = &skirt::without_support(observed, cloud)[..];
         let observed =
             &known_bodies::separate_known_bodies(observed, self.objects.active_slots(), cloud)[..];
@@ -167,10 +175,15 @@ impl WorldMemory {
             now_ns,
         );
         if is_new_picture {
+            self.tracker
+                .standers
+                .note(observed, self.objects.active_slots(), now_ns);
             let slots = self.objects.active_slots_mut();
             self.settled.learn_sizes(slots, observed, &hidden);
         }
-        self.settled.settle(self.objects.active_slots_mut(), now_ns);
+        let whole = |key| self.tracker.clearly_seen_ns(key) == Some(now_ns);
+        self.settled
+            .settle(self.objects.active_slots_mut(), now_ns, whole);
         self.check_release(now_ns);
         self.sync_clusters(observed);
         self.esdf
@@ -180,6 +193,10 @@ impl WorldMemory {
         for slot in self.objects.active_slots() {
             if slot.visibility == fulcrum_types::VisibilityState::Occluded as u8 {
                 self.esdf.stamp_object_obb(slot, now_ns);
+                if let Some(pos_world) = self.settled.last_seen_at(slot.key) {
+                    let stopped = fulcrum_types::ObjectSlot { pos_world, ..*slot };
+                    self.esdf.stamp_object_obb(&stopped, now_ns);
+                }
             }
         }
         if let Some(bus) = shm {
@@ -511,6 +528,61 @@ mod tests {
             .unwrap();
         assert_eq!(slot.track_id, orig_track);
         assert!((slot.pos_world[1] - 0.24).abs() < 1e-4);
+    }
+
+    /// The wanted thing disappears while a thing of the same size stands elsewhere.
+    #[test]
+    fn a_lost_thing_is_not_a_twin_that_stood_there_all_along() {
+        let cfg =
+            SpatialConfig::derive_from_sensor(0.004, 0.002, 0.003, 0.03, 250_000_000).unwrap();
+        let mut mem = WorldMemory::new(cfg);
+        let half = [0.022f32, 0.015, 0.035];
+        let body = |x: f32, y: f32| ObservedCluster {
+            centroid: [x, y, 0.035],
+            half_extents: half,
+            quat: Some([1.0, 0.0, 0.0, 0.0]),
+            point_count: 125,
+            mean_rgb: None,
+        };
+        let cloud = |at: &[[f32; 2]]| {
+            let mut cloud = PointCloudSoA::with_capacity(400);
+            for [x, y] in at {
+                for i in 0..125 {
+                    let f = |k: i32, h: f32| (k as f32 / 2.0 - 1.0) * h;
+                    cloud.push([
+                        x + f(i % 5, half[0]),
+                        y + f(i / 5 % 5, half[1]),
+                        0.035 + f(i / 25, half[2]),
+                    ]);
+                }
+            }
+            cloud
+        };
+        let (plug, twin) = ([0.486, 0.197], [0.503, -0.023]);
+        let both = [body(plug[0], plug[1]), body(twin[0], twin[1])];
+        let tick = 60_000_000;
+        mem.tick(&cloud(&[plug, twin]), &both, tick, None);
+        let id = mem.clusters[0].cluster_id;
+        let key = mem
+            .tag_cluster(
+                id,
+                "plug",
+                1,
+                MaterialClass::Unknown,
+                0.0,
+                false,
+                false,
+                tick,
+            )
+            .unwrap();
+        for t in 2..=30 {
+            mem.tick(&cloud(&[plug, twin]), &both, t * tick, None);
+        }
+        for t in 31..=33 {
+            mem.tick(&cloud(&[twin]), &both[1..], t * tick, None);
+        }
+        let at = mem.objects.get(key).unwrap().pos_world;
+        assert!((at[1] - plug[1]).abs() < 0.01, "taken for the twin: {at:?}");
     }
 
     #[test]
