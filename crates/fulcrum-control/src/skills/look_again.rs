@@ -76,6 +76,19 @@ impl SkillContext<'_> {
         }
     }
 
+    /// Look until a thing that left the hand is seen again, or for as long as it is worth it.
+    pub(crate) fn find_again(&mut self, backend: &mut dyn RobotBackend, key: ObjectKey) {
+        for _ in 0..MOST_LOOKS {
+            let slot = self.mem.objects.get(key);
+            if slot.is_some_and(|s| s.visibility == VisibilityState::Visible as u8)
+                || self.is_cancelled()
+            {
+                return;
+            }
+            self.look(backend);
+        }
+    }
+
     /// Hold still for a moment and take in the new pictures.
     pub(crate) fn look(&mut self, backend: &mut dyn RobotBackend) {
         let jaw = match self.held {

@@ -164,6 +164,34 @@ fn verify_placement(
     Ok(err_xy)
 }
 
+/// Look whether `before` now is where it was to go, and note it if so.
+fn look_if_there(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    before: &ObjectSlot,
+    dest: &Destination,
+    dest_target: ObjectKey,
+) -> Result<(), SafetyFault> {
+    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    let now_ns = backend.state().timestamp_ns;
+    let after = *ctx.mem.objects.require_observed(
+        before.key,
+        now_ns,
+        ctx.cfg.spatial.tracking_max_age_ns,
+    )?;
+    let err_m = verify_placement(before, &after, dest, dest_target)?;
+    ctx.mem.deltas.push(
+        now_ns,
+        DeltaEventKind::CarrySucceeded,
+        before.key,
+        dest_target,
+        after.pos_world,
+        err_m,
+        FaultKind::None,
+    );
+    Ok(())
+}
+
 pub fn execute_carry(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
@@ -302,6 +330,7 @@ pub fn execute_carry(
     };
     let max_attempts = 2usize;
     let mut last_fault = SafetyFault::invalid_target(source_key);
+    let mut bound_for = dest;
     for _ in 0..max_attempts {
         let picked = if ctx.held.map(|h| h.key) != Some(source_key) {
             execute_pick(ctx, backend, source_key, grasp_mode)
@@ -321,6 +350,7 @@ pub fn execute_carry(
                 dest_xyz,
                 backend.state().timestamp_ns,
             )?;
+            bound_for = live;
             execute_place_turned(ctx, backend, live.goal, live.let_go, &extra_contact)
                 .map(|()| live)
         });
@@ -330,31 +360,24 @@ pub fn execute_carry(
             Err(f) if matches!(f.kind, FaultKind::SlipDetected | FaultKind::GripperEmpty) => {
                 ctx.abandon_payload(backend);
                 last_fault = f;
+                // It may have dropped where it belongs, and is then left there.
+                backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+                ctx.find_again(backend, source_key);
+                if look_if_there(ctx, backend, &src_slot, &bound_for, dest_target).is_ok() {
+                    let beside: Vec<_> =
+                        extra_contact.iter().copied().chain([source_key]).collect();
+                    return ctx.back_out(backend, &beside);
+                }
                 continue;
             }
             Err(f) => return Err(f),
         };
 
-        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-        let after = *ctx.mem.objects.require_observed(
-            source_key,
-            backend.state().timestamp_ns,
-            ctx.cfg.spatial.tracking_max_age_ns,
-        )?;
-        match verify_placement(&src_slot, &after, &live, dest_target) {
-            Ok(err_m) => {
-                ctx.mem.deltas.push(
-                    backend.state().timestamp_ns,
-                    DeltaEventKind::CarrySucceeded,
-                    source_key,
-                    dest_target,
-                    after.pos_world,
-                    err_m,
-                    FaultKind::None,
-                );
-                return Ok(());
-            }
-            Err(f) => last_fault = f,
+        match look_if_there(ctx, backend, &src_slot, &live, dest_target) {
+            Ok(()) => return Ok(()),
+            // Seen, but not where it was to go.
+            Err(f) if f.kind == FaultKind::InvalidTarget && f.link_or_code != 0 => last_fault = f,
+            Err(f) => return Err(f),
         }
     }
     Err(last_fault)
