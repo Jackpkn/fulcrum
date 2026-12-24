@@ -561,7 +561,7 @@ const MAX_SIDE_M: f64 = 0.011;
 /// Heights above the usual grasp tried when the hand does not fit lower down (m).
 const RAISES_M: [f64; 3] = [0.0, 0.010, 0.020];
 /// The grasp point stays at least this far below the object's top (m).
-const MIN_GRIP_DEPTH_M: f64 = 0.008;
+pub(crate) const MIN_GRIP_DEPTH_M: f64 = 0.008;
 /// Joint room (rad) below which the wrist takes the equivalent half-turned grasp if that has more.
 const TIGHT_JOINT_RAD: f64 = 0.15;
 

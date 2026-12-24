@@ -8,9 +8,10 @@ use crate::planner::{IkQuery, rotation_error_vec};
 use crate::shield::{SafetyShield, ShieldAction};
 use crate::skills::SkillContext;
 use crate::skills::look_again::{CAREFUL_M_S, MOST_DETOURS};
+use crate::skills::pick::MIN_GRIP_DEPTH_M;
 use crate::skills::touching::firm;
 use crate::swept::{HeldVolume, ObstacleSet, segment_motion_bound_m};
-use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, SafetyFault};
+use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::{Matrix3, Vector3};
 use std::time::Instant;
 
@@ -364,9 +365,12 @@ impl<'a> SkillContext<'a> {
                                 if shift.norm() > 0.14 {
                                     shift = shift.normalize() * 0.14;
                                 }
-                                let min_z = self.mem.esdf.table_z().unwrap_or(0.0) as f64
-                                    + self.cfg.robot.gripper_tip_overhang_m
-                                    + self.cfg.spatial.safety_clearance_m as f64;
+                                let min_z = lowest_hand(
+                                    slot,
+                                    self.mem.esdf.table_z().unwrap_or(0.0).into(),
+                                    self.cfg.robot.gripper_tip_overhang_m
+                                        + self.cfg.spatial.safety_clearance_m as f64,
+                                );
                                 let pred = base_pos + shift;
                                 tgt_pos = Vector3::new(pred.x, pred.y, pred.z.max(min_z));
                             } else {
@@ -517,6 +521,14 @@ impl<'a> SkillContext<'a> {
     }
 }
 
+/// Lowest height of the hand over a moving thing: `clear` above what the thing stands on, but never off the thing.
+fn lowest_hand(slot: &ObjectSlot, table_z: f64, clear: f64) -> f64 {
+    let [z, half] = [slot.pos_world[2], slot.half_extents[2]].map(f64::from);
+    (z - half + clear)
+        .min(z + half - MIN_GRIP_DEPTH_M)
+        .max(table_z + clear)
+}
+
 /// How long a motion may take before it counts as stalled (control ticks).
 #[derive(Clone, Copy, Debug)]
 struct Patience {
@@ -592,6 +604,19 @@ pub(crate) fn valid_feedback(st: &crate::backend::ArmState, dof: usize) -> bool 
 // Synchronous step backend. A full missing interval invalidates integration.
 pub(crate) fn fresh_step(before: u64, after: u64, dt: f64) -> bool {
     after > before && ((after - before) as f64) < 2.0e9 * dt
+}
+
+#[test]
+fn over_a_belt_the_hand_stays_off_the_belt_and_not_only_off_the_table() {
+    let on = |z: f32, half: f32| ObjectSlot {
+        pos_world: [0.5, 0.0, z],
+        half_extents: [0.022, 0.022, half],
+        ..Default::default()
+    };
+    assert!((lowest_hand(&on(0.028, 0.022), 0.0, 0.0285) - 0.0345).abs() < 1e-6);
+    assert!((lowest_hand(&on(0.022, 0.022), 0.0, 0.0285) - 0.0285).abs() < 1e-6);
+    // Only the top of it was seen: the hand still reaches it.
+    assert!(lowest_hand(&on(0.069, 0.009), 0.0, 0.0285) <= 0.078 - MIN_GRIP_DEPTH_M + 1e-6);
 }
 
 #[test]
