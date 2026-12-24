@@ -1,7 +1,7 @@
 //! Native Rust `capture_view` renderer with exact Set-of-Mark cluster overlays (zero Python).
 
-use crate::png::{RgbCanvas, encode_base64, encode_rgb_png};
 use crate::shm_client::LazyShmSession;
+use fulcrum_mujoco::png::{RgbCanvas, encode_base64, encode_rgb_png};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -74,19 +74,7 @@ pub fn capture_view_native(session: &mut LazyShmSession, args: &Value) -> Result
             } else {
                 [20, 24, 30]
             };
-            canvas.draw_disc(u, v, 4, [255, 255, 255]);
-            canvas.draw_disc(u, v, 2, accent);
-            let by = (v - 22).max(12);
-            for y in (by + 8)..=(v - 4) {
-                canvas.set_px(u - 1, y, [255, 255, 255]);
-                canvas.set_px(u + 1, y, [255, 255, 255]);
-                canvas.set_px(u, y, accent);
-            }
-            let box_w = (badge.len() as i32) * 6 + 8;
-            let bx0 = (u - box_w / 2).clamp(2, canvas.width - box_w - 2);
-            canvas.fill_rect(bx0, by - 7, bx0 + box_w, by + 7, [255, 255, 255]);
-            canvas.stroke_rect(bx0, by - 7, bx0 + box_w, by + 7, accent);
-            canvas.draw_text(bx0 + 4, by - 3, &badge, accent);
+            canvas.draw_badge(u, v, &badge, accent);
         }
 
         projected.push(json!({

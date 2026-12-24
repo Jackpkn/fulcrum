@@ -2,6 +2,8 @@ pub mod backend;
 pub mod c_abi;
 pub mod depth_sensor;
 pub mod helper;
+pub mod photo;
+pub mod png;
 pub mod scene;
 pub mod scene_extras;
 mod sensing;
@@ -10,6 +12,7 @@ pub mod viewer;
 pub use backend::{HOME_Q, MujocoBackend, PerceptionMode, SceneBodyPose};
 pub use depth_sensor::{CameraImage, DepthSensor};
 pub use helper::{HelperAudit, HelperSetup, SecondArm};
+pub use photo::Photo;
 pub use scene::{
     ObjectShape, RobotPreset, SceneObjectSpec, SceneParts, build_workcell_xml,
     build_workcell_xml_for, build_workcell_xml_full, default_home_q,

@@ -20,6 +20,7 @@ pub mod pull;
 pub mod push;
 pub mod rearrange;
 pub mod stack;
+mod stand_by;
 pub mod surface_grasp;
 pub mod unscrew;
 
@@ -203,13 +204,33 @@ impl<'a> SkillContext<'a> {
         publish_mem: bool,
     ) {
         let q_hold = backend.state().q;
+        self.settle_gripper_at(
+            backend,
+            &q_hold,
+            target_width_m,
+            min_steps,
+            max_steps,
+            publish_mem,
+        );
+    }
+
+    /// `settle_gripper` with the arm held at `q_hold`, wherever it is now.
+    pub(crate) fn settle_gripper_at(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        q_hold: &[f64],
+        target_width_m: f64,
+        min_steps: usize,
+        max_steps: usize,
+        publish_mem: bool,
+    ) {
         let mut rest = closing::JawRest::at(backend.state().jaw_width_m);
         for step in 0..max_steps {
             let (st, _, _, h) = backend.live_kin_and_dyn();
             let tau = GeometricFabricController::safe_hold_torque(
                 &self.cfg.robot,
                 &h,
-                &q_hold,
+                q_hold,
                 &st.q,
                 &st.qdot,
             );

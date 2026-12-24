@@ -1,6 +1,7 @@
 //! The description of a task: everything a run needs, and nothing about how to solve it.
 
 use crate::events::Event;
+use crate::fixtures::mark_on_table;
 use crate::goal::Milestone;
 use crate::scene::Scene;
 use fulcrum_types::CommandOp;
@@ -15,6 +16,35 @@ pub struct Episode {
     pub limit_s: f64,
 }
 
+/// What a person says and shows instead of a list of steps.
+pub struct Words {
+    pub goal: String,
+    /// Free places the words speak of as "the black square"; they are painted on the table.
+    pub squares: Vec<[f64; 2]>,
+}
+
+impl Words {
+    pub fn only(goal: impl Into<String>) -> Self {
+        Self {
+            goal: goal.into(),
+            squares: Vec::new(),
+        }
+    }
+}
+
+impl Episode {
+    /// Leave only words in the request.
+    pub fn speak(&mut self, task: &dyn Task) -> Result<(), String> {
+        let words = task.in_words(self)?;
+        for at in words.squares {
+            mark_on_table(&mut self.scene, at);
+        }
+        self.instruction.clone_from(&words.goal);
+        self.request = Request::Words(words.goal);
+        Ok(())
+    }
+}
+
 /// What a planner that has seen the first picture asks for. Things are pointed at by where they are in that
 /// picture (`World::point` fills this in), so finding the right thing at the start is assumed to be correct.
 #[derive(Clone, Debug)]
@@ -25,6 +55,8 @@ pub enum Request {
     },
     /// Empty a container of unknown things and sort them by thickness.
     Sort(SortOrder),
+    /// Only the goal, as a person would say it.
+    Words(String),
     /// Today's command set has nothing for this.
     Unsupported(&'static str),
 }
@@ -91,11 +123,23 @@ impl Order {
 }
 
 impl Request {
+    /// Free places that things are to be put at.
+    pub fn spots(&self) -> Vec<[f64; 2]> {
+        let Self::Steps { steps, .. } = self else {
+            return Vec::new();
+        };
+        let spot = |o: &Order| match o.to {
+            To::Spot([x, y, _]) => Some([x, y]),
+            _ => None,
+        };
+        steps.iter().filter_map(spot).collect()
+    }
+
     pub fn pointed_mut(&mut self) -> Vec<&mut Pointed> {
         match self {
             Self::Steps { things, .. } => things.iter_mut().collect(),
             Self::Sort(o) => vec![&mut o.thick, &mut o.thin],
-            Self::Unsupported(_) => Vec::new(),
+            Self::Words(_) | Self::Unsupported(_) => Vec::new(),
         }
     }
 }
@@ -104,4 +148,8 @@ pub trait Task: Sync {
     fn name(&self) -> &'static str;
     /// `disturbed` adds the task's own surprise. The layout must not depend on it.
     fn build(&self, seed: u64, disturbed: bool) -> Episode;
+    /// The goal as a person would say it, or why words and a picture cannot tell it.
+    fn in_words(&self, ep: &Episode) -> Result<Words, String> {
+        Ok(Words::only(&ep.instruction))
+    }
 }

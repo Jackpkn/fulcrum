@@ -1,8 +1,10 @@
 //! `fulcrum-bench --tasks plug,bin --seeds 1-10 --out rows.jsonl`
 
 use clap::Parser;
-use fulcrum_bench::baseline::Baseline;
+use fulcrum_bench::baseline::{Baseline, Solver};
+use fulcrum_bench::planner::Mailbox;
 use fulcrum_bench::runner::{Cell, Job, Settings, run, table};
+use fulcrum_bench::vlm::Vlm;
 use fulcrum_bench::{eyes, tasks};
 use fulcrum_memory::eyes::Eyes;
 use fulcrum_mujoco::CameraImage;
@@ -41,6 +43,9 @@ struct Args {
     /// Save every run in this folder so it can be filmed.
     #[arg(long)]
     record: Option<PathBuf>,
+    /// Plan with a vision-language model that reads questions from this empty folder and answers there.
+    #[arg(long)]
+    vlm: Option<PathBuf>,
     #[arg(long, default_value_t = 6)]
     workers: usize,
 }
@@ -92,6 +97,16 @@ fn unknown(wanted: &[String], known: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Whether words and a picture can tell this job. The others are left out, not counted as failed.
+fn can_be_said(job: &Job<'_>) -> bool {
+    let mut episode = job.task.build(job.seed, job.cell.disturbed);
+    let said = episode.speak(job.task);
+    if let Err(why) = &said {
+        println!("left out: {} {}: {why}", job.task.name(), job.seed);
+    }
+    said.is_ok()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let all = tasks::all();
@@ -122,6 +137,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    if args.vlm.is_some() {
+        jobs.retain(can_be_said);
+    }
     if args.eyes {
         return Ok(eye_test(&jobs)?);
     }
@@ -130,10 +148,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let out = Mutex::new(std::fs::File::create_new(args.out.ok_or("no --out")?)?);
     let set = Settings {
-        workers: args.workers,
+        // Waiting behind another run's question would count as thinking.
+        workers: if args.vlm.is_some() { 1 } else { args.workers },
         record: args.record,
     };
-    let rows = run(&jobs, &Baseline, &set, &|row| {
+    let solver: Box<dyn Solver> = match args.vlm {
+        Some(folder) => Box::new(Vlm(Mailbox::new(folder)?)),
+        None => Box::new(Baseline),
+    };
+    let rows = run(&jobs, solver.as_ref(), &set, &|row| {
         let line = serde_json::to_string(row).expect("rows are plain data");
         let mut file = out.lock().expect("no writer panics");
         writeln!(file, "{line}").expect("cannot write the results");

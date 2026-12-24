@@ -71,6 +71,27 @@ impl ManipulationKernel {
         self.free_context(backend).look(backend);
     }
 
+    /// Go to `q_rest`, out of the picture, so that everything can be seen. Does nothing with a full hand.
+    pub fn step_back(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        q_rest: &[f64],
+        touching: ObjectKey,
+    ) -> Result<(), SafetyFault> {
+        if self.held.is_some() {
+            return Ok(());
+        }
+        backend.perceive_into_memory(&mut self.mem, &mut self.cloud_scratch);
+        self.free_context(backend)
+            .step_back(backend, q_rest, &[touching])
+    }
+
+    /// Hold the arm at `q_hold` for about `seconds` and keep looking. One place is held all the time: holding
+    /// wherever the arm is at every look lets it sink bit by bit.
+    pub fn wait_at(&mut self, backend: &mut dyn RobotBackend, q_hold: &[f64], seconds: f64) {
+        self.free_context(backend).wait_at(backend, q_hold, seconds);
+    }
+
     /// Set the payload down on a free piece of table near the hand. It is no longer where the task
     /// wants it, but the hand can see, clear blockers and approach afresh.
     pub fn set_down(&mut self, backend: &mut dyn RobotBackend) -> Result<(), SafetyFault> {

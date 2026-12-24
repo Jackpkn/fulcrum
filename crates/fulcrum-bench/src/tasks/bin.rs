@@ -1,16 +1,18 @@
 //! Take one chosen thing out of a messy box and leave the rest in it.
 
 use crate::events::{Event, When};
-use crate::fixtures::{household, open_box};
+use crate::fixtures::{household, household_name, open_box};
 use crate::goal::{Area, Goal, Milestone};
 use crate::rng::Rng;
 use crate::scene::{Scene, body};
-use crate::task::{Episode, Order, Pointed, Request, Task, To};
+use crate::task::{Episode, Order, Pointed, Request, Task, To, Words};
 use fulcrum_types::CommandOp;
 use std::f64::consts::PI;
 
 const BIN: [f64; 2] = [0.48, 0.10];
 const HALF: [f64; 2] = [0.11, 0.15];
+/// Different household things.
+const KINDS: usize = 8;
 const GOAL: [f64; 2] = [0.46, -0.22];
 
 pub struct MessyBin;
@@ -83,6 +85,27 @@ impl Task for MessyBin {
                 )],
             },
             limit_s: 90.0,
+        }
+    }
+
+    fn in_words(&self, ep: &Episode) -> Result<Words, String> {
+        let things = &ep.scene.objects;
+        let wanted = things.iter().find(|o| o.name == "wanted");
+        let wanted = wanted.ok_or("nothing is wanted")?;
+        let alike = things.iter().filter(|o| o.rgba == wanted.rgba).count();
+        let kind = (0..KINDS).find(|k| {
+            let [r, g, b] = household(*k).rgb;
+            [r, g, b, 1.0] == wanted.rgba
+        });
+        match kind {
+            Some(k) if alike == 1 => Ok(Words {
+                goal: format!(
+                    "Take the {} out of the box and put it on the black square. Leave the rest in the box.",
+                    household_name(k)
+                ),
+                squares: vec![GOAL],
+            }),
+            _ => Err("words do not tell which of two equal things is meant".into()),
         }
     }
 }

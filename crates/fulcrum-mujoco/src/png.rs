@@ -104,6 +104,24 @@ pub struct RgbCanvas<'a> {
 }
 
 impl<'a> RgbCanvas<'a> {
+    /// A dot at the marked point with its text in a box above it.
+    pub fn draw_badge(&mut self, u: i32, v: i32, badge: &str, accent: [u8; 3]) {
+        const WHITE: [u8; 3] = [255, 255, 255];
+        self.draw_disc(u, v, 4, WHITE);
+        self.draw_disc(u, v, 2, accent);
+        let by = (v - 22).max(12);
+        for y in (by + 8)..=(v - 4) {
+            self.set_px(u - 1, y, WHITE);
+            self.set_px(u + 1, y, WHITE);
+            self.set_px(u, y, accent);
+        }
+        let box_w = (badge.len() as i32) * 6 + 8;
+        let bx0 = (u - box_w / 2).clamp(2, (self.width - box_w - 2).max(2));
+        self.fill_rect(bx0, by - 7, bx0 + box_w, by + 7, WHITE);
+        self.stroke_rect(bx0, by - 7, bx0 + box_w, by + 7, accent);
+        self.draw_text(bx0 + 4, by - 3, badge, accent);
+    }
+
     pub fn set_px(&mut self, x: i32, y: i32, c: [u8; 3]) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;

@@ -101,7 +101,10 @@ fn attempt(
     solver: &dyn Solver,
     record: Option<&PathBuf>,
 ) -> Result<(Verdict, Report), String> {
-    let episode = job.task.build(job.seed, job.cell.disturbed);
+    let mut episode = job.task.build(job.seed, job.cell.disturbed);
+    if solver.needs_words() {
+        episode.speak(job.task)?;
+    }
     let realism = job.realism();
     let mut world = World::new(&episode, &realism, job.seed)?;
     let stem = record.map(|d| {

@@ -58,6 +58,15 @@ fn tongues(scene: &mut Scene, name: &str, gap: f64, reach: f64, z: f64, half_y: 
 }
 const TONGUE_R: f64 = 0.004;
 
+/// A painted black square: only a picture shows it, nothing can touch it.
+pub fn mark_on_table(scene: &mut Scene, [x, y]: [f64; 2]) {
+    writeln!(
+        scene.parts.bodies,
+        r#"<geom type="box" pos="{x} {y} 0.0002" size="0.03 0.03 0.0002" contype="0" conaffinity="0" rgba="0.02 0.02 0.02 1"/>"#
+    )
+    .expect("string");
+}
+
 /// Things lying on others in a box count as inside up to this far above its walls.
 const PILE_M: f64 = 0.06;
 
@@ -287,4 +296,19 @@ pub fn household(kind: usize) -> Item {
         Item::new(Box, [0.018, 0.018, 0.040], 0.12, [0.35, 0.80, 0.85]),
     ];
     ITEMS[kind % ITEMS.len()]
+}
+
+/// What a person calls the things of `household`.
+pub fn household_name(kind: usize) -> &'static str {
+    const NAMES: [&str; 8] = [
+        "red cube",
+        "blue can",
+        "orange ball",
+        "yellow bar",
+        "green rod",
+        "flat purple block",
+        "flat brown disc",
+        "tall light-blue block",
+    ];
+    NAMES[kind % NAMES.len()]
 }

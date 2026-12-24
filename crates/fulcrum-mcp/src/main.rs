@@ -3,7 +3,6 @@
 mod bimanual;
 mod capture;
 mod jobs;
-mod png;
 mod predicates;
 mod shm_client;
 mod tools;

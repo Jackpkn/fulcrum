@@ -5,7 +5,7 @@ use crate::fixtures::household;
 use crate::goal::{Area, Goal, Milestone};
 use crate::rng::Rng;
 use crate::scene::{Scene, body};
-use crate::task::{Episode, Order, Pointed, Request, Task, To};
+use crate::task::{Episode, Order, Pointed, Request, Task, To, Words};
 use fulcrum_types::CommandOp;
 
 pub struct Single;
@@ -48,5 +48,12 @@ impl Task for Single {
             },
             limit_s: 60.0,
         }
+    }
+
+    fn in_words(&self, ep: &Episode) -> Result<Words, String> {
+        Ok(Words {
+            goal: "Put the red cube on the black square.".into(),
+            squares: ep.request.spots(),
+        })
     }
 }

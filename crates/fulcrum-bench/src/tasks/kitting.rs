@@ -5,7 +5,7 @@ use crate::fixtures::open_box;
 use crate::goal::{Area, Goal, Milestone};
 use crate::rng::Rng;
 use crate::scene::{Item, Scene, body};
-use crate::task::{Episode, Order, Pointed, Request, Task, To};
+use crate::task::{Episode, Order, Pointed, Request, Task, To, Words};
 use fulcrum_mujoco::ObjectShape;
 use fulcrum_types::CommandOp;
 
@@ -145,5 +145,9 @@ impl Task for Kitting {
             },
             limit_s: 600.0,
         }
+    }
+
+    fn in_words(&self, _: &Episode) -> Result<Words, String> {
+        Err("which thing goes to which place is not said".into())
     }
 }

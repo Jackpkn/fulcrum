@@ -8,7 +8,7 @@ use crate::task::{Episode, Request};
 use fulcrum_control::fabric::GeometricFabricController;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
 use fulcrum_memory::WorldMemory;
-use fulcrum_mujoco::{MujocoBackend, PerceptionMode};
+use fulcrum_mujoco::{MujocoBackend, PerceptionMode, Photo};
 use fulcrum_simd::{CapsuleSetSoA, PointCloudSoA};
 use fulcrum_types::RobotSpec;
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
@@ -64,6 +64,8 @@ pub trait Workcell: RobotBackend {
     /// Joint targets (rad) and gripper opening (m) of the second arm.
     fn move_second_arm(&mut self, q: [f64; 7], opening_m: f64) -> Result<(), String>;
     fn second_arm_joints(&self) -> Option<[f64; 7]>;
+    /// Colour picture (width, height) of a fixed camera.
+    fn photo(&self, camera: &str, size: [usize; 2]) -> Result<Photo, String>;
 }
 
 pub struct World {
@@ -367,6 +369,9 @@ impl Workcell for World {
     fn second_arm_joints(&self) -> Option<[f64; 7]> {
         let joint = |i: usize| self.mj.joint_qpos(&format!("h_joint{}", i + 1));
         self.has_second_arm.then(|| std::array::from_fn(joint))
+    }
+    fn photo(&self, camera: &str, [w, h]: [usize; 2]) -> Result<Photo, String> {
+        self.mj.photo(camera, w, h)
     }
 }
 

@@ -14,7 +14,7 @@ pub(crate) const CAREFUL_M_S: f64 = 0.08;
 /// Ways round tried in one motion.
 pub(crate) const MOST_DETOURS: usize = 2;
 /// One look, and how many of them at most.
-const LOOK_S: f64 = 0.1;
+pub(crate) const LOOK_S: f64 = 0.1;
 const MOST_LOOKS: usize = 8;
 
 impl SkillContext<'_> {
@@ -79,12 +79,18 @@ impl SkillContext<'_> {
 
     /// Hold still for a moment and take in the new pictures.
     pub(crate) fn look(&mut self, backend: &mut dyn RobotBackend) {
+        let q_hold = backend.state().q;
+        self.look_from(backend, &q_hold);
+    }
+
+    /// Hold the arm at `q_hold` for a moment and take in the new pictures.
+    pub(crate) fn look_from(&mut self, backend: &mut dyn RobotBackend, q_hold: &[f64]) {
         let jaw = match self.held {
             Some(h) => h.grip_cmd_width_m,
             None => backend.state().jaw_width_m,
         };
         let steps = (LOOK_S / self.cfg.robot.control_dt_s) as usize;
-        self.settle_gripper(backend, jaw, steps, steps, false);
+        self.settle_gripper_at(backend, q_hold, jaw, steps, steps, false);
         self.sync_held_slot_pose(backend);
         backend.perceive_into_memory(self.mem, self.cloud_scratch);
         self.claim_payload_voxels(backend);
