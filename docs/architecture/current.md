@@ -1,6 +1,71 @@
 # Current experiment
 
-## Hold: tried, no proven gain · branch physics/hold-tries
+## Hold: who is who, and honest claims · 3bcca4f
+
+Failure: on the belt the robot lost or mixed up things that look alike, and twice believed a goal was reached that was not. Owner:
+memory (identity, places) and the step check in control. Merged by a rule fixed beforehand: at least 4 more finished runs on at least
+39 matched practice runs, and no more false claims. Then both programs were scored once on unused seeds 501-505, 320x240 colour cameras.
+Finished runs out of 5, and mean share of the goals reached:
+
+| Task | Clean, 9c8ac5e | Clean, 3bcca4f | Messy, 9c8ac5e | Messy, 3bcca4f |
+|---|---:|---:|---:|---:|
+| Control: one cube | 5 (100%) | 5 (100%) | 5 (100%) | 5 (100%) |
+| Plug into socket | 5 (100%) | 5 (100%) | 5 (100%) | 5 (100%) |
+| One thing from a bin | 2 (40%) | 2 (40%) | 1 (20%) | 1 (20%) |
+| Moving belt, sort four | 3 (75%) | **5 (100%)** | 2 (65%) | **4 (90%)** |
+| All 20 | 15 (79%) | 17 (85%) | 13 (71%) | 15 (78%) |
+| Wrongly claimed done | 0 | 0 | 0 | 0 |
+| Simulated / wall seconds per run | 25 / 79 | 16 / 44 | 18 / 62 | 17 / 56 |
+
+**The belt rises from 5 to 9 of 10, all together from 28 to 32 of 40. Nothing else changed.** Four belt runs were gained (504 and 505, clean
+and messy), none lost. The plug had no room to improve on these seeds. Rows in `docs/validation/bench_v4/scores.csv`.
+
+Practice before the merge, finished runs, 9c8ac5e against the merged program, no false claims in either:
+
+| Runs | Before | Now |
+|---|---:|---:|
+| 39 used while working (115-118 all four tasks, 121-124 plug and belt) | 22 | 26 |
+| 12 not used while working (125-130 plug and belt, messy) | 6 | 10 |
+
+The 39 runs were scored with three versions (all 26). The first two were not merged: a review found that a thing of another colour could pass as the
+lost one, and the two-arm suite found that a thing lost for seconds took the cluster of its twin. The last version repeated all 51 runs.
+
+Causes, each proven in a recording or trace:
+
+- Belt 116, false claim: the block's place stood still in memory while the belt moved it on, so it was lost. Then a grey piece of the box wall was
+  taken for the red block, since nothing else seemed left. After a force fault the step check trusted that belief. The hand had never held the block.
+  (The earlier note that the hand had not closed for 13 s was wrong: it closed once, empty, about 7 s before.)
+- Plug 121, false claim: the plug fell over and was carried lying. Its size kept the old height, so lying across the socket looked like
+  27 mm deep and upright.
+- Two equal blocks with only belt between them were one body in about two of three pictures.
+- Plug 124, grip judged too early: the hand was read after 160 ms while its jaws still closed from 35 to 28 mm, so a good grip counted as a slip.
+
+What changed, for all tasks alike:
+
+- `tracker/assign.rs`: each known thing gets one cluster or none, one to one, with the least total cost of place, size and colour. Without a clear
+  lead it stays undecided. This replaces the local, global, twin and left-over rules; `standers` stays as evidence of what is another thing.
+- `settled.rs`: things out of view move on at their last seen speed, at most 4 s and 12 cm; their last seen place stays an obstacle while they are hidden.
+  A toppled thing is measured anew. `skirt.rs`: things joined only by a strip of support are separate.
+- `task.rs`: after a failed skill a step counts only if the hand put the thing there or the cameras showed that very thing whole.
+- `closing.rs`: jaws are read when they have come to rest.
+
+Tried and removed: counting a can as gone when only the walls of its box show at its place. It lost cans that lay in the box.
+
+Regressions at the merged program: 318 tests pass, 2 ignored (the long task and one in memory). Safety shield and collision checks were not changed.
+
+Open:
+
+- Belt: placing the last thing beside others in a small box stops on clearance (most of the remaining practice failures). On 501 messy a can fell
+  over in its box and both programs then stopped at the start of the third step; not traced.
+- Bin: 3 of 10. The open fingers do not fit between the things. Untouched by this work.
+- A released thing whose place is hidden by its box can still be believed inside. An intermediate version claimed one such belt run wrongly (123);
+  the merged one finishes it, but the cause is not removed.
+- A person who throws something into the held plug (118 with surprise) still ends the run.
+- Simulation only, five seeds per cell, the request stands in for the VLM.
+
+Next: "move while touching" for the bin and for tight boxes. Develop on 101-130; seeds 501-505 are used now.
+
+## Hold: first tries, not merged then · physics/hold-tries at 1ce1963
 
 Order agreed with the user on 23 December: physics brain (done, below), five shared moves, VLM, mixed messy tasks with surprises.
 "Hold" is the first shared move. On `physics/bench` only its test was added; the code changes are kept on `physics/hold-tries`.
@@ -25,11 +90,7 @@ Not scored on new seeds, because practice showed no clear gain. Causes found, ea
 - Seeing nothing was taken as proof, both that a plug is in and that it is not, while the hand hid it.
 - Bin: in 6 of 8 practice runs the open fingers do not fit between the things, so better holding cannot help there.
 
-Open: both last false claims. Plug 121 was 11 mm short of fully in. On belt 116 with a surprise the robot believed a block in its box
-although the hand had not closed for 13 s; not traced.
-
-Next: decide identity from the whole scene at once instead of thing by thing, and never claim a move the hand did not make. Then "move
-while touching" for the bin. Develop on 101-130. Seeds 501-505 are unused.
+Both false claims were traced and fixed afterwards, see above.
 
 ## Beliefs instead of the last picture · 9c8ac5e
 
