@@ -1,6 +1,71 @@
 # Current experiment
 
-## Move while touching: better, not merged yet · physics/touch-move at 4092fcc
+## What the fingers sweep while they close: the press is gone, the rule is not met · physics/touch-move at d323b6d
+
+Failure: the round below had two presses above 32 N, bin 111 and belt 106. Owner: grasp check and closing in control, names in memory. **Not merged.**
+The fresh runs on 131-136 were not started, because practice failed first. Those seeds and 601-605 are unused.
+
+Both presses had one cause, measured on the recordings. The right finger came down outside the wall and closed on it from there: in bin 111 on the top edge
+(75.0 s, 60 N), on belt 106 on the outer face 11 mm below the rim (46.3 s, 32.7 N). The wall stood so close to the thing that its points bore the
+thing's name, so it counted as allowed contact. The force came from impact: a jaw holds with 13 N and moved at 0.4 m/s.
+
+39 matched practice runs. Stand-in, scenes and meter are those of f5a2e50, so the rows of 3bcca4f stay valid:
+
+| Task | 3bcca4f | 4092fcc | 56bfccf | d323b6d |
+|---|---:|---:|---:|---:|
+| Control: one cube | 8 of 8 | 8 of 8 | 8 of 8 | 8 of 8 |
+| Plug into socket | 11 of 12 | 11 of 12 | 10 of 12 | 10 of 12 |
+| One thing from a bin | 1 of 8 | 6 of 8 | 5 of 8 | 4 of 8 |
+| Moving belt, sort four | 7 of 11 | 8 of 11 | 5 of 11 | 7 of 11 |
+| All 39 | 27 | **33** | 28 | **29** |
+| Wrongly claimed done | 0 | 0 | 1 | **2** |
+
+| Condition, d323b6d | Result |
+|---|---|
+| At least 4 more of the 39 finished | **not met**: +2 |
+| False claims not higher | **not met**: 2 against 0, and one more on the 12 seen runs |
+| No press above 32 N in the 39 | **not met**: 37 N on the stand of plug 117. Socket and the person in plug 118 left out |
+| Fresh 12 | not run |
+
+The 12 runs that were fresh last time, now practice: 8 of 12 (3bcca4f 7, 4092fcc 8). Largest press 19 N. Bin 111 finishes with 4 N instead of 60, belt 106 presses
+14 N instead of 32.7. One false claim, on belt 104. This says that the named cause is fixed, not that the program is better.
+
+One belt run of d323b6d (116 with surprise) was stopped by hand after 353 simulated seconds and counts as failed. The robot kept trying to set a can down
+and never finished. The benchmark has no limit inside one command.
+
+Changed:
+
+- `closing_room.rs`: the space both pads sweep must be free of measured points, camera error taken off. Otherwise another grip is taken.
+- `wrong_name.rs`: points with the name of the thing that go on where it ends are a wall.
+- `closing.rs`: the jaws move at 0.25 m/s. The hand stands firm and gives way only sideways. A wall put there at the last moment gets 12 N in the closing, but
+  31 N later if block and wall were gripped together and lifted.
+- A thing lost during the pick-up that lies at its goal stays there. Six moments of loss are tested; the old code took 8.4 s, now 2 to 3 s.
+- d323b6d: the hand moves along with a thing on the belt. In 56bfccf it stood still, and the slower jaws closed behind a can three times in a row.
+
+Causes of what is left, measured:
+
+- False claim, plug 121, both builds: the plug was caught in its stand and slid 2 cm in the fingers, then fell over. It was picked up lying on its side, and
+  the robot took that as its upright size. Lying on the socket it then looked 22 mm deep inside. The check for a lying thing uses the same wrong size.
+- False claim, bin 116 with surprise: the thing was put down correctly at 12.5 s and a person took it away at 13.5 s. The robot claimed success at 14.6 s.
+  It accepts a thing that it saw a short while ago, without seeing it in the last picture.
+- False claim, belt 104: a can fell beside the box at 38 s. The robot went on to grip at the box, where an identical can lay. Probably the name moved to that one;
+  the memory was not recorded, so this is not proven.
+- 37 N, plug 117: the stand is as wide as the plug and ends 4 mm above the finger tips. The hand gave way to one side and both fingers closed on the stand.
+- Belt 115 lost its first can at the box wall in both of its runs. The can meets the same wall at the same place in 4092fcc, and falls in there.
+
+How much of the drop from 33 to 29 is chance is not known: many runs hang on a millimetre, and 4092fcc had been tuned on these 39. Two of the
+three false claims come from checks that this round did not touch.
+
+Times: the 38 finished runs of d323b6d took 1079 simulated and 4881 wall seconds, 28 and 128 per run; 3bcca4f took 22 simulated seconds per run. Other
+programs loaded the machine, so wall times do not compare.
+
+Checks: 360 tests pass, 2 ignored. No separate reviewer. Film, old above, new below, practice runs only: `videos/physics/closing_fingers_old_vs_new.mp4`
+(bin 111; belt 106 and 104; plug 121), local and not in git. Rows: `docs/validation/touch_practice/runs.csv`.
+
+Next: judge depth and upright size from the size known before the first grip; claim only what the last picture shows; a time limit for setting things down.
+Then the 39 again, and only then 131-136.
+
+## Move while touching, second round: better, not merged · physics/touch-move at 4092fcc
 
 Failure: in a bin or a part-filled box the robot refused grasps and places because the usual 16 mm to everything cannot be kept there. Owner:
 grasp choice, the way down and the collision scope in control. **Not merged into `physics/bench`**: the rule fixed beforehand allows no press above
@@ -72,15 +137,12 @@ reviewed the code and fixed two serious findings (the contact mode stayed open a
 
 Open:
 
-- The closing fingers are not checked against walls. This blocks the merge.
 - Bin 128 still fails, now with 28 N at most: two stacked things are taken for one, in colours that differ.
 - Bin 117: the wanted thing is not told apart from its neighbours, and the run ends at once with "cannot see".
 - Worse than before: belt runs take longer, 63 s against 45 s on average. A thing that stops too high is not let go but tried again slowly.
-- A thing lost while it is being picked up is gripped again even if it lies at its goal: picking knows of no goal.
 - "Compare with what was felt" is still simple: a place that was hit is ruled out. The direction of the push is not used.
 
-Next: check what the fingers sweep over while they close, in the usual and in the touch mode. Then the 39 again, and 12 new fresh seeds: bin 107-112
-and belt 101-106 count as seen now. If that passes, merge and score both programs once on 601-605.
+Followed up in the section above.
 
 ## Hold: who is who, and honest claims · 3bcca4f
 

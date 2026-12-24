@@ -203,3 +203,93 @@ fresh 12,4092fcc,conveyor,messy,105,1,1.0,1,47.8,14.9,obj_block_box
 fresh 12,4092fcc,conveyor,messy,103,0,0.75,0,93.7,19.1,obj_can_box
 fresh 12,4092fcc,conveyor,messy,101,1,1.0,1,105.5,14.8,obj_can_box
 fresh 12,4092fcc,conveyor,messy,106,0,0.25,0,78.0,32.7,obj_block_box
+matched 39 third time,56bfccf,single_control,messy,115,1,1.0,1,8.6,4.5,obj_cube
+matched 39 third time,56bfccf,single_control,messy+surprise,115,1,1.0,1,13.7,4.8,obj_cube
+matched 39 third time,56bfccf,plug,messy,115,1,1.0,1,15.8,55.7,obj_socket
+matched 39 third time,56bfccf,bin,messy,115,1,1.0,1,8.3,4.3,obj_bin
+matched 39 third time,56bfccf,single_control,messy,116,1,1.0,1,8.5,3.0,obj_cube
+matched 39 third time,56bfccf,plug,messy+surprise,115,1,1.0,1,28.9,48.2,obj_socket
+matched 39 third time,56bfccf,bin,messy+surprise,115,0,0.0,0,10.6,4.3,obj_bin
+matched 39 third time,56bfccf,single_control,messy+surprise,116,1,1.0,1,14.5,2.2,obj_cube
+matched 39 third time,56bfccf,plug,messy,116,1,1.0,1,16.4,53.1,obj_socket
+matched 39 third time,56bfccf,single_control,messy,117,1,1.0,1,8.0,3.8,obj_cube
+matched 39 third time,56bfccf,plug,messy+surprise,116,1,1.0,1,23.8,56.2,obj_socket
+matched 39 third time,56bfccf,bin,messy,116,1,1.0,1,14.1,13.0,obj_wanted
+matched 39 third time,56bfccf,single_control,messy+surprise,117,1,1.0,1,10.0,3.8,obj_cube
+matched 39 third time,56bfccf,bin,messy+surprise,116,1,1.0,1,14.1,13.0,obj_wanted
+matched 39 third time,56bfccf,bin,messy,117,0,0.0,0,1.8,0.0,
+matched 39 third time,56bfccf,bin,messy+surprise,117,0,0.0,0,1.8,0.0,
+matched 39 third time,56bfccf,single_control,messy,118,1,1.0,1,7.6,3.7,obj_cube
+matched 39 third time,56bfccf,single_control,messy+surprise,118,1,1.0,1,8.2,3.7,obj_cube
+matched 39 third time,56bfccf,plug,messy,117,1,1.0,1,18.3,21.6,obj_socket
+matched 39 third time,56bfccf,plug,messy+surprise,118,0,0.0,0,8.0,140.4,obj_clutter_0
+matched 39 third time,56bfccf,plug,messy+surprise,117,1,1.0,1,39.4,46.1,obj_socket
+matched 39 third time,56bfccf,bin,messy,118,1,1.0,1,16.2,1.9,obj_wanted
+matched 39 third time,56bfccf,plug,messy,118,1,1.0,1,31.8,859.2,obj_plug
+matched 39 third time,56bfccf,bin,messy+surprise,118,1,1.0,1,16.2,1.9,obj_wanted
+matched 39 third time,56bfccf,conveyor,messy,118,1,1.0,1,40.3,4.2,obj_can_2
+matched 39 third time,56bfccf,conveyor,messy,117,1,1.0,1,50.1,6.3,belt
+matched 39 third time,56bfccf,conveyor,messy,116,0,0.75,0,77.4,10.9,obj_block_0
+matched 39 third time,56bfccf,conveyor,messy,115,0,0.5,0,98.4,16.3,obj_can_box
+matched 39 third time,56bfccf,conveyor,messy+surprise,117,0,0.5,0,51.0,111.0,obj_can_2
+matched 39 third time,56bfccf,conveyor,messy+surprise,115,0,0.75,0,49.8,16.3,obj_can_box
+matched 39 third time,56bfccf,conveyor,messy+surprise,116,0,0.75,0,72.5,8.4,obj_block_box
+matched 39 third time,56bfccf,plug,messy,122,1,1.0,1,16.7,21.6,obj_socket
+matched 39 third time,56bfccf,plug,messy,121,0,0.0,1,41.0,71.3,obj_socket
+matched 39 third time,56bfccf,plug,messy,123,1,1.0,1,17.2,34.0,obj_socket
+matched 39 third time,56bfccf,conveyor,messy,121,1,1.0,1,53.0,12.7,obj_block_box
+matched 39 third time,56bfccf,plug,messy,124,1,1.0,1,14.1,51.0,obj_socket
+matched 39 third time,56bfccf,conveyor,messy,123,1,1.0,1,58.4,12.3,obj_block_box
+matched 39 third time,56bfccf,conveyor,messy,124,1,1.0,1,40.6,7.3,obj_can_box
+matched 39 third time,56bfccf,conveyor,messy,122,0,0.75,0,110.9,19.6,obj_can_box
+matched 39 third time,d323b6d,single_control,messy,115,1,1.0,1,8.6,4.8,obj_cube
+matched 39 third time,d323b6d,single_control,messy+surprise,115,1,1.0,1,13.8,5.0,obj_cube
+matched 39 third time,d323b6d,plug,messy,115,1,1.0,1,16.5,53.8,obj_socket
+matched 39 third time,d323b6d,bin,messy,115,1,1.0,1,8.6,5.5,obj_bin
+matched 39 third time,d323b6d,single_control,messy,116,1,1.0,1,8.3,3.1,obj_cube
+matched 39 third time,d323b6d,plug,messy+surprise,115,1,1.0,1,30.6,48.7,obj_socket
+matched 39 third time,d323b6d,bin,messy+surprise,115,0,0.0,0,10.8,5.5,obj_bin
+matched 39 third time,d323b6d,single_control,messy+surprise,116,1,1.0,1,14.5,2.2,obj_cube
+matched 39 third time,d323b6d,plug,messy,116,1,1.0,1,16.5,53.0,obj_socket
+matched 39 third time,d323b6d,single_control,messy,117,1,1.0,1,8.0,4.1,obj_cube
+matched 39 third time,d323b6d,plug,messy+surprise,116,1,1.0,1,23.5,54.2,obj_socket
+matched 39 third time,d323b6d,bin,messy,116,1,1.0,1,15.8,10.8,obj_wanted
+matched 39 third time,d323b6d,single_control,messy+surprise,117,1,1.0,1,10.0,3.7,obj_cube
+matched 39 third time,d323b6d,bin,messy+surprise,116,0,0.0,1,15.8,10.8,obj_wanted
+matched 39 third time,d323b6d,bin,messy,117,0,0.0,0,1.8,0.0,
+matched 39 third time,d323b6d,bin,messy+surprise,117,0,0.0,0,1.8,0.0,
+matched 39 third time,d323b6d,single_control,messy,118,1,1.0,1,7.6,4.0,obj_cube
+matched 39 third time,d323b6d,single_control,messy+surprise,118,1,1.0,1,8.2,5.2,obj_cube
+matched 39 third time,d323b6d,plug,messy,117,1,1.0,1,18.3,37.3,obj_stand
+matched 39 third time,d323b6d,plug,messy+surprise,118,0,0.0,0,8.0,145.0,obj_clutter_0
+matched 39 third time,d323b6d,plug,messy+surprise,117,1,1.0,1,32.9,72.5,obj_socket
+matched 39 third time,d323b6d,bin,messy,118,1,1.0,1,16.7,3.0,obj_bin
+matched 39 third time,d323b6d,plug,messy,118,1,1.0,1,31.6,45.6,obj_socket
+matched 39 third time,d323b6d,bin,messy+surprise,118,1,1.0,1,16.7,3.0,obj_bin
+matched 39 third time,d323b6d,conveyor,messy+surprise,115,0,0.25,0,49.4,15.6,obj_can_box
+matched 39 third time,d323b6d,conveyor,messy,116,1,1.0,1,90.0,22.1,belt
+matched 39 third time,d323b6d,conveyor,messy,115,0,0.25,0,113.6,25.2,obj_can_0
+matched 39 third time,d323b6d,conveyor,messy,117,1,1.0,1,63.4,15.3,obj_can_box
+matched 39 third time,d323b6d,conveyor,messy+surprise,117,1,1.0,1,41.9,11.2,obj_block_box
+matched 39 third time,d323b6d,conveyor,messy,118,1,1.0,1,53.9,6.0,obj_can_box
+matched 39 third time,d323b6d,plug,messy,122,1,1.0,1,16.9,21.1,obj_socket
+matched 39 third time,d323b6d,plug,messy,121,0,0.0,1,36.9,54.3,obj_socket
+matched 39 third time,d323b6d,conveyor,messy,121,1,1.0,1,31.0,11.6,obj_block_box
+matched 39 third time,d323b6d,plug,messy,123,1,1.0,1,17.3,33.8,obj_socket
+matched 39 third time,d323b6d,plug,messy,124,1,1.0,1,13.9,57.0,obj_socket
+matched 39 third time,d323b6d,conveyor,messy,124,1,1.0,1,40.6,7.4,obj_can_box
+matched 39 third time,d323b6d,conveyor,messy,122,0,0.5,0,84.2,19.4,obj_can_box
+matched 39 third time,d323b6d,conveyor,messy,123,1,1.0,1,80.5,16.4,obj_can_box
+matched 39 third time,d323b6d stopped by hand,conveyor,messy+surprise,116,0,,0,353,,
+fresh 12 again as practice,d323b6d,bin,messy,107,0,0.0,0,1.8,0.0,
+fresh 12 again as practice,d323b6d,bin,messy,109,1,1.0,1,9.5,4.0,obj_wanted
+fresh 12 again as practice,d323b6d,bin,messy,110,1,1.0,1,9.2,3.6,obj_wanted
+fresh 12 again as practice,d323b6d,bin,messy,108,1,1.0,1,10.6,19.0,obj_clutter_0
+fresh 12 again as practice,d323b6d,bin,messy,111,1,1.0,1,15.1,4.2,obj_wanted
+fresh 12 again as practice,d323b6d,bin,messy,112,1,1.0,1,8.5,4.0,obj_wanted
+fresh 12 again as practice,d323b6d,conveyor,messy,103,1,1.0,1,31.5,18.3,obj_can_box
+fresh 12 again as practice,d323b6d,conveyor,messy,102,1,1.0,1,46.7,4.5,obj_can_2
+fresh 12 again as practice,d323b6d,conveyor,messy,104,0,0.75,1,49.2,7.8,obj_block_box
+fresh 12 again as practice,d323b6d,conveyor,messy,105,1,1.0,1,51.5,13.7,obj_can_box
+fresh 12 again as practice,d323b6d,conveyor,messy,101,0,0.75,0,76.9,16.9,obj_block_box
+fresh 12 again as practice,d323b6d,conveyor,messy,106,0,0.75,0,86.7,13.7,obj_block_box
