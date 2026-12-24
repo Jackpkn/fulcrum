@@ -10,9 +10,10 @@ use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{CommandOp, CommandPacket, ObjectKey};
 use serde::Serialize;
 
-/// Somebody points at the middle of a thing. The place may lie this far outside of what is seen of it, but not
-/// farther: then it is a neighbour.
+/// Somebody points at the middle of a thing. What is seen of it may have its middle this far away, and farther by this
+/// share of its half length, since a part may be hidden. Farther off it is a neighbour, or several things in one.
 const POINT_TOL_M: f64 = 0.012;
+const POINT_SHARE: f64 = 0.25;
 /// Pictures taken before a thing that was pointed at counts as not there.
 const LOOKS: usize = 6;
 const RUN_SEED: u64 = 7;
@@ -76,9 +77,9 @@ struct Seen {
 }
 
 impl Seen {
-    /// Whether the pointed-at place lies on this thing.
+    /// Whether the pointed-at place is the middle of this thing.
     fn is_at(&self, p: [f64; 2]) -> bool {
-        gap(self.at, p) <= self.half[0].max(self.half[1]) + POINT_TOL_M
+        gap(self.at, p) <= POINT_SHARE * self.half[0].max(self.half[1]) + POINT_TOL_M
     }
 
     /// Wider than an open hand: for a thing that is to be carried this is it together with a neighbour, and what is
@@ -324,5 +325,12 @@ mod tests {
         };
         assert!(can.is_at([0.552, 0.110]), "pointed at it, a little off");
         assert!(!can.is_at([0.554, 0.061]), "pointed at what lies beside it");
+        // A cube seen as one with the ball beside it: the hand once brought the ball.
+        let both = Seen {
+            at: [0.4966, 0.0240],
+            half: [0.060, 0.032, 0.028],
+            ..can
+        };
+        assert!(!both.is_at([0.469, 0.042]), "pointed at one end of it");
     }
 }
