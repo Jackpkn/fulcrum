@@ -95,7 +95,7 @@ pub(crate) fn lower(
     held: &HeldVolume,
     contact: &[ObjectKey],
 ) -> Result<(), SafetyFault> {
-    let (path, _) = ctx.plan_verified_to_pose(backend, to, rot, held.key, contact)?;
+    let path = ctx.plan_down(backend, to, rot, held.key, contact)?;
     let force_limit = ctx.cfg.safety.default_force_limit_n;
     let jaw = held.grip_cmd_width_m;
     ctx.execute_verified_path(backend, &path, jaw, contact, None, true, force_limit)?;
@@ -247,7 +247,7 @@ fn place_turned(
         })
         .or_else(|f| match f.kind {
             FaultKind::Cancelled => Err(f),
-            _ => ctx.retreat_up(backend, &excluded),
+            _ => ctx.back_out(backend, &excluded),
         });
     ctx.trace
         .push_stage("place_retract", t_ret.elapsed().as_micros() as u64, 0);

@@ -6,14 +6,14 @@
 //! of the robot may come is decided in `swept::TouchZone`.
 
 use crate::backend::RobotBackend;
-use crate::planner::IkQuery;
+use crate::planner::{IkQuery, rotation_error_vec};
 use crate::skills::grasp_choice::{Grasp, held_part, seen_holds};
 use crate::skills::pick::{GraspPose, object_grasp_yaw_rad, plan_grasp_pose, roomier_half_turn};
 use crate::skills::place::lower;
 use crate::skills::{SkillContext, rotate_around_axis};
 use crate::swept::{HeldVolume, ObstacleSet, TouchZone};
-use fulcrum_types::{FaultKind, GraspMode, ObjectKey, ObjectSlot, SafetyFault};
-use nalgebra::{Matrix3, Vector3};
+use fulcrum_types::{FaultKind, GraspMode, MotionConfig, ObjectKey, ObjectSlot, SafetyFault};
+use nalgebra::{Matrix3, Rotation3, Vector3};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 /// Speed of a motion that may touch (m/s): with no room to spare, and with `EASY_ROOM_M` of it. The arm is heavy, so
@@ -23,8 +23,27 @@ const EASY_M_S: f64 = 0.05;
 const EASY_ROOM_M: f64 = 0.007;
 /// The force at which such a motion stops (N).
 const TOUCH_FORCE_N: f64 = 8.0;
+/// The force such a motion can use against weight and friction (N).
+const PUSH_N: f64 = 6.0;
 /// How far around the goal things may be touched: the hand's housing reaches this far (m).
 const ZONE_M: f32 = 0.16;
+/// The hand leaves such a place in steps of this height (m), and this many of them at most.
+const RISE_M: f64 = 0.03;
+const MOST_RISES: usize = 5;
+/// A straight way may end this far beside its goal (m), less than the camera's error: at the edge of what is allowed
+/// a hair decides.
+const NUDGES_M: [[f64; 2]; 5] = [
+    [0.0, 0.0],
+    [0.0015, 0.0],
+    [-0.0015, 0.0],
+    [0.0, 0.0015],
+    [0.0, -0.0015],
+];
+/// Points of a straight way are this close (m).
+const STRAIGHT_STEP_M: f64 = 0.01;
+/// Only fingers go between things, and that far up they are out. Before, the map does not count: the hand hides what
+/// stands beside it.
+const LEAST_RISES: usize = 2;
 /// Places tried in one pick before giving up.
 pub(crate) const TOUCH_TRIES: usize = 3;
 /// More room than this over the least one is not worth a worse grasp (m).
@@ -68,9 +87,24 @@ pub(crate) fn zone_of(slot: &ObjectSlot) -> TouchZone {
     }
 }
 
-fn speed_with(room_m: f32) -> f64 {
-    let ease = (f64::from(room_m) / EASY_ROOM_M).clamp(0.0, 1.0);
+/// `room_m` counts from the closest that is allowed, which is a camera error (`blur_m`) inside of what was seen. The
+/// thing may also stand a camera error nearer than it was seen. Only what is left after both is certainly free.
+fn speed_with(room_m: f32, blur_m: f32) -> f64 {
+    let free_m = f64::from(room_m - 2.0 * blur_m);
+    let ease = (free_m / EASY_ROOM_M).clamp(0.0, 1.0);
     TIGHT_M_S + (EASY_M_S - TIGHT_M_S) * ease
+}
+
+/// Slow, but not weak. A hand that is held back pulls or pushes with its damping times its speed, so the damping grows
+/// as the speed shrinks. That stays below `TOUCH_FORCE_N`, at which the motion stops.
+pub(crate) fn firm(motion: MotionConfig) -> MotionConfig {
+    let speed = motion.fabric_max_speed_m_s.max(TIGHT_M_S);
+    let more = (PUSH_N / (speed * motion.fabric_kd_pos)).max(1.0);
+    MotionConfig {
+        fabric_kp_pos: motion.fabric_kp_pos * more,
+        fabric_kd_pos: motion.fabric_kd_pos * more,
+        ..motion
+    }
 }
 
 fn yaw_of(rot: &Matrix3<f64>) -> f64 {
@@ -100,10 +134,26 @@ pub(crate) fn tight_grasp(
 ) -> Option<Grasp> {
     let zone = zone_of(slot);
     let before = ctx.touch.replace(zone);
-    let mut tries = on_the_surface(ctx, slot, mode);
-    if tries.is_empty() {
-        tries = on_the_box(ctx, slot, mode, rot);
+    let on_surface = on_the_surface(ctx, slot, mode);
+    let mut best = roomiest(ctx, backend, slot, on_surface);
+    if best.is_none() {
+        let on_box = on_the_box(ctx, slot, mode, rot);
+        best = roomiest(ctx, backend, slot, on_box);
     }
+    ctx.touch = before;
+    best.map(|(room_m, g)| Grasp {
+        touch: Some(TouchZone { room_m, ..zone }),
+        ..g
+    })
+}
+
+/// The best of these grasps that has room and has not run into something yet, and its room.
+fn roomiest(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    slot: &ObjectSlot,
+    tries: Vec<Try>,
+) -> Option<(f32, Grasp)> {
     let scope_of = [slot.key];
     let obs = ObstacleSet::from_memory(ctx.mem, ctx.scope(&scope_of), ctx.held);
     let mut best: Option<(f32, f32, Grasp)> = None;
@@ -122,11 +172,7 @@ pub(crate) fn tight_grasp(
             best = Some((score, room, Grasp { pose, ..t.grasp }));
         }
     }
-    ctx.touch = before;
-    best.map(|(_, room_m, g)| Grasp {
-        touch: Some(TouchZone { room_m, ..zone }),
-        ..g
-    })
+    best.map(|(_, room_m, g)| (room_m, g))
 }
 
 fn on_the_surface(ctx: &mut SkillContext<'_>, slot: &ObjectSlot, mode: GraspMode) -> Vec<Try> {
@@ -342,6 +388,114 @@ impl SkillContext<'_> {
         found.is_ok()
     }
 
+    /// Leave the place where the open hand may touch: gently until the usual distances are kept again, then as usual.
+    /// The touch mode is over afterwards, whether it worked or not.
+    pub fn back_out(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        contact: &[ObjectKey],
+    ) -> Result<(), SafetyFault> {
+        if let Some(zone) = self.touch.take() {
+            self.rise_out_of(backend, zone, contact)?;
+        }
+        self.retreat_up(backend, contact)
+    }
+
+    fn rise_out_of(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        zone: TouchZone,
+        contact: &[ObjectKey],
+    ) -> Result<(), SafetyFault> {
+        for risen in 0..MOST_RISES {
+            if risen >= LEAST_RISES && self.keeps_distance(backend, contact) {
+                break;
+            }
+            let hand = backend.forward_kinematics(&backend.state().q);
+            let up = hand.ee_pos + Vector3::new(0.0, 0.0, RISE_M);
+            self.touch = Some(zone);
+            let risen = self.rise(backend, up, hand.ee_rot, contact);
+            self.touch = None;
+            risen?;
+        }
+        Ok(())
+    }
+
+    /// The way from where the hand is to `to`: straight in space, the turn spread over it. A straight line of joint
+    /// angles bows by up to a centimetre, which is more than there is room for.
+    pub fn plan_straight(
+        &mut self,
+        backend: &dyn RobotBackend,
+        to: Vector3<f64>,
+        rot: Matrix3<f64>,
+        contact: &[ObjectKey],
+    ) -> Result<Vec<Vec<f64>>, SafetyFault> {
+        let start = backend.state().q;
+        let from = backend.forward_kinematics(&start);
+        let turn = rotation_error_vec(&(rot * from.ee_rot.transpose()));
+        let steps = ((to - from.ee_pos).norm() / STRAIGHT_STEP_M)
+            .ceil()
+            .max(1.0) as usize;
+        let mut path = vec![start];
+        for k in 1..=steps {
+            let u = k as f64 / steps as f64;
+            let at = from.ee_pos + (to - from.ee_pos) * u;
+            let turned = *Rotation3::new(turn * u).matrix() * from.ee_rot;
+            let next =
+                self.planner
+                    .solve_minimal_motion_config(backend, &path[k - 1], at, turned)?;
+            path.push(next);
+        }
+        let scope = self.scope(contact);
+        self.verifier
+            .verify_path(backend, self.mem, &path, scope, self.held)?;
+        Ok(path)
+    }
+
+    /// The way down to a place: straight where there is no room, otherwise as usual.
+    pub(crate) fn plan_down(
+        &mut self,
+        backend: &dyn RobotBackend,
+        to: Vector3<f64>,
+        rot: Matrix3<f64>,
+        subject: ObjectKey,
+        contact: &[ObjectKey],
+    ) -> Result<Vec<Vec<f64>>, SafetyFault> {
+        if self.touch.is_some() {
+            for [x, y] in NUDGES_M {
+                let near = to + Vector3::new(x, y, 0.0);
+                if let Ok(path) = self.plan_straight(backend, near, rot, contact) {
+                    return Ok(path);
+                }
+            }
+        }
+        self.plan_verified_to_pose(backend, to, rot, subject, contact)
+            .map(|(path, _)| path)
+    }
+
+    /// Whether the arm, as it stands now, keeps every distance.
+    fn keeps_distance(&mut self, backend: &dyn RobotBackend, contact: &[ObjectKey]) -> bool {
+        let obs = ObstacleSet::from_memory(self.mem, self.scope(contact), self.held);
+        let q = backend.state().q;
+        self.verifier
+            .check_config(backend, &q, &obs, self.held, &self.cfg.spatial)
+            .is_ok()
+    }
+
+    fn rise(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        to: Vector3<f64>,
+        rot: Matrix3<f64>,
+        contact: &[ObjectKey],
+    ) -> Result<(), SafetyFault> {
+        let (path, _) = self.plan_verified_to_pose(backend, to, rot, ObjectKey::EMPTY, contact)?;
+        let open = self.cfg.robot.gripper_max_width_m;
+        let force = self.cfg.safety.default_force_limit_n;
+        self.execute_verified_path(backend, &path, open, contact, None, false, force)
+            .map(|_| ())
+    }
+
     /// Remember that the hand ran into something here.
     pub(crate) fn note_felt(&mut self, at: Vector3<f64>, rot: &Matrix3<f64>) {
         self.felt.push(Felt {
@@ -355,7 +509,10 @@ impl SkillContext<'_> {
         let Some(zone) = self.touch else {
             return (speed, force_n);
         };
-        let speed = speed.unwrap_or(f64::MAX).min(speed_with(zone.room_m));
+        let blur_m = self.mem.esdf.quantization_error_m();
+        let speed = speed
+            .unwrap_or(f64::MAX)
+            .min(speed_with(zone.room_m, blur_m));
         (Some(speed), force_n.min(TOUCH_FORCE_N))
     }
 }
@@ -366,9 +523,41 @@ mod tests {
 
     #[test]
     fn the_less_room_the_slower() {
-        assert_eq!(speed_with(-0.001), TIGHT_M_S);
-        assert_eq!(speed_with(0.030), EASY_M_S);
-        assert!(speed_with(0.002) < speed_with(0.005));
+        assert_eq!(speed_with(-0.001, 0.0), TIGHT_M_S);
+        assert_eq!(speed_with(0.030, 0.0035), EASY_M_S);
+        assert!(speed_with(0.002, 0.0) < speed_with(0.005, 0.0));
+    }
+
+    /// A finger came down on the wall of a bin with 61 N: 4.7 mm of room were counted, of which 1 mm was air.
+    #[test]
+    fn what_may_be_a_camera_error_is_not_room() {
+        assert_eq!(speed_with(0.0047, 0.0035), TIGHT_M_S);
+    }
+
+    #[test]
+    fn a_blocked_hand_never_pushes_with_the_force_at_which_it_stops() {
+        for speed in [0.001, TIGHT_M_S, 0.03, EASY_M_S] {
+            let usual = MotionConfig {
+                fabric_kp_pos: 950.0,
+                fabric_kd_pos: 125.0,
+                fabric_kp_rot: 65.0,
+                fabric_kd_rot: 13.0,
+                fabric_nullspace_gain: 6.0,
+                fabric_repulsion_gain: 18.0,
+                fabric_max_speed_m_s: speed,
+                rrt_max_iters: 1,
+                rrt_step_rad: 0.2,
+                rrt_shortcut_iters: 1,
+                ik_restarts: 1,
+                ik_rot_tol_rad: 0.06,
+            };
+            let m = firm(usual);
+            let push = m.fabric_kd_pos * speed;
+            assert!(push < TOUCH_FORCE_N, "{push} N at {speed} m/s");
+            assert!(speed < TIGHT_M_S || push >= PUSH_N - 1e-9);
+            let same = m.fabric_kp_pos / m.fabric_kd_pos - 950.0 / 125.0;
+            assert!(same.abs() < 1e-9, "it slows down as before");
+        }
     }
 
     #[test]

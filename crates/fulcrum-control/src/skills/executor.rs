@@ -8,6 +8,7 @@ use crate::planner::{IkQuery, rotation_error_vec};
 use crate::shield::{SafetyShield, ShieldAction};
 use crate::skills::SkillContext;
 use crate::skills::look_again::{CAREFUL_M_S, MOST_DETOURS};
+use crate::skills::touching::firm;
 use crate::swept::{HeldVolume, ObstacleSet, segment_motion_bound_m};
 use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, SafetyFault};
 use nalgebra::{Matrix3, Vector3};
@@ -199,8 +200,7 @@ impl<'a> SkillContext<'a> {
     /// Execute a verified C-space path with an optional speed cap for compliant contact motions
     /// (`push`, `pull`, `press`, `insert`).
     ///
-    /// Every torque passes through `SafetyShield`. A waypoint that stops converging for three
-    /// controller time constants or exceeds its finite motion-bound tick cap raises `MotionStalled`.
+    /// Every torque passes through `SafetyShield`. A waypoint that stops converging (`Patience`) or exceeds its finite motion-bound tick cap raises `MotionStalled`.
     /// See-through things in doubt near the path are settled first, and a free motion stopped by a new
     /// obstacle goes round it (`look_again`).
     #[allow(clippy::too_many_arguments)]
@@ -274,13 +274,17 @@ impl<'a> SkillContext<'a> {
         if let Some(v_cap) = max_speed_m_s {
             motion_cfg.fabric_max_speed_m_s = motion_cfg.fabric_max_speed_m_s.min(v_cap);
         }
+        if self.touch.is_some() {
+            motion_cfg = firm(motion_cfg);
+        }
         let scope = self.scope(contact);
         let dt = self.cfg.robot.control_dt_s;
         let blend_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 2.5).max(0.022);
         let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.0045);
         let tau_pos_s = motion_cfg.fabric_kd_pos / motion_cfg.fabric_kp_pos;
-        let stall_window = ((3.0 * tau_pos_s) / dt).ceil() as usize;
         let progress_resolution = self.cfg.spatial.ccd_sweep_step_m as f64;
+        let speed = motion_cfg.fabric_max_speed_m_s;
+        let patience = Patience::new(tau_pos_s, speed, progress_resolution, dt);
         let rot_to_m = self.cfg.robot.wrist_length_m;
         self.observer.reset();
         let mut shield = SafetyShield::arm(self.mem, scope, self.held, &*backend, self.verifier);
@@ -303,9 +307,7 @@ impl<'a> SkillContext<'a> {
             let rot_tol = if is_last { 0.12 } else { 0.25 };
             let seg_bound =
                 segment_motion_bound_m(&self.cfg.robot, &path[wp_idx - 1], q_wp, self.held);
-            let hard_tick_cap = ((seg_bound / motion_cfg.fabric_max_speed_m_s.max(0.05)) * 4.0 / dt)
-                .ceil() as usize
-                + 4 * stall_window;
+            let hard_tick_cap = patience.most_ticks(seg_bound);
 
             let mut tracked_vel = Vector3::zeros();
             let mut best_err = f64::INFINITY;
@@ -488,7 +490,7 @@ impl<'a> SkillContext<'a> {
                 if err < best_err - progress_resolution {
                     best_err = err;
                     last_progress_step = step;
-                } else if step - last_progress_step > stall_window {
+                } else if step - last_progress_step > patience.window {
                     break;
                 }
             }
@@ -512,6 +514,32 @@ impl<'a> SkillContext<'a> {
             }
         }
         Ok(ContactReflex::None)
+    }
+}
+
+/// How long a motion may take before it counts as stalled (control ticks).
+#[derive(Clone, Copy, Debug)]
+struct Patience {
+    /// Longest time without progress.
+    window: usize,
+    ticks_per_m: f64,
+}
+
+impl Patience {
+    /// Three time constants of the position control (`tau_s`), and at `speed_m_s` time enough for three times the
+    /// least progress that counts (`step_m`): a slow motion is not a stalled one.
+    fn new(tau_s: f64, speed_m_s: f64, step_m: f64, dt_s: f64) -> Self {
+        let speed = speed_m_s.max(1e-3);
+        let window_s = (3.0 * tau_s).max(3.0 * step_m / speed);
+        Self {
+            window: (window_s / dt_s).ceil() as usize,
+            ticks_per_m: 4.0 / (speed * dt_s),
+        }
+    }
+
+    /// Longest time for a segment on which no point of the robot moves farther than `travel_m`.
+    fn most_ticks(&self, travel_m: f64) -> usize {
+        (travel_m * self.ticks_per_m).ceil() as usize + 4 * self.window
     }
 }
 
@@ -564,6 +592,17 @@ pub(crate) fn valid_feedback(st: &crate::backend::ArmState, dof: usize) -> bool 
 // Synchronous step backend. A full missing interval invalidates integration.
 pub(crate) fn fresh_step(before: u64, after: u64, dt: f64) -> bool {
     after > before && ((after - before) as f64) < 2.0e9 * dt
+}
+
+#[test]
+fn a_slow_motion_gets_the_time_it_needs() {
+    let fast = Patience::new(0.125, 0.56, 0.004, 0.001);
+    assert_eq!(fast.window, 375, "as long as before");
+    let slow = Patience::new(0.125, 0.02, 0.004, 0.001);
+    // Half as fast as wanted, it still makes the least progress that counts within the window.
+    assert!(0.5 * 0.02 * 0.001 * slow.window as f64 >= 0.004);
+    // And it comes to the end of a segment at that speed.
+    assert!(0.5 * 0.02 * 0.001 * slow.most_ticks(0.022) as f64 >= 0.022);
 }
 
 #[test]

@@ -17,6 +17,8 @@ pub struct DisturbedBackend {
     thing: &'static str,
     pub ticks: u64,
     pending: Option<Disturbance>,
+    /// Where the thing goes as soon as the hand is told to close.
+    at_grip: Option<[f64; 3]>,
     pub fired_at: Option<u64>,
     /// Height of the thing just before.
     pub height_m: f32,
@@ -26,6 +28,11 @@ pub struct DisturbedBackend {
     pub let_go_at: Option<u64>,
     /// Largest force (N) on anything that was not held between the fingers, the table left out.
     pub pressed_n: f64,
+    /// Fastest motion of the hand (m/s) after the disturbance while it was near this place and lower than this.
+    pub low_at: [f64; 3],
+    pub fastest_low: f64,
+    /// Where the hand has been, every 10 ms.
+    pub track: Vec<Vector3<f64>>,
 }
 
 impl DisturbedBackend {
@@ -35,11 +42,34 @@ impl DisturbedBackend {
             thing,
             ticks: 0,
             pending: None,
+            at_grip: None,
             fired_at: None,
             height_m: 0.0,
             grip_m: 0.0,
             let_go_at: None,
             pressed_n: 0.0,
+            low_at: [0.0; 3],
+            fastest_low: 0.0,
+            track: Vec::new(),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn take_at_grip(&mut self, to: [f64; 3]) {
+        self.at_grip = Some(to);
+    }
+
+    fn watch_speed(&mut self) {
+        let st = self.inner.state();
+        let hand = self.inner.forward_kinematics(&st.q);
+        if self.ticks % 10 == 0 {
+            self.track.push(hand.ee_pos);
+        }
+        let [x, y, z] = self.low_at;
+        let is_near = (hand.ee_pos.x - x).hypot(hand.ee_pos.y - y) < 0.06;
+        if self.fired_at.is_some() && is_near && hand.ee_pos.z < z {
+            let v = &hand.jac_p * DVector::from_column_slice(&st.qdot);
+            self.fastest_low = self.fastest_low.max(v.norm());
         }
     }
 
@@ -76,6 +106,11 @@ impl RobotBackend for DisturbedBackend {
     }
     fn step_torque(&mut self, tau_nm: &[f64], gripper_width_m: f64) {
         self.ticks += 1;
+        if gripper_width_m < 0.07
+            && let Some(to) = self.at_grip.take()
+        {
+            self.schedule(0, to);
+        }
         if self
             .pending
             .as_ref()
@@ -97,6 +132,7 @@ impl RobotBackend for DisturbedBackend {
         }
         self.inner.step_torque(tau_nm, gripper_width_m);
         self.pressed_n = self.pressed_n.max(self.inner.push_force().0);
+        self.watch_speed();
     }
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud: &mut PointCloudSoA) {
         self.inner.perceive_into_memory(mem, cloud);

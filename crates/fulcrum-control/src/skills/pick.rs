@@ -98,32 +98,36 @@ pub fn execute_pick(
     pick_feeling(ctx, backend, target_key, requested_mode)
 }
 
-/// Pick; where the hand had to go between things and ran into one, back out and try the next roomiest place.
+/// Pick. Where the hand had to go between things, it also leaves gently, whatever went wrong there. If it ran into
+/// something, it tries the next roomiest place.
 fn pick_feeling(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,
     requested_mode: GraspMode,
 ) -> Result<(), SafetyFault> {
-    for left in (0..TOUCH_TRIES).rev() {
+    let mut tries = 1;
+    loop {
         let done = pick_once(ctx, backend, target_key, requested_mode);
-        let Some(zone) = ctx.touch else { return done };
-        let result = match done {
-            Err(f) if left > 0 && ctx.held.is_none() && ran_into_something(&f) => {
-                backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-                ctx.touch = Some(zone);
-                let out = ctx.retreat_up(backend, &[target_key]);
-                backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-                out.is_err().then_some(Err(f))
-            }
-            done => Some(done),
+        let zone = ctx.touch.take();
+        let fault = match done {
+            Err(f) if zone.is_some() && ctx.held.is_none() && may_move_on(f.kind) => f,
+            done => return done,
         };
-        ctx.touch = None;
-        if let Some(r) = result {
-            return r;
+        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+        ctx.touch = zone;
+        let out = ctx.back_out(backend, &[target_key]);
+        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+        if out.is_err() || tries == TOUCH_TRIES || !ran_into_something(&fault) {
+            return Err(fault);
         }
+        tries += 1;
     }
-    unreachable!("the last try always returns")
+}
+
+/// Whether the robot may still move by itself after this fault.
+fn may_move_on(kind: FaultKind) -> bool {
+    !matches!(kind, FaultKind::Cancelled | FaultKind::EmergencyStop)
 }
 
 fn disturbance_recoverable(kind: FaultKind) -> bool {
@@ -310,29 +314,28 @@ fn pick_with_rot(
     if touch.is_some() {
         ctx.note_felt(live_grasp, &chosen_rot);
     }
-    let (desc_path, _) =
-        match ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded) {
-            Ok(p) => p,
-            Err(first_err) if can_try_yaw90 && chosen_rot == base_rot => {
-                // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
-                let (rot_path, _) = ctx
-                    .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[])
-                    .map_err(|_| first_err)?;
-                ctx.execute_verified_path(
-                    backend,
-                    &rot_path,
-                    open_w,
-                    &[],
-                    None,
-                    false,
-                    ctx.cfg.safety.default_force_limit_n,
-                )?;
-                chosen_rot = yaw90_rot;
-                ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded)
-                    .map_err(|_| first_err)?
-            }
-            Err(e) => return Err(e),
-        };
+    let desc_path = match ctx.plan_down(backend, live_grasp, chosen_rot, target_key, &excluded) {
+        Ok(p) => p,
+        Err(first_err) if can_try_yaw90 && chosen_rot == base_rot => {
+            // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
+            let (rot_path, _) = ctx
+                .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[])
+                .map_err(|_| first_err)?;
+            ctx.execute_verified_path(
+                backend,
+                &rot_path,
+                open_w,
+                &[],
+                None,
+                false,
+                ctx.cfg.safety.default_force_limit_n,
+            )?;
+            chosen_rot = yaw90_rot;
+            ctx.plan_down(backend, live_grasp, chosen_rot, target_key, &excluded)
+                .map_err(|_| first_err)?
+        }
+        Err(e) => return Err(e),
+    };
     ctx.execute_verified_path(
         backend,
         &desc_path,
