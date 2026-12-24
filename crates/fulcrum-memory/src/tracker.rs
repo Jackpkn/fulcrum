@@ -10,6 +10,7 @@
 use crate::delta_log::EpisodicDeltaLog;
 use crate::registry::ObjectRegistry;
 use crate::standers::Standers;
+use crate::tracker::assign::{Sought, View};
 use crate::visibility::HIDDEN_HORIZON_NS;
 use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{
@@ -137,6 +138,8 @@ pub struct LiveDisturbanceTracker {
     min_obb_points: u32,
     /// Things without a name, which a lost thing must not be mistaken for.
     pub(crate) standers: Standers,
+    /// Things that a picture showed whole and unmistakably, and when it did so last.
+    clearly_seen: Vec<(ObjectKey, u64)>,
 }
 
 impl LiveDisturbanceTracker {
@@ -144,31 +147,55 @@ impl LiveDisturbanceTracker {
         Self {
             min_obb_points: min_obb_points.max(1),
             standers: Standers::default(),
+            clearly_seen: Vec::new(),
         }
     }
 
-    /// Clusters that cannot be `slot`: claimed already, another known thing, or seen beside `slot` before.
-    fn not_for(
+    /// When a picture last showed the whole thing by itself, so that it cannot have been anything else.
+    pub fn clearly_seen_ns(&self, key: ObjectKey) -> Option<u64> {
+        let (_, t) = self.clearly_seen.iter().find(|(k, _)| *k == key)?;
+        Some(*t)
+    }
+
+    /// Which cluster shows which free thing, and whether points still fill each thing's old place.
+    fn who_is_who(
         &self,
-        slot: &ObjectSlot,
+        cloud: &PointCloudSoA,
         clusters: &[ObservedCluster],
         used: &[bool],
-        known: &[ObjectSlot],
-    ) -> Vec<bool> {
-        let another = |c: &ObservedCluster| {
-            self.standers.is_another(slot, c) || presence::is_a_known_twin(slot, c, known)
-        };
-        clusters
+        slots: &[ObjectSlot],
+        view: &View<'_>,
+    ) -> (Vec<Option<usize>>, Vec<bool>) {
+        let held = |s: &ObjectSlot| s.visibility == VisibilityState::HeldByGripper as u8;
+        let there: Vec<bool> = slots
             .iter()
-            .zip(used)
-            .map(|(c, used)| *used || another(c))
-            .collect()
+            .map(|s| {
+                presence::is_there(cloud, s, view.pad_m, self.min_obb_points)
+                    && !clusters.iter().any(|c| assign::is_replaced(s, c))
+            })
+            .collect();
+        let free: Vec<usize> = (0..slots.len()).filter(|&i| !held(&slots[i])).collect();
+        let sought: Vec<Sought> = free
+            .iter()
+            .map(|&i| Sought::new(&slots[i], there[i], clusters, view))
+            .collect();
+        let found = assign::decide(
+            &sought,
+            clusters,
+            |i, j| used[j] || self.standers.is_another(&sought[i].slot, &clusters[j]),
+            |j| used[j] || slots.iter().any(|s| assign::is_part_of(s, &clusters[j])),
+        );
+        let mut choice = vec![None; slots.len()];
+        for (&i, j) in free.iter().zip(found) {
+            choice[i] = j;
+        }
+        (choice, there)
     }
 
     /// Update all active `ObjectSlot`s from the current 3D point cloud + foreground clusters.
     /// Returns the list of `(ObjectKey, new_pos)` re-locked autonomously after human movement.
     pub fn update(
-        &self,
+        &mut self,
         cloud: &PointCloudSoA,
         clusters: &[ObservedCluster],
         registry: &mut ObjectRegistry,
@@ -184,10 +211,6 @@ impl LiveDisturbanceTracker {
         let pad = cfg.voxel_size_m;
         let n_slots = registry.active_slots().len();
         let mut used_cluster = vec![false; clusters.len()];
-        let cluster_sigs: Vec<[f32; 8]> = clusters
-            .iter()
-            .map(|c| compute_visual_signature(c.centroid, c.half_extents, c.mean_rgb))
-            .collect();
 
         // Pass 0: held payloads claim everything seen at their known place in the hand before any
         // free object can mistake it for itself. Their pose stays the one from joint positions.
@@ -199,6 +222,14 @@ impl LiveDisturbanceTracker {
             }
         }
 
+        let view = View {
+            pad_m: pad,
+            hidden: views_known.then_some(maybe_hidden),
+            now_ns,
+        };
+        let (choice, there) = self.who_is_who(cloud, clusters, &used_cluster, &known, &view);
+        self.note_clearly_seen(&known, clusters, &choice, now_ns);
+
         // Pass 1: Verify stationary slots directly in their cached OBBs via NEON SIMD.
         let mut missing_indices = Vec::new();
         for i in 0..n_slots {
@@ -206,21 +237,19 @@ impl LiveDisturbanceTracker {
             if slot.visibility == VisibilityState::HeldByGripper as u8 {
                 continue;
             }
-            let taken = self.not_for(slot, clusters, &used_cluster, &known);
-            if presence::is_there(cloud, slot, pad, self.min_obb_points) {
+            let far = |c: &ObservedCluster| {
+                let d = (0..3).map(|k| (c.centroid[k] - slot.pos_world[k]).powi(2));
+                d.sum::<f32>().sqrt()
+            };
+            let match_ = choice[i].map(|ci| (ci, far(&clusters[ci])));
+            let reach = cfg
+                .disturbance_reacquire_radius_m
+                .min(0.14)
+                .max(cfg.tracker_assoc_radius_m);
+            if there[i] && match_.is_none_or(|(_, d)| d <= reach) {
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-3);
                 let prev = slot.pos_world;
-                if let Some((ci, dist)) = find_best_cluster(
-                    prev,
-                    slot.half_extents,
-                    &slot.visual_sig,
-                    clusters,
-                    &cluster_sigs,
-                    &taken,
-                    cfg.disturbance_reacquire_radius_m
-                        .min(0.14)
-                        .max(cfg.tracker_assoc_radius_m),
-                ) {
+                if let Some((ci, dist)) = match_ {
                     let c = clusters[ci];
                     if partial::holds_another(slot, &c, &known, maybe_hidden.contains(&slot.key)) {
                         // Merged with a neighbour: neither its centre nor its size is this object's.
@@ -249,9 +278,7 @@ impl LiveDisturbanceTracker {
                         used_cluster[ci] = true;
                         slot.vel_world = smooth_velocity(slot.vel_world, prev, c.centroid, dt_s);
                         slot.pos_world = c.centroid;
-                        if (c.half_extents[2] - slot.half_extents[2]).abs()
-                            > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
-                        {
+                        if partial::toppled(slot.half_extents, c.half_extents) {
                             slot.half_extents = c.half_extents;
                         }
                         if let Some(q) = c.quat {
@@ -290,56 +317,20 @@ impl LiveDisturbanceTracker {
             }
         }
 
-        // Pass 2: Local disturbance re-acquisition + Pass 3: Global visual_sig[8] workspace re-ID
-        // (re-locks exact `track_id` even if a human picks up and moves an object 40+ cm away!).
+        // Pass 2: things that left their place are where the whole picture says they are, however far that is.
         for idx in missing_indices {
             let slot = &mut registry.active_slots_mut()[idx];
-            let taken = self.not_for(slot, clusters, &used_cluster, &known);
-            let local_match = find_best_cluster(
-                slot.pos_world,
-                slot.half_extents,
-                &slot.visual_sig,
-                clusters,
-                &cluster_sigs,
-                &taken,
-                cfg.disturbance_reacquire_radius_m,
-            );
-            let matched = local_match.or_else(|| {
-                find_global_signature_match(
-                    slot.pos_world,
-                    slot.half_extents,
-                    &slot.visual_sig,
-                    clusters,
-                    &cluster_sigs,
-                    &taken,
-                )
-            });
-
-            // Nothing is left at the old place, so only a complete view or elimination can name a
-            // new one.
             let hidden = maybe_hidden.contains(&slot.key);
-            let mut eliminated = false;
-            let matched = matched.filter(|&(ci, _)| {
-                eliminated =
-                    !hidden && partial::is_only_explanation(slot, &clusters[ci], &known, clusters);
-                (eliminated || partial::is_full_view(slot, &clusters[ci]))
-                    && !partial::holds_another(slot, &clusters[ci], &known, hidden)
-            });
-            let missed = now_ns.saturating_sub(slot.last_seen_ns) > presence::MISSED_NS;
-            let matched = matched.or_else(|| {
-                let ci = (missed && !hidden).then(|| {
-                    presence::left_over(slot, clusters, &cluster_sigs, &taken, &known)
-                })??;
-                if partial::holds_another(slot, &clusters[ci], &known, hidden) {
-                    return None;
-                }
-                eliminated = true;
-                let far = |k: usize| (clusters[ci].centroid[k] - slot.pos_world[k]).powi(2);
-                Some((ci, (far(0) + far(1) + far(2)).sqrt()))
-            });
-            if let Some((ci, dist)) = matched {
+            let matched = choice[idx]
+                .filter(|&ci| !partial::holds_another(slot, &clusters[ci], &known, hidden));
+            if let Some(ci) = matched {
                 used_cluster[ci] = true;
-                let c = clusters[ci];
+                let mut c = clusters[ci];
+                if !partial::nearly_fits(slot, &c) {
+                    c.centroid = partial::covering_position(slot, &c, cloud, &known);
+                }
+                let d = (0..3).map(|k| (c.centroid[k] - slot.pos_world[k]).powi(2));
+                let dist = d.sum::<f32>().sqrt();
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-3);
                 slot.vel_world = smooth_velocity(slot.vel_world, slot.pos_world, c.centroid, dt_s);
                 slot.pos_world = c.centroid;
@@ -347,15 +338,13 @@ impl LiveDisturbanceTracker {
                 if c.quat.is_some() {
                     slot.half_extents = known;
                 }
-                if eliminated {
+                if partial::toppled(slot.half_extents, c.half_extents) {
+                    slot.half_extents = c.half_extents;
+                } else if !partial::is_full_view(slot, &c) {
                     // Either view may have left out a side edge, and neither can add one. The top is
                     // seen from above in any view, so the height is already right.
                     let [x, y, _] = c.half_extents;
                     slot.half_extents = [known[0].max(x), known[1].max(y), known[2]];
-                } else if (c.half_extents[2] - slot.half_extents[2]).abs()
-                    > 0.35 * slot.half_extents[2].max(slot.half_extents[0])
-                {
-                    slot.half_extents = c.half_extents;
                 }
                 if let Some(q) = c.quat {
                     slot.quat_world = crate::registry::normalize_quat(q);
@@ -392,92 +381,26 @@ impl LiveDisturbanceTracker {
 
         relocated
     }
-}
 
-fn find_best_cluster(
-    ref_pos: [f32; 3],
-    ref_extents: [f32; 3],
-    ref_sig: &[f32; 8],
-    clusters: &[ObservedCluster],
-    cluster_sigs: &[[f32; 8]],
-    used: &[bool],
-    max_radius_m: f32,
-) -> Option<(usize, f32)> {
-    let mut best: Option<(usize, f32, f32)> = None;
-    for (i, c) in clusters.iter().enumerate() {
-        if used[i] || c.point_count == 0 {
-            continue;
-        }
-        let dx = c.centroid[0] - ref_pos[0];
-        let dy = c.centroid[1] - ref_pos[1];
-        let dz = c.centroid[2] - ref_pos[2];
-        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-        if dist > max_radius_m {
-            continue;
-        }
-        let c_sorted = sort3_extents_desc(c.half_extents);
-        let r_sorted = sort3_extents_desc(ref_extents);
-        let size_err = (c_sorted[0] - r_sorted[0]).abs()
-            + (c_sorted[1] - r_sorted[1]).abs()
-            + (c_sorted[2] - r_sorted[2]).abs();
-        let ref_scale = (ref_extents[0] + ref_extents[1] + ref_extents[2]).max(1e-3);
-        let sig_err = signature_l2(ref_sig, &cluster_sigs[i]);
-        if size_err > 0.65 * ref_scale || sig_err > 0.055 {
-            continue;
-        }
-        let score = dist + 0.5 * size_err + 0.8 * sig_err;
-        if best.is_none_or(|(_, _, bs)| score < bs) {
-            best = Some((i, dist, score));
+    fn note_clearly_seen(
+        &mut self,
+        slots: &[ObjectSlot],
+        clusters: &[ObservedCluster],
+        choice: &[Option<usize>],
+        now_ns: u64,
+    ) {
+        self.clearly_seen
+            .retain(|(k, _)| slots.iter().any(|s| s.key == *k));
+        for (slot, ci) in slots.iter().zip(choice) {
+            let Some(c) = ci.map(|ci| &clusters[ci]) else {
+                continue;
+            };
+            if partial::nearly_fits(slot, c) && assign::looks_right(slot, c) {
+                self.clearly_seen.retain(|(k, _)| *k != slot.key);
+                self.clearly_seen.push((slot.key, now_ns));
+            }
         }
     }
-    best.map(|(i, d, _)| (i, d))
-}
-
-/// Workspace-wide re-identification when an object relocates far beyond local radius.
-/// Requires both tight physical signature match AND uniqueness margin over runner-up so two
-/// identical objects are never silently swapped (zero unsafe fallback).
-fn find_global_signature_match(
-    ref_pos: [f32; 3],
-    ref_extents: [f32; 3],
-    ref_sig: &[f32; 8],
-    clusters: &[ObservedCluster],
-    cluster_sigs: &[[f32; 8]],
-    used: &[bool],
-) -> Option<(usize, f32)> {
-    let r_sorted = sort3_extents_desc(ref_extents);
-    let mut best_idx: Option<usize> = None;
-    let mut best_sig = f32::MAX;
-    let mut second_sig = f32::MAX;
-    for (i, c) in clusters.iter().enumerate() {
-        if used[i] || c.point_count == 0 {
-            continue;
-        }
-        let c_sorted = sort3_extents_desc(c.half_extents);
-        if (c_sorted[0] - r_sorted[0]).abs() > 0.33 * r_sorted[0] {
-            continue;
-        }
-        let sig_err = signature_l2(ref_sig, &cluster_sigs[i]);
-        if sig_err < best_sig {
-            second_sig = best_sig;
-            best_sig = sig_err;
-            best_idx = Some(i);
-        } else if sig_err < second_sig {
-            second_sig = sig_err;
-        }
-    }
-    let idx = best_idx?;
-    // Require tight signature match AND clear ambiguity separation if multiple unowned clusters exist.
-    if best_sig > 0.032 {
-        return None;
-    }
-    if second_sig < f32::MAX && second_sig < (best_sig * 1.35).max(best_sig + 0.008) {
-        return None;
-    }
-    let c = clusters[idx];
-    let dx = c.centroid[0] - ref_pos[0];
-    let dy = c.centroid[1] - ref_pos[1];
-    let dz = c.centroid[2] - ref_pos[2];
-    Some((idx, (dx * dx + dy * dy + dz * dz).sqrt()))
 }
 
 /// C-ABI input descriptor for a tracked object slot during Python-bridge tag reconciliation.
@@ -679,6 +602,7 @@ mod tests {
 // Cluster re-lock for adapters that track labelled objects as per-frame RGB-D clusters (LIBERO).
 // ---------------------------------------------------------------------------------------------
 
+mod assign;
 pub(crate) mod partial;
 pub(crate) mod presence;
 mod support;

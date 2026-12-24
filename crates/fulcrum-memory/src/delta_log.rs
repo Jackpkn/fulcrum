@@ -47,6 +47,11 @@ impl EpisodicDeltaLog {
         self.write_seq
     }
 
+    /// Number of the latest event.
+    pub fn last_seq(&self) -> u64 {
+        self.write_seq
+    }
+
     pub fn since(&self, after_seq: u64) -> Vec<DeltaEvent> {
         let mut out: Vec<DeltaEvent> = self
             .events

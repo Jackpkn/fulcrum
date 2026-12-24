@@ -203,8 +203,7 @@ impl<'a> SkillContext<'a> {
         publish_mem: bool,
     ) {
         let q_hold = backend.state().q;
-        let mut prev_w = backend.state().jaw_width_m;
-        let mut stable_ticks = 0usize;
+        let mut rest = closing::JawRest::at(backend.state().jaw_width_m);
         for step in 0..max_steps {
             let (st, _, _, h) = backend.live_kin_and_dyn();
             let tau = GeometricFabricController::safe_hold_torque(
@@ -229,14 +228,8 @@ impl<'a> SkillContext<'a> {
                     SafetyFault::NONE,
                 );
             }
-            let cur_w = backend.state().jaw_width_m;
-            if (cur_w - prev_w).abs() < 4e-5 {
-                stable_ticks += 1;
-            } else {
-                stable_ticks = 0;
-            }
-            prev_w = cur_w;
-            if step + 1 >= min_steps && stable_ticks >= 20 {
+            let at_rest = rest.reached(backend.state().jaw_width_m);
+            if step + 1 >= min_steps && at_rest {
                 break;
             }
         }

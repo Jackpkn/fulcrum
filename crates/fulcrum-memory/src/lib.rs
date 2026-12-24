@@ -157,7 +157,10 @@ impl WorldMemory {
         shm: Option<&ShmBus>,
     ) -> Vec<(ObjectKey, [f32; 3])> {
         let is_new_picture = now_ns > self.last_tick_ns;
+        let since_last_s = now_ns.saturating_sub(self.last_tick_ns) as f32 * 1e-9;
         self.last_tick_ns = now_ns;
+        self.settled
+            .move_on(self.objects.active_slots_mut(), now_ns, since_last_s);
         let observed = &skirt::without_support(observed, cloud)[..];
         let observed =
             &known_bodies::separate_known_bodies(observed, self.objects.active_slots(), cloud)[..];
@@ -178,7 +181,9 @@ impl WorldMemory {
             let slots = self.objects.active_slots_mut();
             self.settled.learn_sizes(slots, observed, &hidden);
         }
-        self.settled.settle(self.objects.active_slots_mut(), now_ns);
+        let whole = |key| self.tracker.clearly_seen_ns(key) == Some(now_ns);
+        self.settled
+            .settle(self.objects.active_slots_mut(), now_ns, whole);
         self.check_release(now_ns);
         self.sync_clusters(observed);
         self.esdf
@@ -188,6 +193,10 @@ impl WorldMemory {
         for slot in self.objects.active_slots() {
             if slot.visibility == fulcrum_types::VisibilityState::Occluded as u8 {
                 self.esdf.stamp_object_obb(slot, now_ns);
+                if let Some(pos_world) = self.settled.last_seen_at(slot.key) {
+                    let stopped = fulcrum_types::ObjectSlot { pos_world, ..*slot };
+                    self.esdf.stamp_object_obb(&stopped, now_ns);
+                }
             }
         }
         if let Some(bus) = shm {

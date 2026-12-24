@@ -50,6 +50,36 @@ pub fn as_held(
     }
 }
 
+/// Tells when closing or opening jaws have stopped. A thing that turns between the pads until its sides lie flat
+/// lets them creep on for a while; only then does their width mean anything.
+pub(super) struct JawRest {
+    since_m: f64,
+    ticks: usize,
+}
+
+impl JawRest {
+    const TICKS: usize = 20;
+    /// Most movement in all these ticks together (m).
+    const STILL_M: f64 = 2e-4;
+
+    pub fn at(width_m: f64) -> Self {
+        Self {
+            since_m: width_m,
+            ticks: 0,
+        }
+    }
+
+    /// Take in the width one tick later. Returns whether the jaws are at rest.
+    pub fn reached(&mut self, width_m: f64) -> bool {
+        if (width_m - self.since_m).abs() <= Self::STILL_M {
+            self.ticks += 1;
+        } else {
+            *self = Self::at(width_m);
+        }
+        self.ticks >= Self::TICKS
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +152,14 @@ mod tests {
         let s = as_held(&can, at, hand(0.0), Vector3::zeros(), 0.042);
         let turn = yaw(&s).rem_euclid(FRAC_PI_2 as f32);
         assert!(turn.min(FRAC_PI_2 as f32 - turn) < 1e-4, "{turn}");
+    }
+
+    /// A plug stood askew: the pads met it at 35 mm and crept to 28 mm while it turned.
+    #[test]
+    fn jaws_that_creep_are_not_at_rest() {
+        let mut rest = JawRest::at(0.035);
+        assert!((1..200).all(|t| !rest.reached(0.035 - 3.6e-5 * f64::from(t))));
+        let still = (0..JawRest::TICKS + 1).any(|_| rest.reached(0.028));
+        assert!(still);
     }
 }

@@ -298,7 +298,7 @@ pub fn execute_pick_with_rot(
     } else {
         (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m)
     };
-    ctx.settle_gripper(backend, close_w, 45, 160, false);
+    ctx.settle_gripper(backend, close_w, 45, CLOSE_TICKS, false);
     ctx.trace.push_stage(
         "pick_close",
         t_grip.elapsed().as_micros() as u64,
@@ -460,6 +460,8 @@ pub fn execute_pick_with_rot(
     Ok(())
 }
 
+/// Longest wait for the jaws to come to rest on a thing (ms).
+const CLOSE_TICKS: usize = 600;
 /// Largest share of the object's half-size, and distance (m), the fingers may grip off-center.
 const MAX_SIDE_SHARE: f64 = 0.5;
 const MAX_SIDE_M: f64 = 0.011;
