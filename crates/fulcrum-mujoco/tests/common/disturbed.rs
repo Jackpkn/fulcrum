@@ -28,6 +28,8 @@ pub struct DisturbedBackend {
     pub let_go_at: Option<u64>,
     /// Largest force (N) on anything that was not held between the fingers, the table left out.
     pub pressed_n: f64,
+    /// The body it was on.
+    pub pressed_on: String,
     /// Fastest motion of the hand (m/s) after the disturbance while it was near this place and lower than this.
     pub low_at: [f64; 3],
     pub fastest_low: f64,
@@ -48,6 +50,7 @@ impl DisturbedBackend {
             grip_m: 0.0,
             let_go_at: None,
             pressed_n: 0.0,
+            pressed_on: String::new(),
             low_at: [0.0; 3],
             fastest_low: 0.0,
             track: Vec::new(),
@@ -131,7 +134,11 @@ impl RobotBackend for DisturbedBackend {
             self.let_go_at = Some(self.ticks);
         }
         self.inner.step_torque(tau_nm, gripper_width_m);
-        self.pressed_n = self.pressed_n.max(self.inner.push_force().0);
+        let (force_n, on) = self.inner.push_force();
+        if force_n > self.pressed_n {
+            self.pressed_on = on.to_string();
+            self.pressed_n = force_n;
+        }
         self.watch_speed();
     }
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud: &mut PointCloudSoA) {

@@ -3,9 +3,10 @@
 
 mod common;
 
+use common::context;
 use common::disturbed::DisturbedBackend;
 use fulcrum_control::skills::pick::execute_pick_with_rot;
-use fulcrum_control::skills::{SkillContext, TraceRecorder, rotate_around_axis};
+use fulcrum_control::skills::{SkillContext, rotate_around_axis};
 use fulcrum_control::{ManipulationKernel, RobotBackend, TouchZone};
 use fulcrum_mujoco::{
     MujocoBackend, PerceptionMode, RobotPreset, SceneExtras, SceneObjectSpec, default_kernel_config,
@@ -257,31 +258,6 @@ fn the_hand_backs_out_gently_and_then_goes_on_as_usual() {
     assert!(took_s < 10.0, "{took_s} s");
     assert_eq!(ctx.touch, None);
     assert!(backend.pressed_n < 8.0, "{} N", backend.pressed_n);
-}
-
-fn context<'a>(
-    kernel: &'a mut ManipulationKernel,
-    backend: &DisturbedBackend,
-    cloud: &'a mut PointCloudSoA,
-) -> SkillContext<'a> {
-    SkillContext {
-        trace: TraceRecorder::with_capacity(backend.state().timestamp_ns),
-        cfg: &kernel.cfg,
-        mem: &mut kernel.mem,
-        planner: &mut kernel.planner,
-        verifier: &mut kernel.verifier,
-        observer: &mut kernel.observer,
-        shm: None,
-        cmd_id: 2,
-        held: None,
-        pushed: None,
-        touch: None,
-        hangs_m: 0.0,
-        felt: Vec::new(),
-        peak_force_n: 0.0,
-        min_clearance_m: f32::MAX,
-        cloud_scratch: cloud,
-    }
 }
 
 /// The leave to brush against things ends with the pick that needed it, whoever asked for that pick.

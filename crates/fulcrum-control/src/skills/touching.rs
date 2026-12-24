@@ -24,7 +24,7 @@ const EASY_ROOM_M: f64 = 0.007;
 /// The force at which such a motion stops (N).
 const TOUCH_FORCE_N: f64 = 8.0;
 /// The force such a motion can use against weight and friction (N).
-const PUSH_N: f64 = 6.0;
+pub(crate) const PUSH_N: f64 = 6.0;
 /// How far around the goal things may be touched: the hand's housing reaches this far (m).
 const ZONE_M: f32 = 0.16;
 /// The hand leaves such a place in steps of this height (m), and this many of them at most.
@@ -164,7 +164,8 @@ fn roomiest(
         if ctx.felt.iter().any(|f| f.covers(p.grasp_pos, yaw)) {
             continue;
         }
-        let room = ctx.margin_among(backend, p.grasp_pos, turned, &obs);
+        let half = t.grasp.half_width(slot, &turned);
+        let room = ctx.grasp_room_among(backend, (p.grasp_pos, turned), (slot, half), &obs);
         // A lower grip is a firmer one: a centimetre of depth is worth two millimetres of room.
         let score = room.min(PLENTY_M) - 0.2 * t.raised_m as f32;
         if room >= 0.0 && best.as_ref().is_none_or(|b| score > b.0) {
@@ -194,6 +195,7 @@ fn on_the_surface(ctx: &mut SkillContext<'_>, slot: &ObjectSlot, mode: GraspMode
                     beside: Vector3::new(side.x, side.y, side.z - up),
                     thin,
                     fixed_angle: true,
+                    part_half_m: Some(0.5 * hold.width),
                     touch: None,
                 },
             });
@@ -238,6 +240,7 @@ fn on_the_box(
                         beside: Vector3::zeros(),
                         thin: false,
                         fixed_angle: true,
+                        part_half_m: None,
                         touch: None,
                     },
                 });

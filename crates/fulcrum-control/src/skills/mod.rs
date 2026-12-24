@@ -1,6 +1,7 @@
 pub mod advance;
 pub mod carry;
 pub mod closing;
+mod closing_room;
 pub mod contact_program;
 pub mod executor;
 pub mod feel;
@@ -342,7 +343,7 @@ impl<'a> SkillContext<'a> {
         self.mem
             .objects
             .set_held(held.key, false, backend.state().timestamp_ns);
-        self.settle_gripper(backend, self.cfg.robot.gripper_max_width_m, 35, 100, false);
+        self.let_go(backend, self.cfg.robot.gripper_max_width_m, &[held.key]);
     }
 
     /// Attribute unowned measured voxels inside the attached payload volume to the payload, and

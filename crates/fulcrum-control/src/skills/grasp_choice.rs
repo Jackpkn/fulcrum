@@ -3,6 +3,7 @@
 //! `pick` and the dry run of `carry` ask here, so both speak of the same grasp.
 
 use crate::backend::RobotBackend;
+use crate::skills::closing_room::half_width;
 use crate::skills::pick::{
     GraspPose, clear_grasp, object_grasp_yaw_rad, plan_grasp_pose, roomier_half_turn,
 };
@@ -16,7 +17,7 @@ use fulcrum_types::{GraspMode, ObjectSlot, SafetyFault};
 use nalgebra::{Matrix3, Vector3};
 
 /// Half the width of a finger pad (m).
-const PAD_HALF_WIDTH_M: f64 = 0.010;
+pub(crate) const PAD_HALF_WIDTH_M: f64 = 0.010;
 /// A body needs no more surface points than this to be held.
 const MOST_POINTS: usize = 1200;
 /// Holds checked against the surroundings; each one costs an arm solution.
@@ -42,8 +43,17 @@ pub struct Grasp {
     pub thin: bool,
     /// The wrist angle was chosen for this place and does not fit another one.
     pub fixed_angle: bool,
+    /// Half the width of the part between the pads, if that is not the whole thing (m).
+    pub part_half_m: Option<f64>,
     /// There is no room to go there without touching the neighbours.
     pub touch: Option<TouchZone>,
+}
+
+impl Grasp {
+    /// Half the width between the pads once they hold `slot` with the wrist at `rot` (m).
+    pub(crate) fn half_width(&self, slot: &ObjectSlot, rot: &Matrix3<f64>) -> f64 {
+        self.part_half_m.unwrap_or_else(|| half_width(slot, rot))
+    }
 }
 
 /// `rot` is the wrist frame for the fitted box. With `free` the hand may move and turn. A grasp that touches nothing
@@ -58,8 +68,9 @@ pub fn choose_grasp(
 ) -> Result<Grasp, SafetyFault> {
     let usual = usual_grasp(ctx, backend, slot, mode, rot, free);
     let is_free = |g: &Grasp| {
-        let p = &g.pose;
+        let (p, half) = (&g.pose, g.half_width(slot, &g.pose.base_rot));
         ctx.has_room_at(backend, p.grasp_pos, p.base_rot, &[slot.key])
+            && ctx.grasp_room(backend, (p.grasp_pos, p.base_rot), (slot, half)) >= 0.0
     };
     if !free || usual.as_ref().is_ok_and(is_free) {
         return usual;
@@ -99,6 +110,7 @@ fn usual_grasp(
         beside: Vector3::zeros(),
         thin: pose.use_rim_grasp,
         fixed_angle: side != Vector3::zeros(),
+        part_half_m: pose.use_rim_grasp.then_some(0.5 * WALL_M),
         touch: None,
     })
 }
@@ -156,7 +168,7 @@ fn likeliest_grasp(
         .filter(|t| t.0 > 0.0)
         .find(|(_, rot, shift)| {
             let at = pose.grasp_pos + shift;
-            ctx.grasp_clearance_margin(backend, at, *rot, &[slot.key]) >= 0.0
+            ctx.grasp_room(backend, (at, *rot), (slot, half_width(slot, rot))) >= 0.0
         })
         .map(|(_, rot, side)| Grasp {
             pose: pose.moved(rot, side),
@@ -164,6 +176,7 @@ fn likeliest_grasp(
             beside: Vector3::zeros(),
             thin: false,
             fixed_angle: true,
+            part_half_m: None,
             touch: None,
         })
 }
@@ -190,7 +203,8 @@ fn surface_grasp(
         let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
         let pose = plan_grasp_pose(ctx, &part, slot.key, mode, rot).ok()?;
         let rot = roomier_half_turn(ctx, backend, pose.grasp_pos, rot);
-        if ctx.grasp_clearance_margin(backend, pose.grasp_pos, rot, &[slot.key]) >= 0.0 {
+        let half = 0.5 * hold.width;
+        if ctx.grasp_room(backend, (pose.grasp_pos, rot), (slot, half)) >= 0.0 {
             let side = pose.grasp_pos - pose.usual_place(slot);
             return Some(Grasp {
                 pose: pose.moved(rot, Vector3::zeros()),
@@ -198,6 +212,7 @@ fn surface_grasp(
                 beside: side,
                 thin,
                 fixed_angle: true,
+                part_half_m: Some(half),
                 touch: None,
             });
         }

@@ -3,7 +3,11 @@
 //! Two flat pads that close on a body turn it until its sides lie flat against them and bring it to the middle.
 //! So once it is held, its turn and its place between the pads are known better than any camera saw them.
 
-use fulcrum_types::ObjectSlot;
+use crate::backend::RobotBackend;
+use crate::fabric::GeometricFabricController;
+use crate::skills::SkillContext;
+use crate::skills::touching::PUSH_N;
+use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
 use std::f64::consts::FRAC_PI_2;
 
@@ -12,6 +16,103 @@ use std::f64::consts::FRAC_PI_2;
 const MOST_TURN_RAD: f64 = 0.45;
 /// The pads measure a side to within this (m). Held by its corners a square stands them wider apart than that.
 const SIDE_M: f64 = 0.004;
+
+/// How fast the jaws move (m/s). Light fingers that move fast still hit hard: at full speed 60 N on a wall.
+const JAW_M_S: f64 = 0.25;
+/// Longest wait for the jaws to come to rest on a thing (ms).
+const MOST_TICKS: usize = 900;
+const LEAST_TICKS: usize = 45;
+
+impl SkillContext<'_> {
+    /// Move the jaws to `width_m`, or until they hold something. The arm still moves a little when it arrives, and
+    /// is held firmly where it is: with a soft hold the hand sank by a centimetre while it closed.
+    ///
+    /// Only sideways it gives way. A thing never stands exactly in the middle, so one finger meets it first, and the
+    /// hand moves over to it instead of pushing it along. For the same reason a finger that meets something firm,
+    /// closing or opening, is not driven into it.
+    pub fn move_jaws(
+        &mut self,
+        backend: &mut dyn RobotBackend,
+        width_m: f64,
+        contact: &[ObjectKey],
+    ) -> Result<(), SafetyFault> {
+        let dt = self.cfg.robot.control_dt_s;
+        let here = backend.forward_kinematics(&backend.state().q);
+        let across: Vector3<f64> = here.ee_rot.column(1).into();
+        let from_m = backend.state().jaw_width_m;
+        let mut rest = JawRest::at(from_m);
+        let mut aside = GiveWay::within(0.5 * (from_m - width_m).abs());
+        self.observer.reset();
+        for tick in 1..=MOST_TICKS {
+            let (st, fk, m, h) = backend.live_kin_and_dyn();
+            self.observer.prime(&m, &st.qdot);
+            let tau = GeometricFabricController::compute_torque(
+                &self.cfg.robot,
+                &self.cfg.motion,
+                &fk,
+                &m,
+                &h,
+                &st.q,
+                &st.qdot,
+                here.ee_pos + across * aside.moved_m,
+                here.ee_rot,
+                None,
+                self.mem,
+                contact,
+            );
+            let way_m = JAW_M_S * dt * tick as f64;
+            let target_m = from_m + (width_m - from_m).clamp(-way_m, way_m);
+            self.drive(backend, &tau, &st.qdot, target_m);
+            let after = backend.state();
+            let push = self
+                .observer
+                .update(&m, &h, &fk.jac_p, &after.qdot, &tau, dt);
+            self.peak_force_n = self.peak_force_n.max(push.norm() as f32);
+            aside.follow(push.dot(&across), dt)?;
+            let at_rest = rest.reached(after.jaw_width_m);
+            if tick >= LEAST_TICKS && way_m >= (width_m - from_m).abs() && at_rest {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Open the hand after a grip that failed. A finger may stand between things then, so it opens as gently as it
+    /// closed. When something is in the way the jaws stay as wide as they got.
+    pub fn let_go(&mut self, backend: &mut dyn RobotBackend, width_m: f64, contact: &[ObjectKey]) {
+        if let Err(fault) = self.move_jaws(backend, width_m, contact) {
+            self.publish_telemetry(backend, ControllerMode::Executing, Vector3::zeros(), fault);
+        }
+    }
+}
+
+/// How the hand gives way sideways while its jaws move.
+struct GiveWay {
+    moved_m: f64,
+    most_m: f64,
+}
+
+impl GiveWay {
+    /// Further than `most_m` the thing would have stood beside the fingers and not between them.
+    fn within(most_m: f64) -> Self {
+        Self {
+            moved_m: 0.0,
+            most_m,
+        }
+    }
+
+    /// Pushed with `PUSH_N`, the hand moves aside as fast as the finger comes on, which then stands still.
+    fn follow(&mut self, push_n: f64, dt: f64) -> Result<(), SafetyFault> {
+        self.moved_m += push_n / PUSH_N * 0.5 * JAW_M_S * dt;
+        if self.moved_m.abs() <= self.most_m {
+            return Ok(());
+        }
+        let mut fault = SafetyFault::simple(FaultKind::ForceLimitExceeded);
+        fault.metric_a = push_n.abs() as f32;
+        fault.metric_b = PUSH_N as f32;
+        Err(fault)
+    }
+}
 
 /// Turn of the hand about the vertical (rad).
 pub fn hand_yaw(rot: &Matrix3<f64>) -> f64 {
@@ -83,7 +184,7 @@ impl JawRest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::{SkillContext, rotate_around_axis};
+    use crate::skills::rotate_around_axis;
 
     fn slot(x: f32, y: f32, yaw: f32) -> ObjectSlot {
         ObjectSlot {

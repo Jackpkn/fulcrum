@@ -49,3 +49,30 @@ pub fn body_center(mj: &MujocoBackend, name: &str) -> [f32; 3] {
         .unwrap_or_else(|| panic!("{body} missing"))
         .center
 }
+
+/// What a skill gets to work with, for tests that call one directly.
+#[allow(dead_code)]
+pub fn context<'a>(
+    kernel: &'a mut fulcrum_control::ManipulationKernel,
+    backend: &dyn fulcrum_control::RobotBackend,
+    cloud: &'a mut fulcrum_simd::PointCloudSoA,
+) -> fulcrum_control::skills::SkillContext<'a> {
+    fulcrum_control::skills::SkillContext {
+        trace: fulcrum_control::skills::TraceRecorder::with_capacity(backend.state().timestamp_ns),
+        cfg: &kernel.cfg,
+        mem: &mut kernel.mem,
+        planner: &mut kernel.planner,
+        verifier: &mut kernel.verifier,
+        observer: &mut kernel.observer,
+        shm: None,
+        cmd_id: 2,
+        held: None,
+        pushed: None,
+        touch: None,
+        hangs_m: 0.0,
+        felt: Vec::new(),
+        peak_force_n: 0.0,
+        min_clearance_m: f32::MAX,
+        cloud_scratch: cloud,
+    }
+}

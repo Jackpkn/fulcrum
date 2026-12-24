@@ -4,6 +4,7 @@
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
 use crate::skills::closing::{as_held, hand_yaw};
+use crate::skills::closing_room::half_width;
 use crate::skills::grasp_choice::{Grasp, as_seen, choose_grasp, closing_hand};
 use crate::skills::touching::{TOUCH_TRIES, ran_into_something};
 use crate::swept::HeldVolume;
@@ -201,14 +202,7 @@ fn pick_with_rot(
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
 
-    let Grasp {
-        pose,
-        side,
-        beside,
-        thin,
-        fixed_angle,
-        touch,
-    } = choose_grasp(
+    let grasp = choose_grasp(
         ctx,
         backend,
         &slot,
@@ -216,6 +210,15 @@ fn pick_with_rot(
         rot,
         allow_yaw_alternatives,
     )?;
+    let Grasp {
+        pose,
+        side,
+        beside,
+        thin,
+        fixed_angle,
+        touch,
+        ..
+    } = grasp;
     let GraspPose {
         grasp_width,
         use_rim_grasp,
@@ -243,10 +246,11 @@ fn pick_with_rot(
         && alt_width <= ctx.cfg.robot.gripper_max_width_m;
     // Grasp selection as search: rank the antipodal yaw candidates by the certified clearance of
     // their grasp configuration (fingers may touch only the target) and try the best first.
-    let (base_rot, yaw90_rot) = if can_try_yaw90
-        && ctx.grasp_clearance_margin(backend, grasp_pos, yaw90_rot, &excluded)
-            > ctx.grasp_clearance_margin(backend, grasp_pos, base_rot, &excluded)
-    {
+    let room = |ctx: &mut SkillContext<'_>, rot: &nalgebra::Matrix3<f64>| {
+        let half = grasp.half_width(&slot, rot);
+        ctx.grasp_room(backend, (grasp_pos, *rot), (&slot, half))
+    };
+    let (base_rot, yaw90_rot) = if can_try_yaw90 && room(ctx, &yaw90_rot) > room(ctx, &base_rot) {
         (yaw90_rot, base_rot)
     } else {
         (base_rot, yaw90_rot)
@@ -336,6 +340,8 @@ fn pick_with_rot(
         }
         Err(e) => return Err(e),
     };
+    let half = grasp.half_width(&live_slot, &chosen_rot);
+    ctx.require_closing_room((live_grasp, chosen_rot), (&live_slot, half))?;
     ctx.execute_verified_path(
         backend,
         &desc_path,
@@ -362,12 +368,17 @@ fn pick_with_rot(
     } else {
         (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m)
     };
-    ctx.settle_gripper(backend, close_w, 45, CLOSE_TICKS, false);
+    let closed = ctx.move_jaws(backend, close_w, &excluded);
     ctx.trace.push_stage(
         "pick_close",
         t_grip.elapsed().as_micros() as u64,
         backend.state().timestamp_ns.saturating_sub(sim_grip) / 1_000_000,
     );
+
+    if let Err(fault) = closed {
+        ctx.let_go(backend, open_w, &excluded);
+        return Err(fault);
+    }
 
     let post_jaw = backend.state().jaw_width_m;
     // Empty jaws reach `close_w`; an object stalls them measurably wider. The measured held width
@@ -389,7 +400,7 @@ fn pick_with_rot(
             let hand = closing_hand(ctx, fk.ee_pos, &fk.ee_rot);
             ctx.mem.grasps.found_nothing(as_seen(&live_slot), &hand);
         }
-        ctx.settle_gripper(backend, open_w, 35, 100, false);
+        ctx.let_go(backend, open_w, &excluded);
         return Err(fault);
     }
     ctx.mem.grasps.forget(target_key);
@@ -463,7 +474,8 @@ fn pick_with_rot(
     // (`saucer`, `plate`) cleanly clear their support by >= 55 mm.
     let lift_z = (live_top_z + approach_clear).max(live_grasp.z + approach_clear.max(0.055));
     let lift_z = lift_z + ctx.hangs_m;
-    let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, lift_z);
+    // Straight up from where the hand is: it may have moved over to the thing while it closed.
+    let lift_pos = Vector3::new(fk_grasp.ee_pos.x, fk_grasp.ee_pos.y, lift_z);
     let (lift_path, _) =
         match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &lift_contact) {
             Ok(p) => p,
@@ -552,8 +564,6 @@ fn higher_start(
         })
 }
 
-/// Longest wait for the jaws to come to rest on a thing (ms).
-const CLOSE_TICKS: usize = 600;
 /// Largest share of the object's half-size, and distance (m), the fingers may grip off-center.
 const MAX_SIDE_SHARE: f64 = 0.5;
 const MAX_SIDE_M: f64 = 0.011;
@@ -628,9 +638,13 @@ pub fn clear_grasp(
     if 2.0 * b <= ctx.cfg.robot.gripper_max_width_m {
         frames.push((roomier_half_turn(ctx, backend, grasp_pos, quarter), a));
     }
-    let contact = [slot.key];
-    let mut margin =
-        |rot, shift| ctx.grasp_clearance_margin(backend, grasp_pos + shift, rot, &contact);
+    let mut margin = |rot, shift| {
+        ctx.grasp_room(
+            backend,
+            (grasp_pos + shift, rot),
+            (slot, half_width(slot, &rot)),
+        )
+    };
     let centered = frames
         .iter()
         .find(|&&(r, _)| margin(r, Vector3::zeros()) >= 0.0);
