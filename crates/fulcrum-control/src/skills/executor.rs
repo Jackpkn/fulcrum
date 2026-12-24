@@ -8,7 +8,7 @@ use crate::planner::{IkQuery, rotation_error_vec};
 use crate::shield::{SafetyShield, ShieldAction};
 use crate::skills::SkillContext;
 use crate::skills::look_again::{CAREFUL_M_S, MOST_DETOURS};
-use crate::swept::{HeldVolume, ObstacleScope, ObstacleSet, segment_motion_bound_m};
+use crate::swept::{HeldVolume, ObstacleSet, segment_motion_bound_m};
 use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, SafetyFault};
 use nalgebra::{Matrix3, Vector3};
 use std::time::Instant;
@@ -30,7 +30,7 @@ impl<'a> SkillContext<'a> {
         if !subject.is_empty() {
             self.mem.hand_goal = Some([target_pos.x, target_pos.y, target_pos.z].map(|v| v as f32));
         }
-        let scope = ObstacleScope::contact(contact);
+        let scope = self.scope(contact);
         let q_start = backend.state().q;
         let obs = ObstacleSet::from_memory(self.mem, scope, self.held);
         let query = IkQuery {
@@ -112,6 +112,18 @@ impl<'a> SkillContext<'a> {
         rot: Matrix3<f64>,
         contact: &[ObjectKey],
     ) -> f32 {
+        let obs = ObstacleSet::from_memory(self.mem, self.scope(contact), self.held);
+        self.margin_among(backend, pos, rot, &obs)
+    }
+
+    /// The same among obstacles that were gathered before.
+    pub(crate) fn margin_among(
+        &mut self,
+        backend: &dyn RobotBackend,
+        pos: Vector3<f64>,
+        rot: Matrix3<f64>,
+        obs: &ObstacleSet,
+    ) -> f32 {
         let q_start = backend.state().q;
         let Ok(q) = self.planner.solve_target_config(
             backend,
@@ -123,10 +135,9 @@ impl<'a> SkillContext<'a> {
         ) else {
             return f32::NEG_INFINITY;
         };
-        let obs = ObstacleSet::from_memory(self.mem, ObstacleScope::contact(contact), self.held);
         let c = self
             .verifier
-            .clearance_at(backend, &q, &obs, self.held, &self.cfg.spatial);
+            .clearance_at(backend, &q, obs, self.held, &self.cfg.spatial);
         c.env_margin_m.min(c.self_margin_m)
     }
 
@@ -210,6 +221,7 @@ impl<'a> SkillContext<'a> {
         } else {
             max_speed_m_s
         };
+        let (speed, force_limit_n) = self.gently(speed, force_limit_n);
         for _ in 0..MOST_DETOURS {
             let result = self.follow_path(
                 backend,
@@ -262,7 +274,7 @@ impl<'a> SkillContext<'a> {
         if let Some(v_cap) = max_speed_m_s {
             motion_cfg.fabric_max_speed_m_s = motion_cfg.fabric_max_speed_m_s.min(v_cap);
         }
-        let scope = ObstacleScope::contact(contact);
+        let scope = self.scope(contact);
         let dt = self.cfg.robot.control_dt_s;
         let blend_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 2.5).max(0.022);
         let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.0045);

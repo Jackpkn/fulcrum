@@ -7,6 +7,7 @@ pub mod feel;
 pub mod flip;
 pub mod free_place;
 pub mod grasp_choice;
+pub mod hanging;
 pub mod insert;
 pub mod look_again;
 pub mod pick;
@@ -21,13 +22,14 @@ pub mod push;
 pub mod rearrange;
 pub mod stack;
 pub mod surface_grasp;
+pub mod touching;
 pub mod unscrew;
 
 use crate::backend::{RobotBackend, copy_slice_to_fixed};
 use crate::fabric::GeometricFabricController;
 use crate::observer::MomentumObserver;
 use crate::planner::GlobalPlanner;
-use crate::swept::{HeldVolume, SweptVerifier};
+use crate::swept::{HeldVolume, ObstacleScope, SweptVerifier, TouchZone};
 use fulcrum_memory::WorldMemory;
 use fulcrum_shm::ShmBus;
 use fulcrum_simd::PointCloudSoA;
@@ -135,6 +137,12 @@ pub struct SkillContext<'a> {
     pub held: Option<HeldVolume>,
     /// Object being pushed, so its hidden parts are not mistaken for foreign obstacles.
     pub pushed: Option<crate::push_dynamics::PushedObject>,
+    /// Set while the hand works where it cannot avoid touching: motions are then slow and gentle.
+    pub touch: Option<TouchZone>,
+    /// How much further the thing in the hand may hang down than was seen (m).
+    pub hangs_m: f64,
+    /// Grasps of this command that ran into something.
+    pub felt: Vec<touching::Felt>,
     pub peak_force_n: f32,
     pub min_clearance_m: f32,
     pub cloud_scratch: &'a mut PointCloudSoA,
@@ -142,6 +150,14 @@ pub struct SkillContext<'a> {
 }
 
 impl<'a> SkillContext<'a> {
+    /// What a motion may touch now.
+    pub(crate) fn scope<'k>(&self, contact: &'k [ObjectKey]) -> ObstacleScope<'k> {
+        ObstacleScope {
+            touch: self.touch,
+            ..ObstacleScope::contact(contact)
+        }
+    }
+
     pub fn top_down_rot() -> Matrix3<f64> {
         Matrix3::new(1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0)
     }
@@ -304,7 +320,7 @@ impl<'a> SkillContext<'a> {
             q_prev = q_next.clone();
             chain.push(q_next);
         }
-        let scope = crate::swept::ObstacleScope::contact(contact);
+        let scope = self.scope(contact);
         self.verifier
             .verify_path(backend, self.mem, &chain, scope, self.held)?;
         self.execute_verified_path(
@@ -349,6 +365,13 @@ impl<'a> SkillContext<'a> {
         let center = fk.ee_pos + fk.ee_rot * off;
         let axis = fk.ee_rot * Vector3::new(0.0, 0.0, (h.half_z_m - h.radius_m).max(0.0) as f64);
         let (pa, pb) = (center - axis, center + axis);
+        // What was hidden when it was gripped comes into view now that it hangs free.
+        let down = Vector3::new(0.0, 0.0, self.hangs_m);
+        let (pa, pb) = if pa.z < pb.z {
+            (pa - down, pb)
+        } else {
+            (pa, pb - down)
+        };
         self.mem.esdf.claim_unowned_within_capsule(
             [pa.x as f32, pa.y as f32, pa.z as f32],
             [pb.x as f32, pb.y as f32, pb.z as f32],

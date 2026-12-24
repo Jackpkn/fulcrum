@@ -24,6 +24,8 @@ pub struct DisturbedBackend {
     grip_m: f64,
     /// First tick after it at which the hand was told to open: the robot has noticed and stopped.
     pub let_go_at: Option<u64>,
+    /// Largest force (N) on anything that was not held between the fingers, the table left out.
+    pub pressed_n: f64,
 }
 
 impl DisturbedBackend {
@@ -37,6 +39,7 @@ impl DisturbedBackend {
             height_m: 0.0,
             grip_m: 0.0,
             let_go_at: None,
+            pressed_n: 0.0,
         }
     }
 
@@ -93,6 +96,7 @@ impl RobotBackend for DisturbedBackend {
             self.let_go_at = Some(self.ticks);
         }
         self.inner.step_torque(tau_nm, gripper_width_m);
+        self.pressed_n = self.pressed_n.max(self.inner.push_force().0);
     }
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud: &mut PointCloudSoA) {
         self.inner.perceive_into_memory(mem, cloud);

@@ -10,8 +10,9 @@ use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{CommandOp, CommandPacket, ObjectKey};
 use serde::Serialize;
 
-/// A pointed-at place and the found thing may differ by this much.
-const POINT_TOL_M: f64 = 0.06;
+/// Somebody points at the middle of a thing. The place may lie this far outside of what is seen of it, but not
+/// farther: then it is a neighbour.
+const POINT_TOL_M: f64 = 0.012;
 /// Pictures taken before a thing that was pointed at counts as not there.
 const LOOKS: usize = 6;
 const RUN_SEED: u64 = 7;
@@ -75,6 +76,17 @@ struct Seen {
 }
 
 impl Seen {
+    /// Whether the pointed-at place lies on this thing.
+    fn is_at(&self, p: [f64; 2]) -> bool {
+        gap(self.at, p) <= self.half[0].max(self.half[1]) + POINT_TOL_M
+    }
+
+    /// Wider than an open hand: for a thing that is to be carried this is it together with a neighbour, and what is
+    /// named now might turn out to be the neighbour.
+    fn is_too_wide(&self, widest_m: f64) -> bool {
+        2.0 * self.half[0].min(self.half[1]) >= widest_m
+    }
+
     /// A thing in the box that a hand can take. The box's own walls are long or lie at its edge.
     fn is_thing_in(&self, (centre, half): ([f64; 2], [f64; 2]), widest_m: f64) -> bool {
         let inner = half.map(|h| h - WALL_EDGE_M);
@@ -133,12 +145,14 @@ impl Hands {
     }
 
     fn find(&mut self, world: &mut dyn Workcell, thing: &Pointed) -> Option<ObjectKey> {
+        let widest = world.spec().gripper_max_width_m;
         for _ in 0..LOOKS {
             let seen = self.look(world);
             let best = seen
                 .iter()
                 .min_by(|a, b| gap(a.at, thing.at).total_cmp(&gap(b.at, thing.at)))
-                .filter(|s| gap(s.at, thing.at) <= POINT_TOL_M);
+                .filter(|s| s.is_at(thing.at))
+                .filter(|s| thing.container || !s.is_too_wide(widest));
             let named =
                 best.and_then(|b| self.name_cluster(world, b.id, &thing.name, thing.container));
             if named.is_some() {
@@ -293,5 +307,22 @@ fn describe(e: &Event, before: usize) -> String {
         Event::NotConfirmed { step } => format!("step {} not confirmed", before + step + 1),
         Event::Undone { step } => format!("step {} undone", before + step + 1),
         Event::Done { step } => format!("step {} done", before + step + 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_neighbour_is_not_the_thing_that_was_pointed_at() {
+        let can = Seen {
+            id: 1,
+            at: [0.540, 0.100],
+            top_m: 0.078,
+            half: [0.022, 0.022, 0.009],
+        };
+        assert!(can.is_at([0.552, 0.110]), "pointed at it, a little off");
+        assert!(!can.is_at([0.554, 0.061]), "pointed at what lies beside it");
     }
 }

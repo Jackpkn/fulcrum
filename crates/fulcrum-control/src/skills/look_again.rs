@@ -6,7 +6,6 @@
 
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
-use crate::swept::ObstacleScope;
 use fulcrum_types::{ObjectKey, VisibilityState};
 
 /// Speed of a motion through something in doubt (m/s).
@@ -31,7 +30,7 @@ impl SkillContext<'_> {
         heeding_doubts: bool,
     ) -> bool {
         self.mem.doubts.heeded = heeding_doubts;
-        let scope = ObstacleScope::contact(contact);
+        let scope = self.scope(contact);
         let clear = self
             .verifier
             .verify_path(backend, self.mem, path, scope, self.held)
@@ -55,7 +54,7 @@ impl SkillContext<'_> {
             &self.cfg.motion,
             &backend.state().q,
             goal,
-            ObstacleScope::contact(contact),
+            self.scope(contact),
             self.held,
         );
         self.mem.doubts.heeded = false;

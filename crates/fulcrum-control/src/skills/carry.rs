@@ -196,10 +196,15 @@ pub fn execute_carry(
         let q_now = backend.state().q;
         let yaw = object_grasp_yaw_rad(src_slot.quat_world, src_slot.half_extents);
         let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
-        let gp = choose_grasp(ctx, backend, &src_slot, grasp_mode, rot, true)?.pose;
+        let grasp = choose_grasp(ctx, backend, &src_slot, grasp_mode, rot, true)?;
+        let gp = grasp.pose;
         let pos_tol = ctx.cfg.spatial.safety_clearance_m as f64 * 0.5;
-        let grasp_obs =
-            ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[source_key]), None);
+        let source = [source_key];
+        let grasp_scope = ObstacleScope {
+            touch: grasp.touch,
+            ..ObstacleScope::contact(&source)
+        };
+        let grasp_obs = ObstacleSet::from_memory(ctx.mem, grasp_scope, None);
         let q_grasp = ctx.planner.solve_clear_target_config(
             backend,
             ctx.verifier,

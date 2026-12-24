@@ -102,6 +102,9 @@ fn drift(points: &[(f32, f32)], least: f32) -> Option<f32> {
 /// Looks at the size: this many are enough to use it, and after this many it is final.
 const ENOUGH_SIZES: usize = 5;
 const MOST_SIZES: usize = 30;
+/// A thing is at most this many times as large as what was known of it: whoever named it saw a good part of it.
+/// Larger clusters are several things, or the box they lie in.
+const MOST_GROWTH: f32 = 2.5;
 /// Looks that differ by less than this are as good as many (m).
 const SAME_M: f32 = 0.0015;
 
@@ -261,8 +264,11 @@ impl Settled {
             {
                 continue;
             }
+            let longest = |h: [f32; 3]| h[0].max(h[1]).max(h[2]);
+            let most = MOST_GROWTH * longest(slot.half_extents);
             let alone = clusters.iter().find(|c| {
                 covers(c, slot.pos_world)
+                    && longest(c.half_extents) <= most
                     && known.iter().all(|(k, p)| *k == slot.key || !covers(c, *p))
             });
             let Some(c) = alone else { continue };
@@ -627,6 +633,23 @@ mod tests {
             s.learn_sizes(&mut slot, &[look(lying)], &[]);
         }
         assert_eq!(slot[0].half_extents, lying);
+    }
+
+    #[test]
+    fn a_thing_never_grows_to_the_size_of_its_box() {
+        let mut s = Settled::default();
+        let mut slot = [seen([0.5, 0.1, 0.036], 0.0, HALF, 0)];
+        let blob = ObservedCluster {
+            centroid: [0.5, 0.1, 0.04],
+            half_extents: [0.115, 0.155, 0.048],
+            quat: None,
+            point_count: 900,
+            mean_rgb: None,
+        };
+        for _ in 0..40 {
+            s.learn_sizes(&mut slot, &[blob], &[]);
+        }
+        assert_eq!(slot[0].half_extents, HALF);
     }
 
     /// A person pushes a thing quickly, and the arm hides it for good while its place is still "seen" now and then.

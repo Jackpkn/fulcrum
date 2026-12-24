@@ -7,7 +7,9 @@ use crate::skills::pick::{
     GraspPose, clear_grasp, object_grasp_yaw_rad, plan_grasp_pose, roomier_half_turn,
 };
 use crate::skills::surface_grasp::{Fingers, Hold, holds};
+use crate::skills::touching::tight_grasp;
 use crate::skills::{SkillContext, rotate_around_axis};
+use crate::swept::TouchZone;
 use fulcrum_memory::grasp_belief::{Close, Seen};
 use fulcrum_memory::rotate_vec_by_quat;
 use fulcrum_types::{GraspMode, ObjectSlot, SafetyFault};
@@ -40,10 +42,32 @@ pub struct Grasp {
     pub thin: bool,
     /// The wrist angle was chosen for this place and does not fit another one.
     pub fixed_angle: bool,
+    /// There is no room to go there without touching the neighbours.
+    pub touch: Option<TouchZone>,
 }
 
-/// `rot` is the wrist frame for the fitted box. With `free` the hand may move and turn.
+/// `rot` is the wrist frame for the fitted box. With `free` the hand may move and turn. A grasp that touches nothing
+/// comes before one that brushes neighbours.
 pub fn choose_grasp(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    slot: &ObjectSlot,
+    mode: GraspMode,
+    rot: Matrix3<f64>,
+    free: bool,
+) -> Result<Grasp, SafetyFault> {
+    let usual = usual_grasp(ctx, backend, slot, mode, rot, free);
+    let is_free = |g: &Grasp| {
+        let p = &g.pose;
+        ctx.has_room_at(backend, p.grasp_pos, p.base_rot, &[slot.key])
+    };
+    if !free || usual.as_ref().is_ok_and(is_free) {
+        return usual;
+    }
+    tight_grasp(ctx, backend, slot, mode, rot).map_or(usual, Ok)
+}
+
+fn usual_grasp(
     ctx: &mut SkillContext<'_>,
     backend: &dyn RobotBackend,
     slot: &ObjectSlot,
@@ -75,6 +99,7 @@ pub fn choose_grasp(
         beside: Vector3::zeros(),
         thin: pose.use_rim_grasp,
         fixed_angle: side != Vector3::zeros(),
+        touch: None,
     })
 }
 
@@ -139,6 +164,7 @@ fn likeliest_grasp(
             beside: Vector3::zeros(),
             thin: false,
             fixed_angle: true,
+            touch: None,
         })
 }
 
@@ -158,25 +184,7 @@ fn surface_grasp(
     slot: &ObjectSlot,
     mode: GraspMode,
 ) -> Option<Grasp> {
-    let points = thinned(ctx.mem.surface_of(slot)?);
-    let robot = &ctx.cfg.robot;
-    let fingers = Fingers {
-        widest: robot.gripper_max_width_m,
-        pad_half_width: PAD_HALF_WIDTH_M,
-        thickness: 2.0 * robot.gripper_finger_half_thick_m,
-        depth: 0.65 * robot.gripper_finger_length_m,
-    };
-    let mut refused: Vec<Hold> = Vec::new();
-    for hold in holds(&points, &fingers) {
-        if refused.len() >= MOST_CHECKS {
-            break;
-        }
-        if refused
-            .iter()
-            .any(|r| r.is_near(&hold, SAME_PLACE_M, SAME_ANGLE_RAD))
-        {
-            continue;
-        }
+    for (hold, thin) in seen_holds(ctx, slot) {
         let part = held_part(slot, &hold);
         let yaw = object_grasp_yaw_rad(part.quat_world, part.half_extents);
         let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
@@ -188,17 +196,45 @@ fn surface_grasp(
                 pose: pose.moved(rot, Vector3::zeros()),
                 side,
                 beside: side,
-                thin: hold.width < WALL_M,
+                thin,
                 fixed_angle: true,
+                touch: None,
             });
         }
-        refused.push(hold);
     }
     None
 }
 
+/// Different holds on the seen surface, the best first, and whether each is one of a thin wall.
+pub(crate) fn seen_holds(ctx: &SkillContext<'_>, slot: &ObjectSlot) -> Vec<(Hold, bool)> {
+    let Some(surface) = ctx.mem.surface_of(slot) else {
+        return Vec::new();
+    };
+    let robot = &ctx.cfg.robot;
+    let fingers = Fingers {
+        widest: robot.gripper_max_width_m,
+        pad_half_width: PAD_HALF_WIDTH_M,
+        thickness: 2.0 * robot.gripper_finger_half_thick_m,
+        depth: 0.65 * robot.gripper_finger_length_m,
+    };
+    let mut different: Vec<Hold> = Vec::new();
+    for hold in holds(&thinned(surface), &fingers) {
+        if different.len() >= MOST_CHECKS {
+            break;
+        }
+        let is_like = |r: &Hold| r.is_near(&hold, SAME_PLACE_M, SAME_ANGLE_RAD);
+        if !different.iter().any(is_like) {
+            different.push(hold);
+        }
+    }
+    different
+        .into_iter()
+        .map(|h| (h, h.width < WALL_M))
+        .collect()
+}
+
 /// The part between the fingers as an object of its own, standing on the same ground.
-fn held_part(slot: &ObjectSlot, hold: &Hold) -> ObjectSlot {
+pub(crate) fn held_part(slot: &ObjectSlot, hold: &Hold) -> ObjectSlot {
     let bottom = slot.pos_world[2] - slot.half_extents[2];
     let half_z = (0.5 * (hold.top as f32 - bottom)).max(0.002);
     let half_w = (0.5 * hold.width) as f32;

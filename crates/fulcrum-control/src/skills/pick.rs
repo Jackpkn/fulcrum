@@ -5,6 +5,7 @@ use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
 use crate::skills::closing::{as_held, hand_yaw};
 use crate::skills::grasp_choice::{Grasp, as_seen, choose_grasp, closing_hand};
+use crate::skills::touching::{TOUCH_TRIES, ran_into_something};
 use crate::swept::HeldVolume;
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::Vector3;
@@ -48,7 +49,7 @@ pub fn execute_pick(
         .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?
         .pos_world;
     let t_fail = std::time::Instant::now();
-    let fault = match pick_once(ctx, backend, target_key, requested_mode) {
+    let fault = match pick_feeling(ctx, backend, target_key, requested_mode) {
         Err(f) if ctx.held.is_none() && disturbance_recoverable(f.kind) => f,
         done => return done,
     };
@@ -94,7 +95,35 @@ pub fn execute_pick(
         t_fail.elapsed().as_micros() as u64,
         0,
     );
-    pick_once(ctx, backend, target_key, requested_mode)
+    pick_feeling(ctx, backend, target_key, requested_mode)
+}
+
+/// Pick; where the hand had to go between things and ran into one, back out and try the next roomiest place.
+fn pick_feeling(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+) -> Result<(), SafetyFault> {
+    for left in (0..TOUCH_TRIES).rev() {
+        let done = pick_once(ctx, backend, target_key, requested_mode);
+        let Some(zone) = ctx.touch else { return done };
+        let result = match done {
+            Err(f) if left > 0 && ctx.held.is_none() && ran_into_something(&f) => {
+                backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+                ctx.touch = Some(zone);
+                let out = ctx.retreat_up(backend, &[target_key]);
+                backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+                out.is_err().then_some(Err(f))
+            }
+            done => Some(done),
+        };
+        ctx.touch = None;
+        if let Some(r) = result {
+            return r;
+        }
+    }
+    unreachable!("the last try always returns")
 }
 
 fn disturbance_recoverable(kind: FaultKind) -> bool {
@@ -124,10 +153,32 @@ fn pick_once(
     let yaw = object_grasp_yaw_rad(slot.quat_world, slot.half_extents);
     let aligned =
         crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
-    execute_pick_with_rot(ctx, backend, target_key, requested_mode, aligned, true)
+    pick_with_rot(ctx, backend, target_key, requested_mode, aligned, true)
 }
 
+/// Pick with the hand turned as given. The leave to brush against things ends with it.
 pub fn execute_pick_with_rot(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+    rot: nalgebra::Matrix3<f64>,
+    allow_yaw_alternatives: bool,
+) -> Result<(), SafetyFault> {
+    let done = pick_with_rot(
+        ctx,
+        backend,
+        target_key,
+        requested_mode,
+        rot,
+        allow_yaw_alternatives,
+    );
+    ctx.touch = None;
+    done
+}
+
+/// Leaves `ctx.touch` set if the hand had to go between things; the caller ends it.
+fn pick_with_rot(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,
@@ -152,6 +203,7 @@ pub fn execute_pick_with_rot(
         beside,
         thin,
         fixed_angle,
+        touch,
     } = choose_grasp(
         ctx,
         backend,
@@ -167,7 +219,7 @@ pub fn execute_pick_with_rot(
         approach_clear,
         base_rot,
         grasp_pos,
-        pre_pos,
+        mut pre_pos,
         ..
     } = pose;
     let excluded = [target_key];
@@ -209,6 +261,10 @@ pub fn execute_pick_with_rot(
                 Err(_) => return Err(first_err),
             }
         }
+        Err(e) if touch.is_some() => {
+            pre_pos = higher_start(ctx, backend, pre_pos, base_rot, target_key).ok_or(e)?;
+            ctx.plan_verified_to_pose(backend, pre_pos, base_rot, target_key, &[])?
+        }
         Err(e) => return Err(e),
     };
 
@@ -249,6 +305,11 @@ pub fn execute_pick_with_rot(
     let live_top_z = live_slot.pos_world[2] as f64 + live_slot.half_extents[2] as f64;
     let live_grasp = pose.usual_place(&live_slot) + side;
     let grasp_z_above_center = (live_grasp.z - live_slot.pos_world[2] as f64).max(0.0);
+    // From here on the hand is among the neighbours.
+    ctx.touch = touch;
+    if touch.is_some() {
+        ctx.note_felt(live_grasp, &chosen_rot);
+    }
     let (desc_path, _) =
         match ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded) {
             Ok(p) => p,
@@ -376,6 +437,12 @@ pub fn execute_pick_with_rot(
     ctx.mem
         .objects
         .set_held(target_key, true, backend.state().timestamp_ns);
+    ctx.hangs_m = crate::skills::hanging::unseen_below(
+        ctx.mem.objects.active_slots(),
+        &live_slot,
+        ctx.mem.esdf.table_z().unwrap_or(0.0),
+        ctx.cfg.spatial.voxel_size_m,
+    );
     ctx.mem.doubts.forget_under(&live_slot);
     let pads = fk_grasp.ee_rot.column(0);
     ctx.mem
@@ -392,6 +459,7 @@ pub fn execute_pick_with_rot(
     // Lift high enough above BOTH the object top and the clamped grasp height so thin objects
     // (`saucer`, `plate`) cleanly clear their support by >= 55 mm.
     let lift_z = (live_top_z + approach_clear).max(live_grasp.z + approach_clear.max(0.055));
+    let lift_z = lift_z + ctx.hangs_m;
     let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, lift_z);
     let (lift_path, _) =
         match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &lift_contact) {
@@ -436,6 +504,7 @@ pub fn execute_pick_with_rot(
         fault.metric_b = empty_jaw_m as f32;
         return Err(fault);
     }
+    ctx.see_what_hangs(backend);
     ctx.trace.push_stage(
         "pick_lift",
         t_lift.elapsed().as_micros() as u64,
@@ -458,6 +527,26 @@ pub fn execute_pick_with_rot(
         FaultKind::None,
     );
     Ok(())
+}
+
+/// How much higher the hand starts when its neighbours tower over the thing (m).
+const HIGHER_M: [f64; 3] = [0.03, 0.06, 0.09];
+
+/// The lowest place above `pre_pos` that is free of everything.
+fn higher_start(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    pre_pos: Vector3<f64>,
+    rot: nalgebra::Matrix3<f64>,
+    target_key: ObjectKey,
+) -> Option<Vector3<f64>> {
+    HIGHER_M
+        .map(|up| pre_pos + Vector3::new(0.0, 0.0, up))
+        .into_iter()
+        .find(|at| {
+            ctx.plan_verified_to_pose(backend, *at, rot, target_key, &[])
+                .is_ok()
+        })
 }
 
 /// Longest wait for the jaws to come to rest on a thing (ms).
@@ -570,7 +659,7 @@ pub fn clear_grasp(
 const SUPPORT_GAP_M: f32 = 0.015;
 
 /// The known object that `slot` rests on, if it is not on the table.
-fn support_of(slots: &[ObjectSlot], slot: &ObjectSlot) -> Option<ObjectKey> {
+pub(crate) fn support_of(slots: &[ObjectSlot], slot: &ObjectSlot) -> Option<ObjectKey> {
     let bottom = slot.pos_world[2] - slot.half_extents[2];
     slots
         .iter()

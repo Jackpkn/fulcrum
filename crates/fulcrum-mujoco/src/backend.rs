@@ -298,6 +298,7 @@ unsafe extern "C" {
     fn fulcrum_mj_body_pose(ctx: *const FulcrumMj, body: *const c_char, out: *mut f64) -> i32;
     fn fulcrum_mj_set_friction(ctx: *mut FulcrumMj, body: *const c_char, mu: f64) -> i32;
     fn fulcrum_mj_robot_touches(ctx: *const FulcrumMj, body: *const c_char) -> i32;
+    fn fulcrum_mj_push_force(ctx: *const FulcrumMj, name: *mut *const c_char) -> f64;
     fn fulcrum_mj_set_qpos(ctx: *mut FulcrumMj, qpos: *const f64, nq: i32) -> i32;
     fn fulcrum_mj_get_qpos(ctx: *const FulcrumMj, out: *mut f64, max_count: i32) -> i32;
     fn fulcrum_mj_place_joint(
@@ -610,6 +611,19 @@ impl MujocoBackend {
     /// Whether an arm touches this body or anything attached to it.
     pub fn robot_touches(&self, body: &str) -> bool {
         cname(body).is_ok_and(|b| unsafe { fulcrum_mj_robot_touches(self.ptr, b.as_ptr()) } == 1)
+    }
+
+    /// Largest force (N) with which the robot, or the thing it holds, presses on anything else but the table,
+    /// and on what.
+    pub fn push_force(&self) -> (f64, &str) {
+        let mut name = std::ptr::null();
+        let force = unsafe { fulcrum_mj_push_force(self.ptr, &mut name) };
+        if name.is_null() {
+            return (force, "");
+        }
+        // The model owns its names for as long as `self` lives.
+        let name = unsafe { CStr::from_ptr(name) };
+        (force, name.to_str().unwrap_or(""))
     }
 
     /// Sliding friction of a body against everything it touches, the fingers included.
