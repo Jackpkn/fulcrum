@@ -43,6 +43,17 @@ pub fn execute_pick(
     target_key: ObjectKey,
     requested_mode: GraspMode,
 ) -> Result<(), SafetyFault> {
+    pick_unless(ctx, backend, target_key, requested_mode, |_, _| false)
+}
+
+/// The same, but a thing that got lost is not gripped again where it `may_stay`. The first fault is reported then.
+pub(crate) fn pick_unless(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+    may_stay: impl FnOnce(&mut SkillContext<'_>, &mut dyn RobotBackend) -> bool,
+) -> Result<(), SafetyFault> {
     let now_ns = backend.state().timestamp_ns;
     let before = ctx
         .mem
@@ -77,7 +88,7 @@ pub fn execute_pick(
         .map(|i| (after[i] - before[i]).powi(2))
         .sum::<f32>()
         .sqrt();
-    if moved_m <= 1.25 * ctx.cfg.spatial.voxel_size_m {
+    if moved_m <= 1.25 * ctx.cfg.spatial.voxel_size_m || may_stay(ctx, backend) {
         return Err(fault);
     }
     // Keep the first failure visible to the episode log even if the retry succeeds (it may be
@@ -127,7 +138,7 @@ fn pick_feeling(
 }
 
 /// Whether the robot may still move by itself after this fault.
-fn may_move_on(kind: FaultKind) -> bool {
+pub(crate) fn may_move_on(kind: FaultKind) -> bool {
     !matches!(kind, FaultKind::Cancelled | FaultKind::EmergencyStop)
 }
 

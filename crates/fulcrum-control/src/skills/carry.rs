@@ -15,7 +15,7 @@ use crate::backend::RobotBackend;
 use crate::planner::IkQuery;
 use crate::skills::free_place::{is_between_walls, place_in};
 use crate::skills::grasp_choice::choose_grasp;
-use crate::skills::pick::{execute_pick, object_grasp_yaw_rad};
+use crate::skills::pick::{may_move_on, object_grasp_yaw_rad, pick_unless};
 use crate::skills::place::{LetGo, execute_place_turned};
 use crate::skills::rearrange::require_free_way;
 use crate::skills::{SkillContext, rotate_around_axis};
@@ -164,32 +164,43 @@ fn verify_placement(
     Ok(err_xy)
 }
 
-/// Look whether `before` now is where it was to go, and note it if so.
+fn is_loss(kind: FaultKind) -> bool {
+    matches!(kind, FaultKind::SlipDetected | FaultKind::GripperEmpty)
+}
+
+/// Look whether `before` now is where it was to go. Returns where it is and how far off (m).
 fn look_if_there(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     before: &ObjectSlot,
     dest: &Destination,
     dest_target: ObjectKey,
-) -> Result<(), SafetyFault> {
+) -> Result<([f32; 3], f32), SafetyFault> {
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-    let now_ns = backend.state().timestamp_ns;
     let after = *ctx.mem.objects.require_observed(
         before.key,
-        now_ns,
+        backend.state().timestamp_ns,
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
     let err_m = verify_placement(before, &after, dest, dest_target)?;
+    Ok((after.pos_world, err_m))
+}
+
+fn note_carried(
+    ctx: &mut SkillContext<'_>,
+    now_ns: u64,
+    (source, dest): (ObjectKey, ObjectKey),
+    (at, err_m): ([f32; 3], f32),
+) {
     ctx.mem.deltas.push(
         now_ns,
         DeltaEventKind::CarrySucceeded,
-        before.key,
-        dest_target,
-        after.pos_world,
+        source,
+        dest,
+        at,
         err_m,
         FaultKind::None,
     );
-    Ok(())
 }
 
 pub fn execute_carry(
@@ -333,7 +344,9 @@ pub fn execute_carry(
     let mut bound_for = dest;
     for _ in 0..max_attempts {
         let picked = if ctx.held.map(|h| h.key) != Some(source_key) {
-            execute_pick(ctx, backend, source_key, grasp_mode)
+            pick_unless(ctx, backend, source_key, grasp_mode, |ctx, backend| {
+                look_if_there(ctx, backend, &src_slot, &bound_for, dest_target).is_ok()
+            })
         } else {
             Ok(())
         };
@@ -356,25 +369,36 @@ pub fn execute_carry(
         });
         let live = match transported {
             Ok(live) => live,
-            // Bounded recovery: the payload slipped or was taken; re-acquire it where it now is.
-            Err(f) if matches!(f.kind, FaultKind::SlipDetected | FaultKind::GripperEmpty) => {
+            Err(f) if ctx.held.is_some() && !is_loss(f.kind) || !may_move_on(f.kind) => {
+                return Err(f);
+            }
+            Err(f) => {
                 ctx.abandon_payload(backend);
-                last_fault = f;
                 // It may have dropped where it belongs, and is then left there.
                 backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
                 ctx.find_again(backend, source_key);
-                if look_if_there(ctx, backend, &src_slot, &bound_for, dest_target).is_ok() {
+                if let Ok(end) = look_if_there(ctx, backend, &src_slot, &bound_for, dest_target) {
+                    let now_ns = backend.state().timestamp_ns;
+                    note_carried(ctx, now_ns, (source_key, dest_target), end);
                     let beside: Vec<_> =
                         extra_contact.iter().copied().chain([source_key]).collect();
                     return ctx.back_out(backend, &beside);
                 }
+                // Bounded recovery: the payload slipped or was taken; re-acquire it where it now is.
+                if !is_loss(f.kind) {
+                    return Err(f);
+                }
+                last_fault = f;
                 continue;
             }
-            Err(f) => return Err(f),
         };
 
         match look_if_there(ctx, backend, &src_slot, &live, dest_target) {
-            Ok(()) => return Ok(()),
+            Ok(end) => {
+                let now_ns = backend.state().timestamp_ns;
+                note_carried(ctx, now_ns, (source_key, dest_target), end);
+                return Ok(());
+            }
             // Seen, but not where it was to go.
             Err(f) if f.kind == FaultKind::InvalidTarget && f.link_or_code != 0 => last_fault = f,
             Err(f) => return Err(f),
