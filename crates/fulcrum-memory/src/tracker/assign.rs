@@ -449,7 +449,7 @@ mod tests {
                 now_ns: 60_000_000_000,
             };
             let slot = |c: ObservedCluster, seen_s: f32| ObjectSlot {
-                last_seen_ns: at_ease.now_ns - (seen_s * 1e9) as u64,
+                last_seen_ns: at_ease.now_ns - (f64::from(seen_s) * 1e9) as u64,
                 ..sought(c, Unseen::Gone).slot
             };
             let lost = ObjectSlot {
