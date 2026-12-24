@@ -1,5 +1,70 @@
 # Current experiment
 
+## Move while touching: better, not merged yet · physics/touch-move at 7d470e3
+
+Failure: in a bin or a part-filled box the robot refused grasps and places because the usual 16 mm to everything cannot be kept there. Owner:
+grasp choice, the way down and the collision scope in control. **Not merged into `physics/bench`**: the rule fixed beforehand allows no press above
+32 N on anything but the plug's socket, and one run has 60 N. Seeds 601-605 are unused, so there is no `bench_v5`.
+
+39 matched practice runs, 320x240 colour cameras. Both programs use the same stand-in for the VLM and the same force meter:
+
+| Task | 3bcca4f | 7d470e3 | Largest press on a loose or fixed thing, before / now (N) |
+|---|---:|---:|---:|
+| Control: one cube | 8 of 8 | 8 of 8 | 13 / 13 |
+| Plug into socket | 11 of 12 | 11 of 12 | 374 / 374: a person throws a thing into the held plug (118); socket left out |
+| One thing from a bin | 1 of 8 | **6 of 8** | 6 / 11 |
+| Moving belt, sort four | 6 of 11 | 7 of 11 | 167 / **60** |
+| All 39 | 26 | **32** | |
+| Wrongly claimed done | 0 | 0 | |
+
+| Condition | Result |
+|---|---|
+| At least 4 more finished | met: 6 gained, none lost |
+| False claims not higher | met: 0 and 0 |
+| No press above 32 N | **not met**: belt 115 with surprise, 60 N on the belt |
+| 12 runs not used before, not lower | not run for this revision, since the rule had failed already |
+
+An earlier revision (df34ddc) was tried on 12 held-out runs (bin 125-130, belt 107-112): 7 against 5 finished, bin 1 and 1, belt 6 and 4.
+It pressed the bin with 61 N. Those seeds count as seen now. Rows of all these runs: `docs/validation/touch_practice/runs.csv`.
+Seeds 115-118 and 121-124 were used while working, so the gain on them is likely larger than on new scenes.
+
+Causes, measured on recordings with the true geometry:
+
+- The open fingers do fit in most of these bins, with 0.9 to 24 mm of air, but 16 mm were asked for.
+- 61 N on the bin: a finger landed on the wall at 4 cm/s. Of 4.7 mm of counted room only 1 mm was air, the rest was camera error.
+- 138 N on the bin (128): the grip came up empty, and the hand left at 14 cm/s while a finger was still beside the wall.
+- Slow was also weak: at 2 cm/s the controller pulled with 2.5 N and could not lift 250 g. Slow motions counted as stalled too.
+- Bin 118: the way down was straight in joint angles and bowed by up to 1 cm into the wall. There was 0.9 mm of air.
+- 60 N on the belt: the memory had pinned the name of a block to a patch of bare belt, 12 mm thick, since second 46. The hand went to grip it.
+
+What changed, for all tasks alike:
+
+- `swept::TouchZone`: a contact mode for one place and one skill. Inside it fingers and payload may brush things, the housing keeps 7 mm of clearance, the arm
+  keeps the full distance, and delicate things are not touched. The motion runs at 2 to 5 cm/s and stops at 8 N. The shield and the 32 N limit are unchanged.
+- `skills/touching.rs`: the usual grasp comes first, the roomiest one only if there is no room. The hand goes down straight, notes where it ran into
+  something and tries beside it, and always leaves gently. A thing that stands too high is not let go.
+- `skills/hanging.rs`: a thing of which only the top was seen is lifted higher until all of it is in view.
+- Stand-in of the benchmark: a pointed-at place must be the middle of what is named. This changed no result of 3bcca4f on the bin or elsewhere up to
+  the last tightening (f5a2e50), which was not rerun with the old program.
+
+Film, 3bcca4f above, 7d470e3 below, bin 115-118 messy (practice scenes): `videos/physics/bin_practice_old_vs_touch.mp4` (local, not in git).
+
+Regressions: 341 tests pass, 2 ignored. 13 of them are new simulated tests of the touch mode and its limits. No separate reviewer: the author
+reviewed the code and fixed two serious findings (the contact mode stayed open after a flip; a normal retreat had changed).
+
+Open:
+
+- Memory: a name can move to a patch of the belt when the real thing is out of view. A thing that was 44 mm high cannot be 12 mm thin.
+  This blocks the merge. Bin 128 also shows two stacked things taken for one, in colours that differ.
+- Bin 117: the wanted thing is not told apart from its neighbours, and the run ends at once with "cannot see".
+- Worse than before: on belt 115 the first can takes 35 to 40 s instead of 8. It stops too high in the box, is not let go and is tried
+  again slowly, while the rest passes by. The old program let go there and was right. With surprise the run falls from 75% to 25% of its goals,
+  and the belt as a whole from 89% to 86%, though one more run is finished.
+- "Compare with what was felt" is still simple: a place that was hit is ruled out. The direction of the push is not used.
+
+Next: stop names from moving to surfaces, then repeat the 39 runs, and the 12 on unused bin 107-112 and belt 101-106.
+If that passes, merge and score both programs once on 601-605.
+
 ## Hold: who is who, and honest claims · 3bcca4f
 
 Failure: on the belt the robot lost or mixed up things that look alike, and twice believed a goal was reached that was not. Owner:
