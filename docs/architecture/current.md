@@ -27,7 +27,8 @@ Practice before the merge, finished runs, 9c8ac5e against the merged program, no
 | 39 used while working (115-118 all four tasks, 121-124 plug and belt) | 22 | 26 |
 | 12 not used while working (125-130 plug and belt, messy) | 6 | 10 |
 
-The 39 runs were scored with three versions (all 26). The first two were not merged: a review found that a thing of another colour could pass as the
+The 39 runs were scored with three versions (all 26), after an earlier one had 15 against 13 on 23 of them with one false
+claim. The first two of the three were not merged: a review found that a thing of another colour could pass as the
 lost one, and the two-arm suite found that a thing lost for seconds took the cluster of its twin. The last version repeated all 51 runs.
 
 Causes, each proven in a recording or trace:
