@@ -9,8 +9,8 @@
 //! single picture in which it was named may have shown half of it, or a piece of its neighbour as well.
 
 use crate::registry::rotate_vec_by_quat;
-use crate::tracker::ObservedCluster;
 use crate::tracker::partial::toppled;
+use crate::tracker::{ObservedCluster, sort3_extents_desc};
 use fulcrum_types::{ObjectKey, ObjectSlot, VisibilityState};
 use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -103,7 +103,8 @@ fn drift(points: &[(f32, f32)], least: f32) -> Option<f32> {
 const ENOUGH_SIZES: usize = 5;
 const MOST_SIZES: usize = 30;
 /// A thing is at most this many times as large as what was known of it: whoever named it saw a good part of it.
-/// Larger clusters are several things, or the box they lie in.
+/// Larger clusters are several things, or the box they lie in. Nor is it that many times thinner: what hides a
+/// part of a thing leaves a sliver in view, but does not make it one.
 const MOST_GROWTH: f32 = 2.5;
 /// Looks that differ by less than this are as good as many (m).
 const SAME_M: f32 = 0.0015;
@@ -264,11 +265,14 @@ impl Settled {
             {
                 continue;
             }
-            let longest = |h: [f32; 3]| h[0].max(h[1]).max(h[2]);
-            let most = MOST_GROWTH * longest(slot.half_extents);
+            let known_size = sort3_extents_desc(slot.half_extents);
+            let is_its_size = |c: &ObservedCluster| {
+                let size = sort3_extents_desc(c.half_extents);
+                size[0] <= MOST_GROWTH * known_size[0] && MOST_GROWTH * size[2] >= known_size[2]
+            };
             let alone = clusters.iter().find(|c| {
                 covers(c, slot.pos_world)
-                    && longest(c.half_extents) <= most
+                    && is_its_size(c)
                     && known.iter().all(|(k, p)| *k == slot.key || !covers(c, *p))
             });
             let Some(c) = alone else { continue };
@@ -650,6 +654,26 @@ mod tests {
             s.learn_sizes(&mut slot, &[blob], &[]);
         }
         assert_eq!(slot[0].half_extents, HALF);
+    }
+
+    /// Slivers of a block between others once made it 12 mm thin, and then a patch of belt had its size.
+    #[test]
+    fn a_thing_never_shrinks_to_a_sliver() {
+        let mut s = Settled::default();
+        let mut slot = [seen([0.5, 0.1, 0.022], 0.0, [0.022; 3], 0)];
+        for half in [[0.020, 0.006, 0.021], [0.022, 0.014, 0.006]] {
+            let sliver = ObservedCluster {
+                centroid: [0.5, 0.1, half[2]],
+                half_extents: half,
+                quat: None,
+                point_count: 30,
+                mean_rgb: None,
+            };
+            for _ in 0..40 {
+                s.learn_sizes(&mut slot, &[sliver], &[]);
+            }
+            assert_eq!(slot[0].half_extents, [0.022; 3], "{half:?}");
+        }
     }
 
     /// A person pushes a thing quickly, and the arm hides it for good while its place is still "seen" now and then.

@@ -229,6 +229,10 @@ impl LiveDisturbanceTracker {
         };
         let (choice, there) = self.who_is_who(cloud, clusters, &used_cluster, &known, &view);
         self.note_clearly_seen(&known, clusters, &choice, now_ns);
+        for (slot, ci) in registry.active_slots_mut().iter_mut().zip(&choice) {
+            let colour = ci.and_then(|ci| assign::first_colour(slot, &clusters[ci]));
+            slot.visual_sig = colour.unwrap_or(slot.visual_sig);
+        }
 
         // Pass 1: Verify stationary slots directly in their cached OBBs via NEON SIMD.
         let mut missing_indices = Vec::new();
