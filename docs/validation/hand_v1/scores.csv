@@ -1,0 +1,80 @@
+program,set,task,cell,seed,done,progress,claimed,sim_s,pressed_n
+old,new scenes,bin,messy+surprise,721,0,0.0,0,5.2,
+old,new scenes,bin,messy+surprise,722,0,0.0,0,11.6,
+old,new scenes,bin,messy+surprise,723,0,0.0,0,28.7,
+old,new scenes,bin,messy+surprise,724,0,0.0,0,6.5,
+old,new scenes,bin,messy+surprise,725,0,0.0,0,4.3,
+old,new scenes,bin,messy+surprise,726,0,0.0,0,5.1,
+old,new scenes,bin,messy+surprise,727,0,0.0,0,5.7,
+old,new scenes,bin,messy+surprise,728,0,0.0,0,11.6,
+old,new scenes,bin,messy+surprise,729,1,1.0,1,8.1,
+old,new scenes,conveyor,messy+surprise,721,1,1.0,1,43.2,
+old,new scenes,conveyor,messy+surprise,722,0,0.5,0,35.5,
+old,new scenes,conveyor,messy+surprise,723,1,1.0,1,49.6,
+old,new scenes,conveyor,messy+surprise,724,0,0.5,0,48.5,
+old,new scenes,conveyor,messy+surprise,725,0,0.75,0,63.1,
+old,new scenes,conveyor,messy+surprise,726,0,0.5,0,48.0,
+old,new scenes,plug,messy+surprise,721,0,0.0,0,21.0,
+old,new scenes,plug,messy+surprise,722,0,0.0,0,53.3,
+old,new scenes,plug,messy+surprise,723,0,0.0,0,23.3,
+old,new scenes,plug,messy+surprise,724,1,1.0,1,26.1,
+old,new scenes,plug,messy+surprise,725,1,1.0,1,26.4,
+old,new scenes,plug,messy+surprise,726,1,1.0,1,57.9,
+old,new scenes,single_control,messy+surprise,721,1,1.0,1,8.6,
+old,new scenes,single_control,messy+surprise,722,1,1.0,1,14.2,
+old,new scenes,single_control,messy+surprise,723,1,1.0,1,8.7,
+old,new scenes,single_control,messy+surprise,724,1,1.0,1,8.5,
+new,new scenes,bin,messy+surprise,721,0,0.0,0,11.6,0.0
+new,new scenes,bin,messy+surprise,722,0,0.0,1,19.8,8.0
+new,new scenes,bin,messy+surprise,723,1,1.0,1,16.5,3.8
+new,new scenes,bin,messy+surprise,724,0,0.0,0,52.1,18.4
+new,new scenes,bin,messy+surprise,725,1,1.0,1,9.0,6.5
+new,new scenes,bin,messy+surprise,726,1,1.0,1,80.3,40.0
+new,new scenes,bin,messy+surprise,727,1,1.0,1,12.7,30.7
+new,new scenes,bin,messy+surprise,728,0,0.0,1,8.8,3.2
+new,new scenes,bin,messy+surprise,729,1,1.0,1,7.2,5.9
+new,new scenes,conveyor,messy+surprise,721,1,1.0,1,40.6,5.2
+new,new scenes,conveyor,messy+surprise,722,1,1.0,1,41.4,4.1
+new,new scenes,conveyor,messy+surprise,723,0,0.75,1,63.2,89.5
+new,new scenes,conveyor,messy+surprise,724,1,1.0,1,42.9,5.8
+new,new scenes,conveyor,messy+surprise,725,0,0.75,0,82.0,4.4
+new,new scenes,conveyor,messy+surprise,726,1,1.0,1,77.0,18.9
+new,new scenes,plug,messy+surprise,721,1,1.0,1,16.8,51.4
+new,new scenes,plug,messy+surprise,722,1,1.0,1,14.7,51.3
+new,new scenes,plug,messy+surprise,723,0,0.0,0,63.6,14.0
+new,new scenes,plug,messy+surprise,724,0,0.0,0,10.9,9.3
+new,new scenes,plug,messy+surprise,725,1,1.0,1,30.3,36.6
+new,new scenes,plug,messy+surprise,726,1,1.0,1,16.9,46.9
+new,new scenes,single_control,messy+surprise,721,1,1.0,1,7.7,4.6
+new,new scenes,single_control,messy+surprise,722,1,1.0,1,7.8,5.6
+new,new scenes,single_control,messy+surprise,723,1,1.0,1,7.4,4.9
+new,new scenes,single_control,messy+surprise,724,1,1.0,1,7.3,3.3
+new,practice,bin,messy+surprise,711,1,1.0,1,28.1,4.8
+new,practice,bin,messy+surprise,712,1,1.0,1,18.8,3.0
+new,practice,bin,messy+surprise,713,1,1.0,1,20.1,14.4
+new,practice,bin,messy+surprise,714,1,1.0,1,10.1,5.6
+new,practice,bin,messy+surprise,715,1,1.0,1,12.4,4.8
+new,practice,bin,messy+surprise,716,1,1.0,1,10.3,4.5
+new,practice,bin,messy+surprise,717,0,0.0,0,29.0,0.0
+new,practice,bin,messy+surprise,718,1,1.0,1,10.8,6.4
+new,practice,bin,messy+surprise,719,1,1.0,1,11.3,5.6
+new,practice,conveyor,messy+surprise,701,1,1.0,1,47.4,9.1
+new,practice,conveyor,messy+surprise,702,1,1.0,1,41.8,21.3
+new,practice,conveyor,messy+surprise,703,1,1.0,1,27.9,3.0
+new,practice,conveyor,messy+surprise,704,1,1.0,1,30.5,4.4
+new,practice,conveyor,messy+surprise,711,1,1.0,1,36.4,10.1
+new,practice,conveyor,messy+surprise,712,1,1.0,1,44.9,16.9
+new,practice,conveyor,messy+surprise,713,1,1.0,1,35.7,4.3
+new,practice,conveyor,messy+surprise,714,1,1.0,1,36.2,8.1
+new,practice,plug,messy+surprise,701,1,1.0,1,14.4,60.3
+new,practice,plug,messy+surprise,702,1,1.0,1,18.6,47.2
+new,practice,plug,messy+surprise,703,1,1.0,1,19.5,68.9
+new,practice,plug,messy+surprise,704,1,1.0,1,17.4,44.2
+new,practice,plug,messy+surprise,711,1,1.0,1,22.2,21.1
+new,practice,plug,messy+surprise,712,1,1.0,1,15.8,52.9
+new,practice,plug,messy+surprise,713,1,1.0,1,17.6,69.9
+new,practice,plug,messy+surprise,714,1,1.0,1,14.7,49.0
+new,practice,single_control,messy+surprise,711,1,1.0,1,7.4,4.3
+new,practice,single_control,messy+surprise,712,1,1.0,1,7.5,3.7
+new,practice,single_control,messy+surprise,713,1,1.0,1,7.8,3.9
+new,practice,single_control,messy+surprise,714,1,1.0,1,11.5,4.4

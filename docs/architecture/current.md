@@ -1,5 +1,46 @@
 # Current experiment
 
+## The hand makes room by touch and finishes on a belt · d0ece70 (branch physics/hand, not merged)
+
+Failure: things that stood close together, rode on a belt or slipped were tried again and again in vain. Owner: the hand
+(`fulcrum-control/src/skills`) and what the memory believes of a thing (`fulcrum-memory`). The planner did not change.
+
+`physics/touch-move` is merged. Causes found in the recordings, each with a test:
+
+- Noise of 2 mm on a flat belt filled voxels of 8 mm, and the way down to a block was refused.
+- A thing half covered by the robot's own arm was learned as thin; a slab on a block as high as both; a block among
+  others as large as all of them.
+- A can in a box counted as a piece of the box. A can that slipped was believed to hang in the air.
+- Space that no camera sees counted as solid even for fingers that feel their way.
+- A can chattered in a soft grip and slid out; sturdy things are held more firmly now.
+- A plug 17 mm deep was pulled out, because the cameras had shown it too short. The hand's own height decides now.
+- Cancel and emergency stop did not end a grip or a retreat at once (found in review).
+
+Frozen, then scored once on new scenes, messy with surprise, 320x240 colour cameras. Stand-in planner, told the true start
+places. The old program is b1ebe8b with the pointing code of the new one:
+
+| Task | Old | New |
+|---|---:|---:|
+| One cube | 4 of 4 | 4 of 4 |
+| Plug | 3 of 6 | 4 of 6 |
+| Bin | 1 of 9 | 5 of 9 |
+| Belt, sort four | 2 of 6 | 4 of 6 |
+| All 25 | 10 (49%) | 17 (74%) |
+| Wrongly claimed done | 0 | **3** |
+
+Nine scenes gained, two lost (belt 723, plug 724). Rows in `docs/validation/hand_v1/scores.csv`, seeds 721-729.
+
+**Practice was 28 of 29 with the same program, on scenes it was tuned on. 17 of 25 is the number that counts.** The three
+wrong claims are a step back. Bin 722: an equal blue can was carried instead of the one a person had moved. Bin 728: the
+thing below the wanted one was gripped, and the step counted as done. Belt 723: one can was put down twice, the other rode
+away, and both counted as done.
+
+Not run: the real model with this hand. Not solved: two equal things stacked are taken as one (bin 717); a plug is pressed in
+with up to 70 N; the hand is not shielded while its jaws move, only its speed and the force along the jaws are limited.
+
+Next: a step may count as done only if the thing itself was followed to its place, not one that looks like it. Then the real
+model on new scenes. Seeds 701-729 are used now; 601-605 and 131-136 are not.
+
 ## The model can point at things and is asked ahead of time · 8c24c1d (branch physics/vlm, not merged)
 
 Failure: in `vlm_v1` the model saw things it could not name, because they had no number, and the robot stood still while the
