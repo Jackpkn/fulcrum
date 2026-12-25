@@ -11,6 +11,7 @@ pub mod falling;
 pub mod grasp_belief;
 pub mod known_bodies;
 pub mod motion;
+pub mod one_place;
 mod own_colour;
 pub mod own_shell;
 pub mod perception;
@@ -24,6 +25,7 @@ pub mod skirt;
 mod standers;
 pub mod tracker;
 pub mod transparent;
+mod twins;
 pub mod visibility;
 mod wrong_name;
 

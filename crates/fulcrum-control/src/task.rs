@@ -6,6 +6,7 @@
 
 use crate::backend::RobotBackend;
 use crate::kernel::ManipulationKernel;
+use fulcrum_memory::one_place::shared_with;
 use fulcrum_memory::{WorldMemory, rotate_vec_by_quat};
 use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{
@@ -101,6 +102,8 @@ const FINAL_LOOKS: u32 = 3;
 /// So long the robot goes on looking after its last motion before it says that the work is done (ns). What it saw as
 /// the hand let go may be over: people take a thing as soon as the hand is out of the way.
 const WATCH_NS: u64 = 500_000_000;
+/// So long it goes on looking at most if a thing itself has not been seen meanwhile (ns).
+const LONGEST_WATCH_NS: u64 = 3_000_000_000;
 
 /// A try that ends sooner than this ended before the hand did anything, and the next one would end the same way (ns).
 const AT_ONCE_NS: u64 = 1_500_000_000;
@@ -187,6 +190,18 @@ fn is_proven(mem: &WorldMemory, object: ObjectKey, since_seq: u64, since_ns: u64
     mem.deltas.since(since_seq).iter().any(placed) || shown_ns.is_some_and(|t| t > since_ns)
 }
 
+/// Whether the cameras showed the thing of step `i` itself since `since_ns`. What fills its place may be
+/// something else: a person took a block from the one below it, and the robot saw that one and said that it was done.
+/// What is plugged in or has another thing on it cannot be seen whole; then it is enough that nothing speaks against it.
+fn is_shown(mem: &WorldMemory, steps: &[Step], i: usize, since_ns: u64) -> bool {
+    let key = steps[i].object;
+    let covered = steps[i + 1..]
+        .iter()
+        .any(|s| s.goal == Goal::On(key) || s.goal == Goal::In(key));
+    let shown_ns = mem.tracker.shown_ns(key);
+    covered || steps[i].op == CommandOp::Insert || shown_ns.is_some_and(|t| t >= since_ns)
+}
+
 pub struct TaskRunner<'a> {
     pub kernel: &'a mut ManipulationKernel,
     pub policy: Policy,
@@ -218,6 +233,13 @@ impl<'a> TaskRunner<'a> {
         let Ok(o) = objects.require_observed(step.object, now, age) else {
             return Check::Unknown;
         };
+        let base = match step.goal {
+            Goal::On(b) | Goal::In(b) => b,
+            Goal::At(_) => ObjectKey::EMPTY,
+        };
+        if shared_with(o, base, objects.active_slots()).is_some() {
+            return Check::Unknown; // Two names for one body: who knows which one is right?
+        }
         let near =
             |xy: [f32; 3], tol: f32| (o.pos_world[0] - xy[0]).hypot(o.pos_world[1] - xy[1]) <= tol;
         let holds = match step.goal {
@@ -251,12 +273,20 @@ impl<'a> TaskRunner<'a> {
         if holds { Check::Holds } else { Check::Violated }
     }
 
-    /// First final result the camera does not confirm.
-    fn unconfirmed(&mut self, backend: &dyn RobotBackend, steps: &[Step]) -> Option<usize> {
+    /// First final result the camera does not confirm. The thing itself must have been seen since `since_ns`.
+    fn unconfirmed(
+        &mut self,
+        backend: &dyn RobotBackend,
+        steps: &[Step],
+        since_ns: u64,
+    ) -> Option<usize> {
         if self.policy == Policy::Once {
             return None;
         }
-        standing(steps, steps.len()).find(|&i| self.check(backend, &steps[i]) != Check::Holds)
+        standing(steps, steps.len()).find(|&i| {
+            self.check(backend, &steps[i]) != Check::Holds
+                || !is_shown(&self.kernel.mem, steps, i, since_ns)
+        })
     }
 
     /// Whether the first of these steps, which just failed, is better tried again after the next one. A thing at rest
@@ -283,11 +313,16 @@ impl<'a> TaskRunner<'a> {
             && (!moves || tries >= TRIES_ON_THE_MOVE)
     }
 
-    /// Hold still and look for a while.
-    fn watch(&mut self, backend: &mut dyn RobotBackend) {
-        let end_ns = backend.state().timestamp_ns + WATCH_NS;
-        while backend.state().timestamp_ns < end_ns {
+    /// Hold still and look for a while, and longer if a thing of the steps does not show.
+    fn watch(&mut self, backend: &mut dyn RobotBackend, steps: &[Step]) {
+        let start_ns = backend.state().timestamp_ns;
+        loop {
             let before = backend.state().timestamp_ns;
+            let shown = |i| is_shown(&self.kernel.mem, steps, i, start_ns);
+            let enough = before >= start_ns + WATCH_NS && standing(steps, steps.len()).all(shown);
+            if enough || before >= start_ns + LONGEST_WATCH_NS {
+                return;
+            }
             self.kernel.look(backend);
             if backend.state().timestamp_ns == before {
                 return; // Time stands still: nothing new can be seen.
@@ -381,6 +416,7 @@ impl<'a> TaskRunner<'a> {
         let budget = COMMANDS_PER_STEP * steps.len() as u32;
         let mut tries = vec![0u32; steps.len()];
         let mut looks = 0;
+        let mut watched_ns = 0;
         // What was believed when the last try of a step was refused, and the patience that is left for each step.
         let mut refused: Option<(usize, Beliefs)> = None;
         let mut patience = vec![PATIENCE_NS; steps.len()];
@@ -407,13 +443,14 @@ impl<'a> TaskRunner<'a> {
                     i
                 }
                 None if done == steps.len() && !watched => {
-                    self.watch(backend);
+                    watched_ns = backend.state().timestamp_ns;
+                    self.watch(backend, steps);
                     watched = true;
                     continue;
                 }
                 None if done == steps.len() => {
                     // "Not seen to be wrong" is not "seen to be right".
-                    let unseen = self.unconfirmed(backend, steps);
+                    let unseen = self.unconfirmed(backend, steps, watched_ns);
                     if unseen.is_some() && looks < FINAL_LOOKS {
                         looks += 1;
                         if let Err(f) = self.kernel.retreat(backend, steps[done - 1].object)
@@ -423,6 +460,7 @@ impl<'a> TaskRunner<'a> {
                             report.stuck_at = unseen;
                             return report;
                         }
+                        watched = false;
                         continue;
                     }
                     report.finished = unseen.is_none();
@@ -653,6 +691,21 @@ mod tests {
         assert!(is_news(slot(0.5, lost, 0.0), still), "it came back");
         let belt = slot(0.5, seen, 0.05);
         assert!(is_news(belt, belt), "it never waits");
+    }
+
+    /// Something else may fill the place of a thing: only a picture of the thing itself shows that the work is done.
+    #[test]
+    fn a_result_counts_only_if_the_thing_itself_was_seen() {
+        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.001, 0.002, 0.024, 400_000_000);
+        let mem = WorldMemory::new(cfg.expect("valid"));
+        let [block, other] = ["block", "other"].map(|n| ObjectKey::from_label(n, 1));
+        let step = |op, object, goal| Step { op, object, goal };
+        let put = step(CommandOp::Carry, block, Goal::At([0.0; 3]));
+        assert!(!is_shown(&mem, &[put], 0, 0), "never seen");
+        let onto_it = step(CommandOp::Carry, other, Goal::On(block));
+        assert!(is_shown(&mem, &[put, onto_it], 0, 0), "covered on purpose");
+        let plugged = step(CommandOp::Insert, block, Goal::On(other));
+        assert!(is_shown(&mem, &[plugged], 0, 0), "the hand felt it");
     }
 
     /// A block was believed to lie in the box although the hand had never held it.

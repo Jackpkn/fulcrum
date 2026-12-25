@@ -51,7 +51,7 @@ fn followed(others: &[SceneObjectSpec], places: &[[f64; 3]]) -> ([f32; 3], [f32;
         (0..times).for_each(|_| kernel.wait_at(mj, &rest, LOOK_S));
         kernel.mem.objects.get(key).expect("named").pos_world
     };
-    let mut at = look(&mut mj, 5);
+    let mut at = look(&mut mj, 10);
     for place in places {
         mj.simulate_human_nudge("wanted", *place).expect("nudge");
         at = look(&mut mj, 15);
@@ -88,4 +88,19 @@ fn what_lay_below_does_not_get_the_name() {
         block("base", BASE, [0.030, 0.030, 0.022], brown),
     ];
     assert_found(followed(&others, &[on(LOWER), on(BASE)]));
+}
+
+/// Bin 722: an equal thing lay on the heap all the time, where nothing shows by itself. A person took the wanted one, and
+/// the robot carried the other.
+#[test]
+fn an_equal_thing_on_the_heap_does_not_get_the_name() {
+    const AWAY: [f64; 3] = [3.0, 3.0, 0.02];
+    let lower = [LOWER[0], LOWER[1], 0.045];
+    let others = [
+        block("lower", lower, [0.030, 0.022, 0.045], RED),
+        block("equal", on(lower), BLOCK, PURPLE),
+    ];
+    let (at, _) = followed(&others, &[AWAY]);
+    let far = (at[0] - LOWER[0] as f32).hypot(at[1] - LOWER[1] as f32);
+    assert!(far > 0.05, "believed at {at:?}");
 }

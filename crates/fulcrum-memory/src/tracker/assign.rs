@@ -193,10 +193,20 @@ fn hue_cost(slot: &ObjectSlot, c: &ObservedCluster) -> f32 {
     cost.min(WRONG_HUE)
 }
 
+/// Whether `c` certainly has another colour than `slot`.
+pub(crate) fn is_other_colour(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
+    hue_cost(slot, c) >= OTHER_HUE
+}
+
+/// Whether `slot` must have been carried somewhere else to show as `c`.
+pub(super) fn is_elsewhere(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
+    distance(slot, c) > slot.half_extents[0].max(slot.half_extents[1])
+}
+
 /// Whether `c` shows something else of the same size at the place of `slot`.
 pub(super) fn is_replaced(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
     let near = distance(slot, c) < PLACE_M;
-    near && hue_cost(slot, c) >= OTHER_HUE && size_cost(slot, c, false) < 2.0
+    near && is_other_colour(slot, c) && size_cost(slot, c, false) < 2.0
 }
 
 /// How far the thing must have moved to show as `c`. A part of it may lie anywhere within it.

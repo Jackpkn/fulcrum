@@ -8,6 +8,7 @@
 //! - Object truly vanishes past `tracking_max_age_ns`: transitions to `TrackingLost` (fail-fast).
 
 use crate::delta_log::EpisodicDeltaLog;
+use crate::one_place;
 use crate::own_colour::OwnColours;
 use crate::registry::ObjectRegistry;
 use crate::settled::View;
@@ -136,12 +137,32 @@ fn smooth_velocity(
     out
 }
 
+/// A thing from elsewhere is not found where an equal one is believed to be that nothing else in the picture shows.
+fn drop_taken_places(
+    choice: &mut [Option<usize>],
+    slots: &[ObjectSlot],
+    clusters: &[ObservedCluster],
+) {
+    for i in 0..slots.len() {
+        let Some(c) = choice[i].map(|j| &clusters[j]) else {
+            continue;
+        };
+        let is_taken =
+            |k: usize| k != i && choice[k].is_none() && one_place::is_place_of(c, &slots[k]);
+        if assign::is_elsewhere(&slots[i], c) && (0..slots.len()).any(is_taken) {
+            choice[i] = None;
+        }
+    }
+}
+
 pub struct LiveDisturbanceTracker {
     min_obb_points: u32,
     /// Things without a name, which a lost thing must not be mistaken for.
     pub(crate) standers: Standers,
     /// Things that a picture showed whole and unmistakably, when it did so last and how.
     clearly_seen: Vec<(ObjectKey, u64, View)>,
+    /// When a picture last showed a thing itself, see `shown_ns`.
+    shown: Vec<(ObjectKey, u64)>,
 }
 
 impl LiveDisturbanceTracker {
@@ -150,12 +171,19 @@ impl LiveDisturbanceTracker {
             min_obb_points: min_obb_points.max(1),
             standers: Standers::default(),
             clearly_seen: Vec::new(),
+            shown: Vec::new(),
         }
     }
 
     /// When a picture last showed the whole thing by itself, so that it cannot have been anything else.
     pub fn clearly_seen_ns(&self, key: ObjectKey) -> Option<u64> {
         let (_, t, _) = self.clearly_seen.iter().find(|(k, ..)| *k == key)?;
+        Some(*t)
+    }
+
+    /// When a picture last showed this thing itself and not only that its place is filled.
+    pub fn shown_ns(&self, key: ObjectKey) -> Option<u64> {
+        let (_, t) = self.shown.iter().find(|(k, _)| *k == key)?;
         Some(*t)
     }
 
@@ -197,6 +225,7 @@ impl LiveDisturbanceTracker {
                 used[j]
                     || self.standers.is_another(slot, c, view.colours)
                     || view.colours.is_not(slot, c)
+                    || view.colours.is_twin(slot, c)
             },
             |j| used[j] || slots.iter().any(|s| assign::is_part_of(s, &clusters[j])),
         );
@@ -204,6 +233,7 @@ impl LiveDisturbanceTracker {
         for (&i, j) in free.iter().zip(found) {
             choice[i] = j;
         }
+        drop_taken_places(&mut choice, slots, clusters);
         (choice, there)
     }
 
@@ -399,7 +429,34 @@ impl LiveDisturbanceTracker {
             }
         }
 
+        self.note_shown(registry.active_slots(), clusters, &choice, &view);
         relocated
+    }
+
+    /// A thing shows if something of about its size and of its colour is seen at the place that is believed now, or if
+    /// most of what is seen there has its colour: beside others or in a box it may never show as one body.
+    fn note_shown(
+        &mut self,
+        slots: &[ObjectSlot],
+        clusters: &[ObservedCluster],
+        choice: &[Option<usize>],
+        view: &assign::View<'_>,
+    ) {
+        self.shown
+            .retain(|(k, _)| slots.iter().any(|s| s.key == *k));
+        let in_view = |s: &ObjectSlot| s.visibility == VisibilityState::Visible as u8;
+        for (slot, ci) in slots.iter().zip(choice).filter(|(s, _)| in_view(s)) {
+            let is_it = ci.is_some_and(|ci| {
+                let c = partial::completed(slot, &clusters[ci]);
+                presence::alike(slot.half_extents, c.half_extents)
+                    && assign::looks_right(slot, &c)
+                    && !assign::is_elsewhere(slot, &c)
+            });
+            if is_it || view.colours.shows(slot) {
+                self.shown.retain(|(k, _)| *k != slot.key);
+                self.shown.push((slot.key, view.now_ns));
+            }
+        }
     }
 
     fn note_clearly_seen(
@@ -600,6 +657,99 @@ pub unsafe extern "C" fn fulcrum_reconcile_tags(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_can_is_not_the_one_that_stands_in_the_box() {
+        let slot = |name, pos_world| ObjectSlot {
+            key: ObjectKey::from_label(name, 1),
+            pos_world,
+            half_extents: [0.021, 0.021, 0.034],
+            visibility: VisibilityState::Occluded as u8,
+            ..Default::default()
+        };
+        let seen = ObservedCluster {
+            centroid: [0.339, 0.250, 0.036],
+            half_extents: [0.021, 0.022, 0.036],
+            quat: None,
+            point_count: 100,
+            mean_rgb: None,
+        };
+        let (rode_away, in_the_box) = (
+            slot("a", [0.566, -0.606, 0.036]),
+            slot("b", [0.338, 0.244, 0.052]),
+        );
+        let after = |slots: &[ObjectSlot], mut choice: Vec<Option<usize>>| {
+            drop_taken_places(&mut choice, slots, &[seen, seen]);
+            choice
+        };
+        let both = [rode_away, in_the_box];
+        assert_eq!(after(&both, vec![Some(0), None]), [None, None]);
+        assert_eq!(after(&both, vec![None, Some(0)]), [None, Some(0)]);
+        assert_eq!(
+            after(&both, vec![Some(0), Some(1)]),
+            [Some(0), Some(1)],
+            "the other one shows elsewhere"
+        );
+        let red = [0.9, 0.2, 0.2];
+        let other = ObjectSlot {
+            visual_sig: compute_visual_signature([0.0; 3], in_the_box.half_extents, Some(red)),
+            ..in_the_box
+        };
+        let blue = ObservedCluster {
+            mean_rgb: Some([0.2, 0.4, 0.9]),
+            ..seen
+        };
+        let mut choice = vec![Some(0), None];
+        drop_taken_places(&mut choice, &[rode_away, other], &[blue]);
+        assert_eq!(choice, [Some(0), None], "a red one cannot look like that");
+    }
+
+    /// A person took a flat purple block from the tall light-blue one below it. Points still fill its place.
+    #[test]
+    fn what_was_below_a_thing_does_not_show_the_thing() {
+        let block = ObjectSlot {
+            key: ObjectKey::from_label("block", 1),
+            pos_world: [0.5, 0.0, 0.09],
+            half_extents: [0.030, 0.022, 0.010],
+            visual_sig: compute_visual_signature(
+                [0.0; 3],
+                [0.030, 0.022, 0.010],
+                Some([0.7, 0.35, 0.8]),
+            ),
+            visibility: VisibilityState::Visible as u8,
+            ..Default::default()
+        };
+        let body = |half_extents, rgb| ObservedCluster {
+            centroid: [0.5, 0.0, 0.08],
+            half_extents,
+            quat: None,
+            point_count: 100,
+            mean_rgb: Some(rgb),
+        };
+        let shown = |c| {
+            let mut t = LiveDisturbanceTracker::new(4);
+            let view = assign::View {
+                pad_m: 0.008,
+                hidden: Some(&[]),
+                colours: &OwnColours::default(),
+                now_ns: 7,
+            };
+            t.note_shown(&[block], &[c], &[Some(0)], &view);
+            t.shown_ns(block.key)
+        };
+        let itself = body([0.027, 0.020, 0.012], [0.65, 0.33, 0.75]);
+        assert_eq!(shown(itself), Some(7), "measured a little wrong");
+        let below = [0.018, 0.018, 0.060];
+        assert_eq!(shown(body(below, [0.35, 0.8, 0.85])), None);
+        assert_eq!(shown(body(below, [0.7, 0.35, 0.8])), None, "another size");
+        let equal_size = body(block.half_extents, [0.35, 0.8, 0.85]);
+        assert_eq!(shown(equal_size), None, "another colour");
+        let elsewhere = ObservedCluster {
+            centroid: [0.6, 0.0, 0.08],
+            ..itself
+        };
+        assert_eq!(shown(elsewhere), None, "not where it is believed to be");
+    }
 
     #[test]
     fn topple_invariant_visual_signature_matches_upright_and_fallen_cylinder() {
