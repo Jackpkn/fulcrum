@@ -1136,4 +1136,84 @@ mod tests {
             carry_rec.fault
         );
     }
+
+    #[test]
+    fn active_wrist_inspection_reveals_occluded_object_inside_cluttered_pocket() {
+        let objects = vec![
+            // Tall occluder on +X blocks overhead_cam and front_cam line of sight to the pocket behind it.
+            SceneObjectSpec {
+                name: "tall_screen".into(),
+                pos: [0.535, 0.00, 0.110],
+                half_extents: [0.025, 0.085, 0.110],
+                mass_kg: 0.15,
+                rgba: [0.22, 0.40, 0.78, 1.0],
+                ..Default::default()
+            },
+            // Hidden narrow target in the shadow behind `tall_screen`.
+            SceneObjectSpec {
+                name: "hidden_prize".into(),
+                pos: [0.390, 0.00, 0.020],
+                half_extents: [0.020, 0.020, 0.020],
+                mass_kg: 0.10,
+                rgba: [0.92, 0.30, 0.18, 1.0],
+                ..Default::default()
+            },
+        ];
+        let mut backend = MujocoBackend::new(&objects, 0.001).unwrap();
+        backend.set_perception_mode(PerceptionMode::DepthRaycast);
+
+        let cfg = default_kernel_config(backend.spec().clone()).unwrap();
+        let mut kernel = ManipulationKernel::new(cfg, 113).unwrap();
+        let mut scratch = fulcrum_simd::PointCloudSoA::with_capacity(4096);
+        backend.perceive_into_memory(&mut kernel.mem, &mut scratch);
+
+        let sees_prize_from_home = kernel
+            .mem
+            .clusters
+            .iter()
+            .any(|c| (c.centroid[0] - 0.390).hypot(c.centroid[1]) < 0.05);
+        assert!(
+            !sees_prize_from_home,
+            "hidden_prize should be occluded from fixed cameras at HOME_Q: {:?}",
+            kernel.mem.clusters
+        );
+
+        let inspect_cmd = CommandPacket {
+            cmd_id: 2,
+            op: CommandOp::InspectView as u32,
+            target_pos: [0.390, 0.00, 0.04],
+            angle_rad: 0.24,
+            ..Default::default()
+        };
+        let insp_rec = kernel.execute_command(&mut backend, inspect_cmd, None);
+        assert_eq!(insp_rec.ok, 1, "inspect_wrist failed: {}", insp_rec.fault);
+
+        let prize_cl = kernel
+            .mem
+            .clusters
+            .iter()
+            .find(|c| (c.centroid[0] - 0.390).hypot(c.centroid[1]) < 0.05)
+            .expect("wrist_cam active inspection must reveal occluded prize cluster")
+            .cluster_id;
+
+        let tag_rec =
+            kernel.execute_command(&mut backend, tag_cmd(prize_cl, "hidden_prize", false), None);
+        assert_eq!(
+            tag_rec.ok, 1,
+            "tag revealed prize failed: {}",
+            tag_rec.fault
+        );
+
+        let prize_key = ObjectKey::from_label("hidden_prize", 1);
+        let pick_rec =
+            kernel.execute_command(&mut backend, make_cmd(CommandOp::Pick, prize_key), None);
+        assert_eq!(
+            pick_rec.ok, 1,
+            "pick after wrist_cam reveal failed: {}",
+            pick_rec.fault
+        );
+        let look = make_cmd(CommandOp::InspectView, prize_key);
+        let held_rec = kernel.execute_command(&mut backend, look, None);
+        assert_eq!(held_rec.ok, 0, "the hand cannot look at what it holds");
+    }
 }

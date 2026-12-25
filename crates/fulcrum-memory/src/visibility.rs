@@ -60,6 +60,8 @@ pub struct VisibilityGrid {
     ws_max: [f32; 3],
     voxel: f32,
     horizon_ns: u64,
+    /// The hand is looking on purpose: what it sees to be free is kept while it leaves to act there.
+    pub inspecting: bool,
     known_free_until: HashMap<(i32, i32, i32), u64>,
     /// Occluded shadow cells storing `(center, sole_caster)`. `ObjectKey::EMPTY` means cast by
     /// unowned clutter/structure OR shadowed by multiple distinct casters (always strict).
@@ -85,6 +87,7 @@ impl VisibilityGrid {
             ws_max,
             voxel: voxel_m,
             horizon_ns,
+            inspecting: false,
             known_free_until: HashMap::with_capacity(1024),
             occluded: HashMap::with_capacity(512),
             frontier: PointCloudSoA::with_capacity(512),
@@ -133,7 +136,12 @@ impl VisibilityGrid {
         // its shadow says nothing.
         let min_z = table_z + step;
         let table = esdf.table_z().map(|z| (z, 3.0 * noise_sigma_m));
-        let until = now_ns.saturating_add(self.horizon_ns);
+        let keep_ns = if self.inspecting {
+            self.horizon_ns.max(HIDDEN_HORIZON_NS)
+        } else {
+            self.horizon_ns
+        };
+        let until = now_ns.saturating_add(keep_ns);
 
         let mut free_this_tick: HashSet<(i32, i32, i32)> =
             HashSet::with_capacity(esdf.occupied_count() * 4);
@@ -622,6 +630,19 @@ mod tests {
         assert!(
             hidden_at(&mut vis, &arm_in_front, &arm, 5 * later),
             "too old"
+        );
+
+        let mut vis = grid();
+        vis.inspecting = true;
+        assert!(!hidden_at(&mut vis, &open, &none, 0));
+        vis.inspecting = false;
+        assert!(
+            !hidden_at(&mut vis, &arm_in_front, &none, later),
+            "looked at on purpose"
+        );
+        assert!(
+            hidden_at(&mut vis, &arm_in_front, &none, 5 * later),
+            "an old look proves nothing"
         );
     }
 

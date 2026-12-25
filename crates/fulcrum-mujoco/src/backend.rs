@@ -361,6 +361,9 @@ pub struct MujocoBackend {
 
 unsafe impl Send for MujocoBackend {}
 
+/// How far the hand may drift from an inspected view and still count as being there.
+const INSPECTED_VIEW_M: f64 = 0.04;
+
 /// Empty shadow map over the workspace.
 pub(crate) fn workspace_grid(spec: &RobotSpec, cfg: &SpatialConfig) -> VisibilityGrid {
     let lo = spec.workspace_min_m.map(|v| v as f32);
@@ -790,6 +793,7 @@ impl MujocoBackend {
         }
         let sigma = mem.cfg.tracking_sigma_m;
         if let Some(vis) = mem.visibility.as_mut() {
+            vis.inspecting = mem.inspect_anchor.is_some();
             let cam_frames: Vec<(&[f32], DepthCameraSpec)> =
                 frames.iter().map(|(d, c)| (d.as_slice(), *c)).collect();
             let payload = held_ball(&mem.objects);
@@ -1246,6 +1250,29 @@ impl RobotBackend for MujocoBackend {
     }
 
     fn perceive_into_memory(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
+        self.perceive_with_mode(mem, cloud_scratch, false);
+    }
+
+    fn perceive_inspect(&self, mem: &mut WorldMemory, cloud_scratch: &mut PointCloudSoA) {
+        self.perceive_with_mode(mem, cloud_scratch, true);
+    }
+}
+
+impl MujocoBackend {
+    /// Whether the hand is still where it last went to look with the wrist camera.
+    fn at_inspected_view(&self, mem: &WorldMemory) -> bool {
+        let ee = self.forward_kinematics(&self.state().q).ee_pos;
+        mem.inspect_anchor.is_some_and(|a| {
+            (ee - nalgebra::Vector3::from(a.map(f64::from))).norm() <= INSPECTED_VIEW_M
+        })
+    }
+
+    fn perceive_with_mode(
+        &self,
+        mem: &mut WorldMemory,
+        cloud_scratch: &mut PointCloudSoA,
+        force_wrist: bool,
+    ) {
         match self.perception_mode {
             PerceptionMode::DepthRaycast => {
                 let now_ns = self.state().timestamp_ns;
@@ -1280,7 +1307,13 @@ impl RobotBackend for MujocoBackend {
                         );
                     }
                 }
-                if owned_frames.is_empty() {
+                // The wrist camera joins when it was asked for, and while the hand stays at that view.
+                let inspecting = force_wrist || self.at_inspected_view(mem);
+                if !inspecting {
+                    mem.inspect_anchor = None;
+                }
+                let wrist_included = inspecting || owned_frames.is_empty();
+                if wrist_included {
                     owned_frames.extend(wrist.take().or_else(|| self.sense_wrist()));
                 }
                 if owned_frames.is_empty() {
@@ -1316,14 +1349,16 @@ impl RobotBackend for MujocoBackend {
                 // un-held active slot that was missed/occluded by the overhead fixed cameras
                 // (e.g. a small lime hidden beneath the Panda palm during approach), fuse
                 // calibrated `wrist_cam` depth (with < 0.125 m throat cutoff) and re-cluster.
-                let needs_wrist = mem.objects.active_slots().iter().any(|s| {
-                    s.visibility != VisibilityState::HeldByGripper as u8
-                        && s.last_seen_ns < taken_ns
-                        && !clusters.iter().any(|c| {
-                            (c.centroid[0] - s.pos_world[0]).hypot(c.centroid[1] - s.pos_world[1])
-                                < mem.cfg.tracking_sigma_m * 3.0 + mem.cfg.voxel_size_m
-                        })
-                });
+                let needs_wrist = !wrist_included
+                    && mem.objects.active_slots().iter().any(|s| {
+                        s.visibility != VisibilityState::HeldByGripper as u8
+                            && s.last_seen_ns < taken_ns
+                            && !clusters.iter().any(|c| {
+                                (c.centroid[0] - s.pos_world[0])
+                                    .hypot(c.centroid[1] - s.pos_world[1])
+                                    < mem.cfg.tracking_sigma_m * 3.0 + mem.cfg.voxel_size_m
+                            })
+                    });
                 if needs_wrist {
                     if let Some(frame) = wrist.take().or_else(|| self.sense_wrist()) {
                         owned_frames.push(frame);

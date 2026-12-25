@@ -257,6 +257,55 @@ pub fn all_tools() -> Value {
             }
         },
         {
+            "name": "inspect_wrist",
+            "description": "Move the eye-in-hand wrist_cam above a labeled object or 3D ROI to carve visibility into occluded bowls/drawers/clutter, fuse wrist depth into WorldMemory, and return the live wrist_cam Set-of-Mark view plus discovered clusters.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string"},
+                    "instance_id": {"type": "integer", "default": 1},
+                    "target_xyz": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                    "standoff_m": {"type": "number", "default": 0.24}
+                }
+            }
+        },
+        {
+            "name": "set_plan",
+            "description": "Register or replace the persistent semantic <plan> ledger across VLM turns so multi-step goals survive slow turns, occlusions, and partial retries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "goal": {"type": "string"},
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "description": {"type": "string"},
+                                "skill": {"type": "string"},
+                                "args": {"type": "object"}
+                            },
+                            "required": ["skill", "args"]
+                        }
+                    }
+                },
+                "required": ["goal", "steps"]
+            }
+        },
+        {
+            "name": "update_plan_step",
+            "description": "Update the status of a step in the persistent semantic <plan> ledger (`pending`, `in_progress`, `done`, `skipped`, or `failed`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "step_index": {"type": "integer"},
+                    "status": {"type": "string", "enum": ["pending", "in_progress", "done", "skipped", "failed"]},
+                    "reason": {"type": "string"}
+                },
+                "required": ["step_index", "status"]
+            }
+        },
+        {
             "name": "bimanual_parallel",
             "description": "Execute two independent verified 1 kHz skills simultaneously on left and right arms after cross-arm swept separation check.",
             "inputSchema": {
@@ -366,6 +415,44 @@ fn call_tool(
     if name == "capture_view" {
         return capture_view_native(session, args);
     }
+    if name == "inspect_wrist" {
+        let packet = skill_packet("inspect_wrist", args)?
+            .ok_or_else(|| "invalid inspect_wrist arguments".to_string())?;
+        let receipt = session.send_command(packet, CMD_TIMEOUT)?;
+        let world = {
+            let enriched = enrich_world_state(session.observe_world()?);
+            session
+                .ledger
+                .lock()
+                .expect("ledger lock")
+                .reconcile_world(enriched)
+        };
+        let mut out = json!({
+            "ok": receipt["ok"],
+            "receipt": receipt,
+            "clusters": world["clusters"],
+            "stored_relations": world["stored_relations"],
+            "workspace_blockers": world["workspace_blockers"],
+            "plan": world["plan"],
+        });
+        if let Ok(view) = capture_view_native(session, &json!({"camera": "wrist_cam"}))
+            && let Some(arr) = view.get("content").and_then(|c| c.as_array())
+        {
+            let mut content = arr.clone();
+            if let Some(last) = content.last_mut()
+                && last.get("type").and_then(|t| t.as_str()) == Some("text")
+            {
+                if let Some(txt) = last.get("text").and_then(|t| t.as_str())
+                    && let Ok(meta) = serde_json::from_str::<Value>(txt)
+                {
+                    out["view"] = meta;
+                }
+                *last = json!({ "type": "text", "text": out.to_string() });
+                return Ok(json!({ "content": content }));
+            }
+        }
+        return Ok(json!({ "content": [{ "type": "text", "text": out.to_string() }] }));
+    }
 
     if let Some(packet) = skill_packet(name, args)? {
         let receipt = session.send_command(packet, CMD_TIMEOUT)?;
@@ -373,7 +460,44 @@ fn call_tool(
     }
 
     let payload = match name {
-        "observe_world" => enrich_world_state(session.observe_world()?),
+        "observe_world" => {
+            let enriched = enrich_world_state(session.observe_world()?);
+            session
+                .ledger
+                .lock()
+                .expect("ledger lock")
+                .reconcile_world(enriched)
+        }
+        "set_plan" => {
+            let goal = req_str(args, "goal")?;
+            let steps = args
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .ok_or("Missing steps array")?;
+            for st in steps {
+                let sk = st.get("skill").and_then(|v| v.as_str()).unwrap_or("");
+                let sa = st.get("args").cloned().unwrap_or_else(|| json!({}));
+                skill_packet(sk, &sa)?.ok_or_else(|| format!("`{sk}` cannot be a plan step"))?;
+            }
+            session
+                .ledger
+                .lock()
+                .expect("ledger lock")
+                .set_plan(goal, steps)
+        }
+        "update_plan_step" => {
+            let idx = args
+                .get("step_index")
+                .and_then(|v| v.as_u64())
+                .ok_or("Missing step_index")? as usize;
+            let status = req_str(args, "status")?;
+            let reason = args.get("reason").and_then(|v| v.as_str());
+            session
+                .ledger
+                .lock()
+                .expect("ledger lock")
+                .update_step(idx, status, reason)?
+        }
         "execute_plan" => {
             let steps = args
                 .get("steps")
@@ -656,6 +780,33 @@ pub fn skill_packet(name: &str, args: &Value) -> Result<Option<CommandPacket>, S
                 ..CommandPacket::default()
             }
         }
+        "inspect_wrist" => {
+            let inst = args
+                .get("instance_id")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1) as u32;
+            let primary = args
+                .get("label")
+                .and_then(|v| v.as_str())
+                .map(|l| make_key(l, inst))
+                .unwrap_or(ObjectKey::EMPTY);
+            let tpos = if args.get("target_xyz").is_some() || primary.is_empty() {
+                req_vec3(args, "target_xyz")?
+            } else {
+                [0.0; 3]
+            };
+            let standoff = args
+                .get("standoff_m")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.24) as f32;
+            CommandPacket {
+                op: CommandOp::InspectView as u32,
+                primary,
+                target_pos: tpos,
+                angle_rad: standoff,
+                ..CommandPacket::default()
+            }
+        }
         _ => return Ok(None),
     };
     Ok(Some(packet))
@@ -713,6 +864,9 @@ mod tests {
         .expect("tools/list");
         let list = tools["result"]["tools"].as_array().expect("tool array");
         assert!(list.iter().any(|t| t["name"] == "observe_world"));
+        assert!(list.iter().any(|t| t["name"] == "inspect_wrist"));
+        assert!(list.iter().any(|t| t["name"] == "set_plan"));
+        assert!(list.iter().any(|t| t["name"] == "update_plan_step"));
         assert!(list.iter().any(|t| t["name"] == "bimanual_parallel"));
 
         let obs = handle_rpc(

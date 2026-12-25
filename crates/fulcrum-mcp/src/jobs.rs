@@ -5,6 +5,7 @@
 //! world changed while the VLM was thinking, or an earlier step achieved it). Cancellation stops
 //! the job between steps and aborts the motion in flight through the kernel's cancel flag.
 
+use crate::ledger::WorldLedger;
 use crate::predicates::enrich_world_state;
 use crate::shm_client::LazyShmSession;
 use crate::tools::skill_packet;
@@ -17,6 +18,8 @@ use std::time::{Duration, Instant};
 
 /// Upper bound for one skill; the kernel itself faults long before this on stalls.
 const STEP_TIMEOUT: Duration = Duration::from_secs(180);
+/// Longest wait for the cameras to confirm a thing that was just let go.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(1);
 /// Postcondition tolerance for `carry` to a bare `target_xyz`.
 const XYZ_DONE_TOL_M: f64 = 0.03;
 /// Re-send interval for a pending cancel request.
@@ -42,6 +45,11 @@ impl PlanControl for Blocking {
 pub fn run_plan(session: &mut LazyShmSession, steps: &[Value], ctl: &dyn PlanControl) -> Value {
     let mut results: Vec<Value> = Vec::new();
     let mut state = "succeeded";
+    session
+        .ledger
+        .lock()
+        .expect("ledger lock")
+        .begin_execution(steps);
     for (idx, step) in steps.iter().enumerate() {
         if ctl.cancelled() {
             state = "cancelled";
@@ -52,6 +60,11 @@ pub fn run_plan(session: &mut LazyShmSession, steps: &[Value], ctl: &dyn PlanCon
         let result = run_step(session, idx, skill, &args, ctl, &results);
         let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let was_cancelled = result["fault"]["kind"] == "Cancelled";
+        session
+            .ledger
+            .lock()
+            .expect("ledger lock")
+            .record_step(step, &result);
         results.push(result);
         ctl.on_progress(idx + 1, None, &results);
         if !ok {
@@ -62,6 +75,13 @@ pub fn run_plan(session: &mut LazyShmSession, steps: &[Value], ctl: &dyn PlanCon
     let world = session
         .observe_world()
         .map(enrich_world_state)
+        .map(|w| {
+            session
+                .ledger
+                .lock()
+                .expect("ledger lock")
+                .reconcile_world(w)
+        })
         .unwrap_or_else(|e| json!({ "error": e }));
     json!({
         "ok": state == "succeeded",
@@ -69,6 +89,8 @@ pub fn run_plan(session: &mut LazyShmSession, steps: &[Value], ctl: &dyn PlanCon
         "steps_executed": results,
         "gripper_state": world["gripper_state"],
         "containment": world["containment"],
+        "stored_relations": world["stored_relations"],
+        "plan": world["plan"],
     })
 }
 
@@ -94,7 +116,7 @@ fn run_step(
         }
         Err(e) => return tagged(json!({ "ok": false, "error": e })),
     };
-    match session.observe_world().map(enrich_world_state) {
+    match looked_again(session, args, ctl) {
         Ok(world) => {
             if let Some(reason) = already_satisfied(skill, args, &world) {
                 return tagged(json!({ "ok": true, "skipped": true, "reason": reason }));
@@ -112,6 +134,36 @@ fn run_step(
     };
     ctl.on_progress(idx, Some(cmd_id), done);
     tagged(wait_cancellable(session, cmd_id, ctl))
+}
+
+/// The world once the cameras have looked again at everything the step names. A thing just let go
+/// is neither there nor gone until then. After `LOOK_TIMEOUT` it is taken as it is.
+fn looked_again(
+    session: &mut LazyShmSession,
+    args: &Value,
+    ctl: &dyn PlanControl,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + LOOK_TIMEOUT;
+    loop {
+        let world = enrich_world_state(session.observe_world()?);
+        if !awaits_a_look(args, &world) || ctl.cancelled() || Instant::now() >= deadline {
+            return Ok(session
+                .ledger
+                .lock()
+                .expect("ledger lock")
+                .reconcile_world(world));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn awaits_a_look(args: &Value, world: &Value) -> bool {
+    WorldView(world).objects().iter().any(|o| {
+        o["visibility"] == "MovedUnconfirmed"
+            && ["label", "target_label", "top_label", "base_label"]
+                .iter()
+                .any(|k| args.get(k).is_some_and(|l| *l == o["label"]))
+    })
 }
 
 /// Polls the receipt; while cancelled, re-sends the cancel request every 50 ms so a request
@@ -158,14 +210,27 @@ impl WorldView<'_> {
             == 1
     }
     fn relation(&self, subject: &str, target: &str) -> Option<&str> {
-        if !self.unique(subject) || !self.unique(target) {
+        if !self.unique(subject)
+            || !self.unique(target)
+            || self.astray(subject)
+            || self.astray(target)
+        {
             return None;
         }
+        // Never `stored_relations`: a step is not done because something is remembered there.
         self.0["containment"]
             .as_array()?
             .iter()
             .find(|r| r["subject"] == subject && r["target"] == target)?["relation"]
             .as_str()
+    }
+
+    /// Whether some `label` moved unseen or got lost, so its last known place proves nothing.
+    fn astray(&self, label: &str) -> bool {
+        self.objects().iter().any(|o| {
+            o["label"] == label
+                && (o["visibility"] == "MovedUnconfirmed" || o["visibility"] == "TrackingLost")
+        })
     }
 }
 
@@ -195,7 +260,7 @@ fn already_satisfied(skill: &str, args: &Value, world: &Value) -> Option<String>
         "carry" => {
             let lbl = s("label")?;
             let obj = w.object(lbl, inst("instance_id"))?;
-            if is_held(obj) {
+            if is_held(obj) || w.astray(lbl) {
                 return None;
             }
             if let Some(target) = s("target_label") {
@@ -267,11 +332,17 @@ pub struct JobQueue {
 }
 
 impl JobQueue {
+    #[cfg(test)]
     pub fn spawn(shm_path: &str) -> Self {
+        Self::spawn_with_ledger(shm_path, Arc::new(Mutex::new(WorldLedger::default())))
+    }
+
+    pub fn spawn_with_ledger(shm_path: &str, ledger: Arc<Mutex<WorldLedger>>) -> Self {
         let jobs: Registry = Arc::default();
         let (tx, rx) = channel::<u64>();
         let worker_jobs = Arc::clone(&jobs);
         let mut session = LazyShmSession::new(shm_path);
+        session.ledger = ledger;
         std::thread::spawn(move || {
             for id in rx {
                 let (steps, cancel) = {
@@ -455,5 +526,33 @@ mod tests {
             .is_none()
         );
         assert!(skill_packet("carry", &json!({"label": "cube", "target_xyz": [0.4]})).is_err());
+    }
+
+    #[test]
+    fn a_step_is_not_skipped_for_what_is_only_remembered() {
+        let carry = json!({"label": "spoon", "target_label": "bowl"});
+        let there = json!({"label": "spoon", "target_xyz": [0.4, 0.1, 0.04]});
+        let inside = json!([{"subject": "spoon", "relation": "INSIDE", "target": "bowl"}]);
+        let seen_as = |visibility: &str, containment: Value| {
+            let mut w = world(
+                json!([
+                    {"label": "spoon", "instance_id": 1, "visibility": visibility, "pos_world": [0.4, 0.1, 0.04]},
+                    {"label": "bowl", "instance_id": 1, "visibility": "Visible", "pos_world": [0.4, 0.1, 0.04]},
+                ]),
+                containment,
+            );
+            w["stored_relations"] =
+                json!([{"subject": "spoon", "relation": "STORED_INSIDE", "target": "bowl"}]);
+            w
+        };
+        assert!(already_satisfied("carry", &carry, &seen_as("Visible", inside.clone())).is_some());
+        assert!(already_satisfied("carry", &carry, &seen_as("Occluded", json!([]))).is_none());
+        for lost in ["MovedUnconfirmed", "TrackingLost"] {
+            let w = seen_as(lost, inside.clone());
+            assert!(already_satisfied("carry", &carry, &w).is_none(), "{lost}");
+            assert!(already_satisfied("carry", &there, &w).is_none(), "{lost}");
+            assert_eq!(awaits_a_look(&carry, &w), lost == "MovedUnconfirmed");
+            assert!(!awaits_a_look(&json!({"label": "cup"}), &w));
+        }
     }
 }

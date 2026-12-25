@@ -93,6 +93,10 @@ pub struct WorldMemory {
     pub last_tick_ns: u64,
     /// What has which colour in the current picture.
     colours: own_colour::OwnColours,
+    /// Active wrist-inspection anchor `(x, y, z)`: while the wrist stays within 4 cm of this
+    /// vantage, `perceive_into_memory` keeps fusing `wrist_cam` so newly revealed clusters persist
+    /// across idle daemon ticks until the arm moves away.
+    pub inspect_anchor: Option<[f32; 3]>,
     cluster_rgbs: Vec<Option<[f32; 3]>>,
     next_cluster_id: u32,
 }
@@ -136,6 +140,7 @@ impl WorldMemory {
             behind_arm: Vec::new(),
             last_tick_ns: 0,
             colours: own_colour::OwnColours::default(),
+            inspect_anchor: None,
             cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),
             next_cluster_id: 1,
         }

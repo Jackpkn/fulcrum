@@ -10,6 +10,7 @@ pub mod free_place;
 pub mod grasp_choice;
 pub mod hanging;
 pub mod insert;
+pub mod inspect;
 pub mod look_again;
 mod pace;
 pub mod pick;

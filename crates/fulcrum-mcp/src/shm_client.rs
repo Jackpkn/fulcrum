@@ -1,5 +1,6 @@
 //! Zero-copy POSIX shared-memory client for Fulcrum's native Rust MCP server.
 
+use crate::ledger::WorldLedger;
 use fulcrum_mujoco::{RenderedCameraFrame, SceneViewer};
 use fulcrum_shm::ShmBus;
 use fulcrum_types::{
@@ -9,6 +10,7 @@ use fulcrum_types::{
 use serde_json::{Value, json};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Attaches lazily to `ShmBus` and transparently re-attaches when `fulcrum_daemon` restarts.
@@ -18,6 +20,7 @@ pub struct LazyShmSession {
     inode: Option<u64>,
     last_delta_seq: u64,
     viewer: Option<(PathBuf, SceneViewer)>,
+    pub ledger: Arc<Mutex<WorldLedger>>,
 }
 
 impl LazyShmSession {
@@ -28,6 +31,7 @@ impl LazyShmSession {
             inode: None,
             last_delta_seq: 0,
             viewer: None,
+            ledger: Arc::new(Mutex::new(WorldLedger::default())),
         }
     }
 
@@ -88,6 +92,10 @@ impl LazyShmSession {
                     self.path.display()
                 )
             })?;
+            self.ledger
+                .lock()
+                .expect("ledger lock")
+                .enter_scene(cur_ino);
             self.bus = Some(attached);
             self.inode = Some(cur_ino);
         }

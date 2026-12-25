@@ -3,6 +3,7 @@
 mod bimanual;
 mod capture;
 mod jobs;
+mod ledger;
 mod predicates;
 mod shm_client;
 mod tools;
@@ -26,7 +27,7 @@ fn main() {
     let cli = Cli::parse();
     let mut session = LazyShmSession::new(&cli.shm_path);
     let bimanual = BimanualSession::from_env();
-    let jobs = jobs::JobQueue::spawn(&cli.shm_path);
+    let jobs = jobs::JobQueue::spawn_with_ledger(&cli.shm_path, session.ledger.clone());
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

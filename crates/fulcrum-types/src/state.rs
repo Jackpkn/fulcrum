@@ -217,6 +217,7 @@ pub enum CommandOp {
     Carry = 12,
     Press = 13,
     Insert = 14,
+    InspectView = 15,
 }
 
 /// Zero-copy command packet written by any Agent/MCP client into shared memory.

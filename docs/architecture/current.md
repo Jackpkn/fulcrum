@@ -1,5 +1,55 @@
 # Current experiment
 
+## Work list, in this order
+
+The architecture and the five moves (reach, touch, hold, move while touching, let go) do not change. The user asked for step 2;
+steps 3 to 7 are proposed and not confirmed one by one.
+
+1. Stop the wrong "done". Finished: `true_done_v1`, below.
+2. Merge the two commits that were only on the local `main`. Below.
+3. Real objects from YCB and Google Scanned Objects: true weights and friction, hollow ones split, a practice and a hidden set,
+   a first score, a video.
+4. Finish the five moves: pick, place and insert built only from them. Same objects before and after; nothing solved is lost.
+5. The model looks once at the end and confirms the goal.
+6. One command: choose objects, type a goal, watch live, disturb with the mouse.
+7. A bag of unknown objects. A segmentation model only if a test shows the need.
+
+## Wrist inspection and the plan ledger join the hand · branch merge/inspect-ledger, not on main
+
+`f57fe58` and `7d44f4f` are merged into `physics/hand`. The features are kept: `inspect_wrist` looks from above a thing with the
+wrist camera, and the ledger in `fulcrum-mcp` keeps a plan and what lies inside what. Where both sides had changed the same
+motion, the scored hand was kept. Not taken from `f57fe58`:
+
+- The deeper grip on wide things. Its own notes name the can that then failed at 35 N.
+- Free space remembered 25 times longer everywhere. Now only what an inspection saw is kept, for 4 s.
+- Free space where the robot's own body is, and a new picture right after the grip.
+- Naming without a new picture. It is left out only at an inspected view, so that the revealed thing keeps its number.
+
+A review found these errors in the ledger; each is fixed with a test:
+
+- It could skip "put it in the bowl" because the spoon was remembered there, also after a person took it. A step is skipped only
+  for what the live world shows. A thing just let go is looked at again first, for up to 1 s.
+- A thing that moved unseen or got lost still counted as stored, and unseen places were written down as observed.
+- Running one step of a plan replaced the whole plan, and "carry apple" ticked off "carry spoon".
+- One try counted several times, and an old plan was carried into a restarted scene.
+- A failed look changed how that thing was gripped later, and the hand tried to look at what it held.
+
+Check that the hand did not change: the 79 scenes of `true_done_v1` were run again with the merged program. In all 79 the
+result, the claim, the time and the force are the same as before: 20 of 25 and 46 of 54 solved, no wrong claim. This is a repeat
+of known scenes, not a new score.
+
+Tests: 429 passed, 1 failed, 2 ignored in the usual list. The failure is the limit of 1 ms for the control loop in
+`shm_latency_and_mcp_stack_and_trace`, with other test programs running beside it. It passes when it runs alone. The loop
+takes about 180 us alone, before and after the merge, and 300 to 390 us beside five other tests, also before and after. The merge
+adds one more test that runs at the same time. `closing_sweep` still fails by 0.14 N, as before. Clippy still stops at older
+errors in `fulcrum-shm`.
+
+Not run: the real model with inspection or the ledger. The stand-in planner of the 79 scenes uses neither.
+
+Known limit: after a bowl is poured out unseen, the ledger may still list its content as remembered. No step is skipped for it.
+
+Next: step 3 of the work list.
+
 ## The robot says "done" only if the thing itself is seen there · dc85975 (branch physics/hand, not merged)
 
 Failure: three wrong claims in `hand_v1`. Owner: what the memory believes of a thing (`fulcrum-memory`) and the last check of
@@ -833,6 +883,57 @@ and the disturbance matrix 24/32. `open_world_native_capture_view...` now passes
 `mcp_flip_180_and_blocker_refusal_auto_clear` still fails, as it does at 11bbfb3.
 Only rigid boxes on a flat table were scored. Next: correct heading after the position is reached,
 then rolling objects (orange and banana pushes still fault).
+## Fulcrum engine upgrades (Engine 1–4) · f57fe58
+
+The numbers in this section were measured at `f57fe58`, before the merge. The merge left out some of point 3; see the top.
+
+Unified `main` and `restore-f6bf845` at `d70b0fa`, then shipped all four
+core Fulcrum Rust engine upgrades cleanly on `main` without VLM/VLA training or
+scene-specific shortcuts:
+
+1. **Engine 1 — Robust `10 mm` noisy, nested & transparent RGB-D perception (`fb07b9c`):**
+   Added adaptive bilateral depth denoising, MAD sensor noise estimation, sparse
+   3D speckle voxel pruning (`crates/fulcrum-memory/src/denoise.rs`), and
+   missing-depth specular/transparent surface recovery
+   (`crates/fulcrum-memory/src/transparent.rs`), wired end-to-end into
+   `perceive_from_depth_frames` and MuJoCo depth simulation.
+2. **Engine 2 — Held payload geometry, active wrist fallback & push/contact upgrades (`11bbfb3`):**
+   Added shape-aware `HeldVolume` collision capsules (flat disks, elongated axes,
+   compact blocks), held self-shadow attribution in `ObstacleSet::rebuild`,
+   upper-crown centering for tall/curved objects, partial palm-occlusion
+   stationary guards in `ObjectTracker`, and active on-demand `wrist_cam`
+   fallback when fixed cameras lose tracked slots.
+3. **Engine 3 & 4 — Active `wrist_cam` inspection + persistent `<plan>` & relation ledger (`f57fe58`):**
+   Added `CommandOp::InspectView` (`execute_inspect_view`, `inspect_wrist` MCP
+   tool, `inspect_anchor` persistence, `VisibilityGrid` table-floor exclusion and
+   traversed-free retention, plus post-grasp `WorldMemory`/`ObstacleSet` resync
+   before `pick_lift`) alongside `WorldLedger` (`crates/fulcrum-mcp/src/ledger.rs`)
+   for `set_plan`, `update_plan_step`, `CLEAR`/`BLOCKED` predicates, and
+   `STORED_INSIDE` containment permanence across occlusion.
+
+Tested at `f57fe58` (`cargo build --release --workspace` 0 warnings;
+`cargo test --release --workspace -- --test-threads=1` and
+`PYTHONPATH=. .venv/bin/pytest agent/tests/test_cap_sensing.py real2sim/tests -q`):
+
+- `fulcrum-control`: `79/79` unit (`src/lib.rs`) + `4/4` (`panda_motion`) passed
+- `fulcrum-memory`: `35/35` passed
+- `fulcrum-mujoco`: `16/16` unit (including `active_wrist_inspection_reveals_occluded_object_inside_cluttered_pocket`
+  and `noisy_10mm_depth_raycast_pick_and_carry_succeeds_in_mujoco`), `disturbance_matrix`
+  `1/1` (`adapted=24/32`), `object_zoo` `1/1` (`succeeded=12/18`), and
+  `safety_certification` `2/2` passed (`ompl_fallback` `0` without `--features ompl`)
+- `fulcrum-mcp`: `4/4` unit + `7/7` `e2e_daemon_mcp` (including `e2e_wrist_inspection_and_long_horizon_plan_ledger`) passed
+- `fulcrum-real2sim` `3/3`, `fulcrum-shm` `3/3`, `fulcrum-simd` `2/2`, `fulcrum-types` `4/4` passed
+- Python (`agent/tests/test_cap_sensing.py`, `real2sim/tests`): `18 passed`
+
+Unresolved risks & next step:
+- In `object_zoo` (`12/18`), `orange/Push` (`SweptCollision`), `banana/Push`
+  (`TrackingLost`), `can/{Pick,Carry}` (`ForceLimitExceeded(35.03N)` near jaw
+  capacity with full pad insert), and ungraspable `plate/{Pick,StackOnTwin}`
+  (`UnreachablePose`) still fail cleanly via `SafeFault`.
+- Next: wire the `object_zoo` `plate` edge-scoop / rim-grasp fallback and tune
+  `can` jaw-Rim approach force margin without regressing `tall_blocker` (`e2e_daemon_mcp`),
+  or run the live VLM trial via `fulcrum-mcp` + `fulcrum_daemon` on a multi-step
+  occluded container task (`inspect_wrist` -> `set_plan` -> `carry`).
 
 ## Oak two-arm bottle bracing · 9601236
 
