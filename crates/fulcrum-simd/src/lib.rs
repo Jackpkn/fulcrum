@@ -158,9 +158,9 @@ impl CapsuleSetSoA {
     }
 }
 
-/// Exact closest distance between two 3D line segments `(a0, a1)` and `(b0, b1)`.
+/// Exact closest distance between two 3D line segments `(a0, a1)` and `(b0, b1)`, squared.
 #[inline]
-fn seg_seg_dist_sq(a0: [f32; 3], a1: [f32; 3], b0: [f32; 3], b1: [f32; 3]) -> f32 {
+pub fn seg_seg_dist_sq(a0: [f32; 3], a1: [f32; 3], b0: [f32; 3], b1: [f32; 3]) -> f32 {
     let u = [a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]];
     let v = [b1[0] - b0[0], b1[1] - b0[1], b1[2] - b0[2]];
     let w = [a0[0] - b0[0], a0[1] - b0[1], a0[2] - b0[2]];

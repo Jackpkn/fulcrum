@@ -6,7 +6,9 @@
 //! things do not appear from nothing. A pairing is believed only if doing without it is clearly worse; two things
 //! that could be swapped stay undecided.
 
-use super::{ObservedCluster, sort3_extents_desc};
+use super::partial::is_full_view;
+use super::{ObservedCluster, compute_visual_signature, sort3_extents_desc};
+use crate::own_colour::OwnColours;
 use fulcrum_types::{ObjectKey, ObjectSlot, VisibilityState};
 
 /// Distance (m) that costs 1 for a thing seen a moment ago, and its growth while it is out of view (m/s).
@@ -52,7 +54,15 @@ pub(super) struct View<'a> {
     pub pad_m: f32,
     /// Things that something may hide, if the view is known.
     pub hidden: Option<&'a [ObjectKey]>,
+    pub colours: &'a OwnColours,
     pub now_ns: u64,
+}
+
+impl View<'_> {
+    /// Whether the cameras can see the place of `slot`.
+    pub fn shows_place_of(&self, slot: &ObjectSlot) -> bool {
+        self.hidden.is_some_and(|h| !h.contains(&slot.key))
+    }
 }
 
 /// How well a thing's place is in view.
@@ -137,11 +147,31 @@ fn is_finite(c: &ObservedCluster) -> bool {
 }
 
 /// Whether `c` is a piece of `slot`, or `slot` together with what it touches. Something of the same size at that
-/// place is neither: it must be told what it is.
+/// place is neither: it must be told what it is. Nor is something smaller of another colour, like a can in a box.
 pub(super) fn is_part_of(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
+    let [seen, known] = [c.half_extents, slot.half_extents].map(|h| h[0].max(h[1]));
     slot.visibility != VisibilityState::TrackingLost as u8
         && size_cost(slot, c, false) > ELSEWHERE
         && (distance(slot, c) < PLACE_M || covers(c, slot))
+        && (seen > known || hue_cost(slot, c) < SAME_HUE)
+}
+
+/// Whether `c` is no more than what `slot` stands on would show without it. A thing reaches above its support by at
+/// least its smallest size, however it lies; a cluster that stays below half of that is no sign of it.
+pub(crate) fn is_support(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
+    let smallest = 2.0 * sort3_extents_desc(slot.half_extents)[2];
+    let ground = (slot.pos_world[2] - slot.half_extents[2]).min(c.centroid[2] - c.half_extents[2]);
+    c.centroid[2] + c.half_extents[2] - ground < 0.5 * smallest
+}
+
+/// The colour of `c` for a thing whose colour is not known yet, if `c` certainly shows it whole at its place.
+pub(super) fn first_colour(slot: &ObjectSlot, c: &ObservedCluster) -> Option<[f32; 8]> {
+    let rgb = c.mean_rgb?;
+    let is_it = colour_of(&slot.visual_sig).is_none()
+        && slot.visibility == VisibilityState::Visible as u8
+        && distance(slot, c) < PLACE_M
+        && is_full_view(slot, c);
+    is_it.then(|| compute_visual_signature(c.centroid, slot.half_extents, Some(rgb)))
 }
 
 fn covers(c: &ObservedCluster, slot: &ObjectSlot) -> bool {
@@ -149,7 +179,7 @@ fn covers(c: &ObservedCluster, slot: &ObjectSlot) -> bool {
 }
 
 /// The colour a thing was registered with, if it was seen in colour.
-fn colour_of(sig: &[f32; 8]) -> Option<[f32; 3]> {
+pub(crate) fn colour_of(sig: &[f32; 8]) -> Option<[f32; 3]> {
     let shape_only = (sig[7] - 0.30 * (sig[0] + sig[1] + sig[2])).abs() < 1e-5;
     (!shape_only).then(|| [sig[5], sig[6], sig[7]].map(|c| c / 0.14))
 }
@@ -216,7 +246,7 @@ pub(super) fn decide(
     let mut table = vec![vec![NEVER; clusters.len() + n]; n];
     for (i, s) in things.iter().enumerate() {
         for (j, c) in clusters.iter().enumerate() {
-            if c.point_count > 0 && is_finite(c) && !not_it(i, j) {
+            if c.point_count > 0 && is_finite(c) && !is_support(&s.slot, c) && !not_it(i, j) {
                 table[i][j] = cost(s, c) - left_alone[j];
             }
         }
@@ -288,7 +318,7 @@ fn cheapest(table: &[Vec<f32>]) -> (Vec<usize>, f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::compute_visual_signature;
+    use super::super::compute_shape_signature;
     use super::*;
     use fulcrum_types::ObjectKey;
 
@@ -382,6 +412,22 @@ mod tests {
         assert_eq!(all(&things, &view), [Some(1), Some(0)]);
     }
 
+    /// A can dropped into a box stands before the middle of it. It was taken for a piece of the box, and the robot
+    /// went on believing it 2 cm too high.
+    #[test]
+    fn a_can_is_no_piece_of_the_box_it_stands_in() {
+        let grey_box = sought(
+            body(0.34, 0.218, [0.061, 0.080, 0.024], GREY),
+            Unseen::Hidden,
+        );
+        let can = |rgb| body(0.342, 0.208, [0.021, 0.021, 0.035], rgb);
+        assert!(!is_part_of(&grey_box.slot, &can(BLUE)));
+        assert!(is_part_of(&grey_box.slot, &can(GREY)));
+        // The box together with what lies in it is of no one colour.
+        let both = body(0.345, 0.215, [0.068, 0.084, 0.036], BLUE);
+        assert!(is_part_of(&grey_box.slot, &both));
+    }
+
     #[test]
     fn a_shadow_does_not_make_it_another_thing() {
         let block = body(0.558, -0.19, [0.022, 0.022, 0.016], RED);
@@ -437,6 +483,62 @@ mod tests {
         assert_eq!(all(&[there], &[broken]), [None]);
     }
 
+    /// Two blocks out of the camera's sight once got their names pinned to patches of the bare belt beside them.
+    #[test]
+    fn a_patch_of_what_a_thing_stands_on_does_not_show_the_thing() {
+        let mut block = sought(
+            body(0.538, -0.557, [0.023, 0.022, 0.022], RED),
+            Unseen::Gone,
+        );
+        block.slot.visual_sig = compute_shape_signature([0.0; 3], block.slot.half_extents);
+        block.age_s = 0.67;
+        let patch = ObservedCluster {
+            centroid: [0.550, -0.507, 0.0046],
+            ..body(0.0, 0.0, [0.014, 0.014, 0.006], GREY)
+        };
+        assert_eq!(all(&[block], &[patch]), [None]);
+        let under_it = ObservedCluster {
+            centroid: [0.538, -0.557, 0.0046],
+            ..patch
+        };
+        assert_eq!(all(&[block], &[under_it]), [None]);
+    }
+
+    /// Two blocks named from one blob had no colour, and so a grey patch was as good as they.
+    #[test]
+    fn a_thing_named_without_a_colour_gets_it_from_the_first_clear_view() {
+        let whole = body(0.5, 0.0, CAN, RED);
+        let mut slot = sought(whole, Unseen::Missing).slot;
+        slot.visual_sig = compute_shape_signature(slot.pos_world, slot.half_extents);
+        slot.visibility = VisibilityState::Visible as u8;
+        assert!(
+            looks_right(&slot, &body(0.5, 0.0, CAN, GREY)),
+            "not known yet"
+        );
+        let part = body(0.5, 0.0, [0.021, 0.010, 0.032], RED);
+        assert!(first_colour(&slot, &part).is_none());
+        assert!(
+            first_colour(&slot, &body(0.6, 0.0, CAN, RED)).is_none(),
+            "elsewhere"
+        );
+        slot.visual_sig = first_colour(&slot, &whole).expect("whole and at its place");
+        assert!(looks_right(&slot, &whole));
+        assert!(!looks_right(&slot, &body(0.5, 0.0, CAN, GREY)));
+        assert!(first_colour(&slot, &whole).is_none(), "once is enough");
+    }
+
+    #[test]
+    fn a_thing_that_is_flat_itself_or_shows_its_top_is_still_seen() {
+        let plate = body(0.5, 0.0, [0.030, 0.022, 0.006], BLUE);
+        assert_eq!(all(&[sought(plate, Unseen::Gone)], &[plate]), [Some(0)]);
+        let can = sought(body(0.5, 0.0, CAN, BLUE), Unseen::Missing);
+        let top = ObservedCluster {
+            centroid: [0.5, 0.0, 0.058],
+            ..body(0.0, 0.0, [0.020, 0.020, 0.006], BLUE)
+        };
+        assert_eq!(all(&[can], &[top]), [Some(0)]);
+    }
+
     /// A can lost long ago once took the place of its twin, which had been in plain view all the time.
     #[test]
     fn a_lost_thing_does_not_take_its_twins_place() {
@@ -444,12 +546,13 @@ mod tests {
             let twin = body(0.45, 0.0, CAN, RED);
             let view = [twin, body(0.45, 0.3, CAN, BLUE)];
             let at_ease = View {
+                colours: &OwnColours::default(),
                 pad_m: 0.008,
                 hidden: Some(&[]),
                 now_ns: 60_000_000_000,
             };
             let slot = |c: ObservedCluster, seen_s: f32| ObjectSlot {
-                last_seen_ns: at_ease.now_ns - (seen_s * 1e9) as u64,
+                last_seen_ns: at_ease.now_ns - (f64::from(seen_s) * 1e9) as u64,
                 ..sought(c, Unseen::Gone).slot
             };
             let lost = ObjectSlot {

@@ -86,13 +86,13 @@ impl Hands {
                 object,
                 goal: Goal::In(tray),
             };
-            if self.run(world, &[step], &[i + 1]).is_some() {
+            if self.run(world, &[step], &[i + 1], 0, false).is_some() {
                 left.push((i, step));
             }
         }
         // Things that were stuck may be free now that others are gone.
         left.retain(|(i, step)| {
-            world.out_of_time() || self.run(world, &[*step], &[*i + 1]).is_some()
+            world.out_of_time() || self.run(world, &[*step], &[*i + 1], 0, false).is_some()
         });
         let still_full = self
             .look(world)

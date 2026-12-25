@@ -15,7 +15,7 @@ use crate::backend::RobotBackend;
 use crate::planner::IkQuery;
 use crate::skills::free_place::{is_between_walls, place_in};
 use crate::skills::grasp_choice::choose_grasp;
-use crate::skills::pick::{execute_pick, object_grasp_yaw_rad};
+use crate::skills::pick::{may_move_on, object_grasp_yaw_rad, pick_unless};
 use crate::skills::place::{LetGo, execute_place_turned};
 use crate::skills::rearrange::require_free_way;
 use crate::skills::{SkillContext, rotate_around_axis};
@@ -164,6 +164,45 @@ fn verify_placement(
     Ok(err_xy)
 }
 
+fn is_loss(kind: FaultKind) -> bool {
+    matches!(kind, FaultKind::SlipDetected | FaultKind::GripperEmpty)
+}
+
+/// Look whether `before` now is where it was to go. Returns where it is and how far off (m).
+fn look_if_there(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    before: &ObjectSlot,
+    dest: &Destination,
+    dest_target: ObjectKey,
+) -> Result<([f32; 3], f32), SafetyFault> {
+    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    let after = *ctx.mem.objects.require_observed(
+        before.key,
+        backend.state().timestamp_ns,
+        ctx.cfg.spatial.tracking_max_age_ns,
+    )?;
+    let err_m = verify_placement(before, &after, dest, dest_target)?;
+    Ok((after.pos_world, err_m))
+}
+
+fn note_carried(
+    ctx: &mut SkillContext<'_>,
+    now_ns: u64,
+    (source, dest): (ObjectKey, ObjectKey),
+    (at, err_m): ([f32; 3], f32),
+) {
+    ctx.mem.deltas.push(
+        now_ns,
+        DeltaEventKind::CarrySucceeded,
+        source,
+        dest,
+        at,
+        err_m,
+        FaultKind::None,
+    );
+}
+
 pub fn execute_carry(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
@@ -196,10 +235,15 @@ pub fn execute_carry(
         let q_now = backend.state().q;
         let yaw = object_grasp_yaw_rad(src_slot.quat_world, src_slot.half_extents);
         let rot = rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
-        let gp = choose_grasp(ctx, backend, &src_slot, grasp_mode, rot, true)?.pose;
+        let grasp = choose_grasp(ctx, backend, &src_slot, grasp_mode, rot, true)?;
+        let gp = grasp.pose;
         let pos_tol = ctx.cfg.spatial.safety_clearance_m as f64 * 0.5;
-        let grasp_obs =
-            ObstacleSet::from_memory(ctx.mem, ObstacleScope::contact(&[source_key]), None);
+        let source = [source_key];
+        let grasp_scope = ObstacleScope {
+            touch: grasp.touch,
+            ..ObstacleScope::contact(&source)
+        };
+        let grasp_obs = ObstacleSet::from_memory(ctx.mem, grasp_scope, None);
         let q_grasp = ctx.planner.solve_clear_target_config(
             backend,
             ctx.verifier,
@@ -297,9 +341,12 @@ pub fn execute_carry(
     };
     let max_attempts = 2usize;
     let mut last_fault = SafetyFault::invalid_target(source_key);
+    let mut bound_for = dest;
     for _ in 0..max_attempts {
         let picked = if ctx.held.map(|h| h.key) != Some(source_key) {
-            execute_pick(ctx, backend, source_key, grasp_mode)
+            pick_unless(ctx, backend, source_key, grasp_mode, |ctx, backend| {
+                look_if_there(ctx, backend, &src_slot, &bound_for, dest_target).is_ok()
+            })
         } else {
             Ok(())
         };
@@ -316,40 +363,47 @@ pub fn execute_carry(
                 dest_xyz,
                 backend.state().timestamp_ns,
             )?;
+            bound_for = live;
             execute_place_turned(ctx, backend, live.goal, live.let_go, &extra_contact)
                 .map(|()| live)
         });
         let live = match transported {
             Ok(live) => live,
-            // Bounded recovery: the payload slipped or was taken; re-acquire it where it now is.
-            Err(f) if matches!(f.kind, FaultKind::SlipDetected | FaultKind::GripperEmpty) => {
+            Err(f) if ctx.held.is_some() && !is_loss(f.kind) || !may_move_on(f.kind) => {
+                return Err(f);
+            }
+            Err(f) => {
                 ctx.abandon_payload(backend);
+                // It may have dropped where it belongs, and is then left there.
+                backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+                ctx.find_again(backend, source_key);
+                if let Ok(end) = look_if_there(ctx, backend, &src_slot, &bound_for, dest_target) {
+                    let now_ns = backend.state().timestamp_ns;
+                    note_carried(ctx, now_ns, (source_key, dest_target), end);
+                    ctx.trace
+                        .push_stage(&format!("there_after:{:?}", f.kind), 0, 0);
+                    let beside: Vec<_> =
+                        extra_contact.iter().copied().chain([source_key]).collect();
+                    return ctx.back_out(backend, &beside);
+                }
+                // Bounded recovery: the payload slipped or was taken; re-acquire it where it now is.
+                if !is_loss(f.kind) {
+                    return Err(f);
+                }
                 last_fault = f;
                 continue;
             }
-            Err(f) => return Err(f),
         };
 
-        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-        let after = *ctx.mem.objects.require_observed(
-            source_key,
-            backend.state().timestamp_ns,
-            ctx.cfg.spatial.tracking_max_age_ns,
-        )?;
-        match verify_placement(&src_slot, &after, &live, dest_target) {
-            Ok(err_m) => {
-                ctx.mem.deltas.push(
-                    backend.state().timestamp_ns,
-                    DeltaEventKind::CarrySucceeded,
-                    source_key,
-                    dest_target,
-                    after.pos_world,
-                    err_m,
-                    FaultKind::None,
-                );
+        match look_if_there(ctx, backend, &src_slot, &live, dest_target) {
+            Ok(end) => {
+                let now_ns = backend.state().timestamp_ns;
+                note_carried(ctx, now_ns, (source_key, dest_target), end);
                 return Ok(());
             }
-            Err(f) => last_fault = f,
+            // Seen, but not where it was to go.
+            Err(f) if f.kind == FaultKind::InvalidTarget && f.link_or_code != 0 => last_fault = f,
+            Err(f) => return Err(f),
         }
     }
     Err(last_fault)

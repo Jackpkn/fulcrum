@@ -30,9 +30,19 @@ pub(crate) fn is_full_view(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
 }
 
 /// Largest part of a half-size that a first view may have missed (m).
-const MAX_MISSED_M: f32 = 0.008;
+pub(crate) const MAX_MISSED_M: f32 = 0.008;
 /// Largest share of a half-size that may stay out of view when only one object can explain it.
 const MAX_LEFT_OUT_RATIO: f32 = 0.20;
+
+/// All sides measure what they should, within this (m).
+const FITS_M: f32 = 0.003;
+
+/// Whether `c` shows every side of `slot`, so that its middle is the thing's middle.
+pub(super) fn fits(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
+    let known = sort3_extents_desc(slot.half_extents);
+    let seen = sort3_extents_desc(c.half_extents);
+    (0..3).all(|k| (known[k] - seen[k]).abs() < FITS_M)
+}
 
 pub(super) fn nearly_fits(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
     let size = sort3_extents_desc(slot.half_extents);
@@ -41,6 +51,31 @@ pub(super) fn nearly_fits(slot: &ObjectSlot, c: &ObservedCluster) -> bool {
         let extra = seen[k] - size[k];
         extra > -MAX_LEFT_OUT_RATIO * size[k] && extra < MAX_MISSED_M
     })
+}
+
+/// Tops this near to each other are one (m).
+const SAME_TOP_M: f32 = 0.008;
+
+/// `c` with the height of `slot`, if it shows the thing's whole outline and its top. What stands on a belt is often cut
+/// off from its lowest part, which is taken for a part of the belt. That hides neither where it is nor how it moves.
+pub(crate) fn completed(slot: &ObjectSlot, c: &ObservedCluster) -> ObservedCluster {
+    let outline = |h: [f32; 3]| [h[0].min(h[1]), h[0].max(h[1])];
+    let (known, seen) = (outline(slot.half_extents), outline(c.half_extents));
+    let same_outline = (0..2).all(|k| {
+        let extra = seen[k] - known[k];
+        extra > -MAX_LEFT_OUT_RATIO * known[k] && extra < MAX_MISSED_M
+    });
+    let top = |z: f32, h: f32| z + h;
+    let off = top(c.centroid[2], c.half_extents[2]) - top(slot.pos_world[2], slot.half_extents[2]);
+    if !same_outline || off.abs() > SAME_TOP_M || c.half_extents[2] >= slot.half_extents[2] {
+        return *c;
+    }
+    let ([x, y, _], [a, b, _]) = (c.centroid, c.half_extents);
+    ObservedCluster {
+        centroid: [x, y, slot.pos_world[2] + off],
+        half_extents: [a, b, slot.half_extents[2]],
+        ..*c
+    }
 }
 
 /// Whether the thing now stands on another of its sides: its height is much nearer to one of its former widths.
@@ -61,6 +96,20 @@ pub(super) fn sizes_along(known: [f32; 3], fitted: [f32; 3]) -> [f32; 3] {
     } else {
         [known[1], known[0], known[2]]
     }
+}
+
+/// `known` with the side edges that only the new view shows. A side much longer than it was is not an edge: then the
+/// view shows the neighbours as well, and a block among others was once believed as large as all of them.
+pub(super) fn with_missed_edges(known: [f32; 3], seen: [f32; 3]) -> [f32; 3] {
+    let side = |k: usize| {
+        let is_edge = seen[k] - known[k] < MAX_MISSED_M;
+        if is_edge {
+            known[k].max(seen[k])
+        } else {
+            known[k]
+        }
+    };
+    [side(0), side(1), known[2]]
 }
 
 fn size_tol(known: f32) -> f32 {
@@ -329,5 +378,35 @@ mod tests {
         let both = covering_position(&me, &blob, &cloud, &[next]);
         assert!(alone[0] - 0.59 > 0.02, "{alone:?}");
         assert!((both[0] - 0.59).abs() < 0.002, "{both:?}");
+    }
+
+    #[test]
+    fn a_thing_found_among_others_does_not_grow_to_their_size() {
+        let block = [0.022, 0.022, 0.022];
+        assert_eq!(with_missed_edges(block, [0.042, 0.074, 0.028]), block);
+        assert_eq!(
+            with_missed_edges(block, [0.027, 0.020, 0.022]),
+            [0.027, 0.022, 0.022]
+        );
+    }
+
+    /// On a belt the lowest centimetre of a block was taken for belt in most pictures, and its speed was forgotten.
+    #[test]
+    fn a_thing_cut_off_at_the_bottom_is_seen_all_the_same() {
+        let slot = can();
+        let cut = |x: f32, half_xy: f32, top: f32| ObservedCluster {
+            centroid: [x, -0.30, top - 0.026],
+            half_extents: [half_xy, half_xy, 0.026],
+            quat: None,
+            point_count: 50,
+            mean_rgb: None,
+        };
+        let whole = completed(&slot, &cut(0.60, 0.028, 0.080));
+        assert!(is_full_view(&slot, &whole) && nearly_fits(&slot, &whole));
+        assert!((whole.centroid[0] - 0.60).abs() < 1e-6, "where it is now");
+        assert!((whole.centroid[2] - 0.040).abs() < 1e-6);
+        let same = |c: ObservedCluster| completed(&slot, &c).half_extents == c.half_extents;
+        assert!(same(cut(0.60, 0.015, 0.080)), "half of it is hidden");
+        assert!(same(cut(0.60, 0.028, 0.060)), "a lower thing");
     }
 }

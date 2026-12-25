@@ -8,7 +8,7 @@
 use crate::perception::fit_oriented_cluster;
 use crate::registry::{normalize_quat, quat_to_world_to_local_rows};
 use crate::tracker::ObservedCluster;
-use crate::tracker::partial::is_full_view;
+use crate::tracker::partial::{completed, is_full_view};
 use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{ObjectSlot, VisibilityState};
 
@@ -130,7 +130,11 @@ fn split_touching(
         .filter(free)
         .filter(|s| {
             let q = normalize_quat(c.quat.unwrap_or([1.0, 0.0, 0.0, 0.0]));
-            in_box(s.pos_world, c.centroid, q, c.half_extents, CUT_BAND_M)
+            // Only its top may be in the blob: the rest is hidden behind the walls of a box.
+            let [x, y, z] = s.pos_world;
+            let up = s.half_extents[2] + c.half_extents[2];
+            let at = [x, y, c.centroid[2]];
+            (z - c.centroid[2]).abs() < up && in_box(at, c.centroid, q, c.half_extents, CUT_BAND_M)
         })
         .collect();
     if inside.is_empty() {
@@ -159,7 +163,8 @@ fn split_touching(
             .copied()
             .filter(|&p| !others.iter().any(|s| belongs(p, s)))
             .collect();
-        let body = fit_oriented_cluster(&rest, base).filter(|b| is_full_view(moved, b))?;
+        let body = fit_oriented_cluster(&rest, base).map(|b| completed(moved, &b));
+        let body = body.filter(|b| is_full_view(moved, b))?;
         let mut parts = vec![body];
         for s in others {
             let own: Vec<_> = points.iter().copied().filter(|&p| belongs(p, s)).collect();
@@ -297,5 +302,27 @@ mod tests {
             slot("cube", [0.585, 0.0, 0.080], CUBE),
         ];
         assert_eq!(separate_known_bodies(&[blob], &slots, &cloud).len(), 1);
+    }
+
+    /// In a box only the tops of two cans beside each other are in view by themselves.
+    #[test]
+    fn two_that_touch_are_told_apart_by_their_tops() {
+        let half = [0.021, 0.021, 0.032];
+        let (a, b) = ([0.316, 0.226, 0.038], [0.364, 0.228, 0.038]);
+        let mut cloud = PointCloudSoA::default();
+        for [x, y, _] in [a, b] {
+            push_box(&mut cloud, [x, y, 0.060], [0.021, 0.021, 0.010]);
+        }
+        let both = ObservedCluster {
+            centroid: [0.340, 0.227, 0.060],
+            half_extents: [0.045, 0.022, 0.010],
+            quat: None,
+            point_count: 200,
+            mean_rgb: None,
+        };
+        let slots = [slot("a", a, half), slot("b", b, half)];
+        let parts = separate_known_bodies(&[both], &slots, &cloud);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!((parts[0].centroid[0] - parts[1].centroid[0]).abs() > 0.04);
     }
 }

@@ -9,19 +9,17 @@
 //! seconds of pictures. No motion uses an answer before its time.
 
 mod marks;
-mod pointing;
 
 use crate::baseline::{Report, Solver};
 use crate::hands::{Hands, Seen};
 use crate::planner::{Answer, Move, Planner, Question, Ref};
+use crate::pointing::{self, CAMERA, PICTURE};
 use crate::task::{Order, Pointed, Request, To};
 use crate::world::Workcell;
 use fulcrum_mujoco::Photo;
 use fulcrum_types::{CommandOp, ObjectKey};
 use marks::{DRIFT_M, LOOK_S, Marked};
 
-const CAMERA: &str = "overhead_cam";
-const PICTURE: [usize; 2] = [800, 600];
 /// Pictures the model may ask for in one job.
 const ASKS: u32 = 10;
 /// Times in a row that the model may ask for nothing but a new picture.
@@ -227,7 +225,7 @@ impl Talk<'_> {
                     Some(n) => n,
                     None => {
                         let n = self.next;
-                        if !hands.name_measured(world, &name(n), &thing) {
+                        if !hands.name_pointed(world, &name(n), &thing) {
                             return None;
                         }
                         self.next += 1;
@@ -287,13 +285,16 @@ impl Talk<'_> {
         hands.steps_with(world, &things, &orders, &mut |hands, world, given_up| {
             // One question at a time.
             let free = matches!(early, Ok(None)) && world.time_s() >= self.answer_s;
-            if free && hands.report.asks < ASKS {
+            let ask = free && hands.report.asks < ASKS;
+            if ask {
                 // A hand that got stuck is too close to something for the next step, and hides the scene.
                 self.step_back(hands, world, &given_up.thing);
                 let so_far = outcome(&hands.report.notes[before..]);
                 let now = format!("So far: {so_far}. The robot goes on with the steps after that.");
                 early = self.ask(hands, world, GLANCE_S, Some(now));
             }
+            // The model was told of this step and says what is to become of it.
+            ask && matches!(early, Ok(Some(_)))
         });
         // Only the model decides when the goal is reached.
         hands.report.claimed = false;

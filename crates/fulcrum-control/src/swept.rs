@@ -19,7 +19,9 @@ use fulcrum_memory::WorldMemory;
 use fulcrum_simd::{
     CapsuleSetSoA, PointCloudSoA, cloud_capsules_min_dist, self_collision_min_dist,
 };
-use fulcrum_types::{ObjectKey, RobotSpec, SafetyFault, SpatialConfig};
+use fulcrum_types::{
+    ObjectKey, ObjectSlot, RobotSpec, SafetyFault, SpatialConfig, VisibilityState,
+};
 
 /// Held payload bounding geometry appended to end-effector during swept verification.
 #[derive(Clone, Copy, Debug)]
@@ -163,13 +165,38 @@ pub struct ObstacleScope<'a> {
     pub ignore: &'a [ObjectKey],
     /// Objects that only end-effector contact geometry (fingers, held payload) may touch.
     pub contact: &'a [ObjectKey],
+    /// A small place where fingers and payload may also brush against anything else.
+    pub touch: Option<TouchZone>,
+}
+
+/// A place too narrow to enter without touching. Within it fingers and payload may brush against whatever stands
+/// there, down to what the cameras can tell apart. The hand's housing must still not touch anything, the rest of the
+/// arm keeps its full distance, and things known to be delicate are not touched. Whoever opens such a zone also has
+/// to move slowly and with little force (`SkillContext::touch`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchZone {
+    pub at: [f32; 2],
+    pub reach_m: f32,
+    /// Room left at the goal, beyond the closest that is allowed (m). The less there is, the slower the hand goes.
+    pub room_m: f32,
+}
+
+/// Things at least this fragile are never brushed against.
+pub(crate) const DELICATE: f32 = 0.5;
+/// Nor are things that move at least this fast (m/s): where they are by now is not known well enough.
+const MOVING_M_S: f32 = 0.01;
+
+impl TouchZone {
+    fn contains(&self, p: [f32; 3]) -> bool {
+        (p[0] - self.at[0]).hypot(p[1] - self.at[1]) <= self.reach_m
+    }
 }
 
 impl<'a> ObstacleScope<'a> {
     pub fn contact(keys: &'a [ObjectKey]) -> Self {
         Self {
-            ignore: &[],
             contact: keys,
+            ..Self::default()
         }
     }
 }
@@ -179,6 +206,11 @@ impl<'a> ObstacleScope<'a> {
 pub struct ObstacleSet {
     pub strict: PointCloudSoA,
     pub contact: PointCloudSoA,
+    /// Points inside the scope's touch zone.
+    pub brush: PointCloudSoA,
+    /// Space inside the touch zone that no camera sees and no known thing fills. Something may be there, so arm and
+    /// housing stay away; fingers and payload may go and feel.
+    pub unseen: PointCloudSoA,
     /// Per-object obstacle clouds whose tracking uncertainty (staleness, velocity drift,
     /// occlusion, or low confidence) requires extra clearance `(extra_margin_m, cloud)` beyond the
     /// baseline `safety_clearance_m + quantization_m`. Empty when all obstacles are fresh and visible.
@@ -193,6 +225,8 @@ impl ObstacleSet {
         Self {
             strict: PointCloudSoA::with_capacity(n),
             contact: PointCloudSoA::with_capacity(n / 4),
+            brush: PointCloudSoA::default(),
+            unseen: PointCloudSoA::default(),
             uncertain: Vec::new(),
             table_z: None,
             quantization_m: 0.0,
@@ -257,6 +291,7 @@ impl ObstacleSet {
             }
         }
 
+        self.unseen.clear();
         // Unobserved shadow space behind scene obstacles is an obstacle: add its reachable frontier,
         // attributing a shadow voxel to its enclosing tracked object (or sole caster when the
         // target itself shadows its own grasp backside). Unowned/multi-caster shadows are strict.
@@ -272,9 +307,17 @@ impl ObstacleSet {
                     )
                 })
             });
+            let is_solid = |key| {
+                let slot = slots.iter().find(|s| s.key == key);
+                slot.is_some_and(|s| s.is_container == 0)
+            };
             for k in 0..f.len() {
                 let p = [f.x[k], f.y[k], f.z[k]];
                 let mut owner = mem.esdf.owner_of(p, slots);
+                if scope.touch.is_some_and(|zone| zone.contains(p)) && !is_solid(owner) {
+                    self.unseen.push(p);
+                    continue;
+                }
                 if owner.is_empty() {
                     owner = casters.get(k).copied().unwrap_or(ObjectKey::EMPTY);
                 }
@@ -301,6 +344,10 @@ impl ObstacleSet {
                 }
             }
         }
+        self.brush.clear();
+        if let Some(zone) = scope.touch {
+            self.set_apart(zone, mem);
+        }
         if mem.doubts.heeded {
             for p in mem.doubts.open_questions() {
                 self.strict.push(p);
@@ -309,6 +356,40 @@ impl ObstacleSet {
         self.uncertain.retain(|(_, cloud)| !cloud.is_empty());
         self.table_z = mem.esdf.table_z();
         self.quantization_m = mem.esdf.quantization_error_m();
+    }
+
+    /// Move what may be brushed against out of the other clouds.
+    fn set_apart(&mut self, zone: TouchZone, mem: &WorldMemory) {
+        let slots = mem.objects.active_slots();
+        // What is in the hand moves with it. Points near it are the places it may brush.
+        let held = VisibilityState::HeldByGripper as u8;
+        let is_moving = |s: &ObjectSlot| {
+            s.visibility != held && s.vel_world.iter().any(|v| v.abs() > MOVING_M_S)
+        };
+        let delicate: Vec<ObjectKey> = slots
+            .iter()
+            .filter(|s| s.fragility >= DELICATE || is_moving(s))
+            .map(|s| s.key)
+            .collect();
+        let is_touchable = |p: [f32; 3]| {
+            zone.contains(p)
+                && (delicate.is_empty() || !delicate.contains(&mem.esdf.owner_of(p, slots)))
+        };
+        let clouds = std::iter::once(&mut self.strict)
+            .chain(self.uncertain.iter_mut().map(|(_, cloud)| cloud));
+        for cloud in clouds {
+            let mut kept = PointCloudSoA::with_capacity(cloud.len());
+            for k in 0..cloud.len() {
+                let p = [cloud.x[k], cloud.y[k], cloud.z[k]];
+                let to = if is_touchable(p) {
+                    &mut self.brush
+                } else {
+                    &mut kept
+                };
+                to.push(p);
+            }
+            *cloud = kept;
+        }
     }
 
     pub fn from_memory(
@@ -393,6 +474,30 @@ impl Clearance {
             None => Ok(self),
         }
     }
+}
+
+/// Distances that differ by less than this are the same: one picture to the next they change more (m). Without it a
+/// way out was refused because it came a hundredth of a millimetre closer than the start. The shield keeps its own
+/// limit for the whole motion.
+const SAME_M: f32 = 0.001;
+
+/// How far a motion that starts with this margin may fall short of the required distances (m).
+fn may_fall_short(margin_m: f32) -> f32 {
+    if margin_m < 0.0 {
+        SAME_M - margin_m
+    } else {
+        0.0
+    }
+}
+
+/// Parts of the robot that keep different distances in a touch zone.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// Fingers and payload.
+    Tip,
+    /// Housing of the hand.
+    Hand,
+    Arm,
 }
 
 pub struct SweptVerifier {
@@ -537,7 +642,64 @@ impl SweptVerifier {
                 c.record(d, required, link, false);
             }
         }
+
+        // 5. Touch zone: fingers and payload may brush, the hand housing may come close but not touch.
+        for (cloud, part) in [
+            (&obs.brush, Part::Tip),
+            (&obs.brush, Part::Hand),
+            (&obs.brush, Part::Arm),
+            (&obs.unseen, Part::Hand),
+            (&obs.unseen, Part::Arm),
+        ] {
+            if cloud.is_empty() {
+                continue;
+            }
+            let required = match part {
+                Part::Tip => -obs.quantization_m,
+                Part::Hand => obs.quantization_m,
+                Part::Arm => required_obstacle,
+            };
+            self.select_part(part, arm_cap_count);
+            if !self.effector_free_caps.is_empty() {
+                let (d, worst) = cloud_capsules_min_dist(cloud, &self.effector_free_caps);
+                let link = self.effector_free_idx.get(worst as usize).copied();
+                c.record(d, required, link.unwrap_or(worst), false);
+            }
+        }
         c
+    }
+
+    /// Put the capsules of this part of the robot into the scratch set. The first `arm_cap_count` are the robot's own.
+    fn select_part(&mut self, part: Part, arm_cap_count: usize) {
+        let hand = (0..arm_cap_count)
+            .filter(|&i| self.caps.is_finger[i] == 0)
+            .map(|i| self.caps.group[i])
+            .max();
+        self.select(|caps, i| {
+            let is_tip = i >= arm_cap_count || caps.is_finger[i] != 0;
+            let is_hand = !is_tip && Some(caps.group[i]) == hand;
+            match part {
+                Part::Tip => is_tip,
+                Part::Hand => is_hand,
+                Part::Arm => !is_tip && !is_hand,
+            }
+        });
+    }
+
+    /// Put the capsules chosen by `keep` into the scratch set.
+    fn select(&mut self, keep: impl Fn(&CapsuleSetSoA, usize) -> bool) {
+        self.effector_free_caps.clear();
+        self.effector_free_idx.clear();
+        for i in (0..self.caps.len()).filter(|&i| keep(&self.caps, i)) {
+            self.effector_free_caps.push_tagged(
+                [self.caps.ax[i], self.caps.ay[i], self.caps.az[i]],
+                [self.caps.bx[i], self.caps.by[i], self.caps.bz[i]],
+                self.caps.rad[i],
+                self.caps.group[i],
+                false,
+            );
+            self.effector_free_idx.push(i as u32);
+        }
     }
 
     /// Static check at configuration `q`; returns the smallest raw distance on success.
@@ -564,6 +726,20 @@ impl SweptVerifier {
         held: Option<HeldVolume>,
         spatial: &SpatialConfig,
     ) -> Result<f32, SafetyFault> {
+        self.verify_onward(backend, [q_a, q_b], obs, held, spatial, [f32::MAX; 2])
+    }
+
+    /// The same for a segment of a longer path. No distance may fall short by more than `most_short_m` (to things, to
+    /// itself), or many small losses would add up along the path.
+    fn verify_onward(
+        &mut self,
+        backend: &dyn RobotBackend,
+        [q_a, q_b]: [&[f64]; 2],
+        obs: &ObstacleSet,
+        held: Option<HeldVolume>,
+        spatial: &SpatialConfig,
+        most_short_m: [f32; 2],
+    ) -> Result<f32, SafetyFault> {
         let bound_m = segment_motion_bound_m(backend.spec(), q_a, q_b, held) as f32;
         let tolerance_m = spatial.ccd_sweep_step_m;
         let mut q = std::mem::take(&mut self.q_interp);
@@ -571,10 +747,10 @@ impl SweptVerifier {
         q.extend_from_slice(q_a);
         // A segment may start inside a pre-existing intrusion (e.g. a payload still resting against
         // its support right after grasping). It is then certified as non-worsening: no constraint
-        // group may drop below the margin it already had at `q_a`.
+        // group may drop below the margin it already had at `q_a`, as far as that can be measured at all.
         let c0 = self.clearance_at(backend, &q, obs, held, spatial);
-        let relax_env = (-c0.env_margin_m).max(0.0);
-        let relax_self = (-c0.self_margin_m).max(0.0);
+        let relax_env = may_fall_short(c0.env_margin_m).min(most_short_m[0]);
+        let relax_self = may_fall_short(c0.self_margin_m).min(most_short_m[1]);
         let mut u = 0.0f32;
         let mut worst = f32::MAX;
         let mut c = c0;
@@ -624,8 +800,10 @@ impl SweptVerifier {
         let res = if path.len() == 1 {
             self.check_config(backend, &path[0], &obs, held, &mem.cfg)
         } else {
+            let start = self.clearance_at(backend, &path[0], &obs, held, &mem.cfg);
+            let most = [start.env_margin_m, start.self_margin_m].map(|m| SAME_M - m.min(0.0));
             path.windows(2).try_fold(f32::MAX, |acc, w| {
-                self.verify_segment(backend, &w[0], &w[1], &obs, held, &mem.cfg)
+                self.verify_onward(backend, [&w[0], &w[1]], &obs, held, &mem.cfg, most)
                     .map(|c| acc.min(c))
             })
         };

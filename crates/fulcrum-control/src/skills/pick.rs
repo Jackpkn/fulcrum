@@ -3,9 +3,11 @@
 
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
-use crate::skills::closing::{as_held, hand_yaw};
+use crate::skills::closing::{Stand, as_held, hand_yaw, moved_on, picture_age_s};
+use crate::skills::closing_room::half_width;
 use crate::skills::grasp_choice::{Grasp, as_seen, choose_grasp, closing_hand};
-use crate::swept::HeldVolume;
+use crate::skills::touching::{TOUCH_TRIES, go_near, ran_into_something};
+use crate::swept::{DELICATE, HeldVolume};
 use fulcrum_types::{DeltaEventKind, FaultKind, GraspMode, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::Vector3;
 
@@ -41,6 +43,17 @@ pub fn execute_pick(
     target_key: ObjectKey,
     requested_mode: GraspMode,
 ) -> Result<(), SafetyFault> {
+    pick_unless(ctx, backend, target_key, requested_mode, |_, _| false)
+}
+
+/// The same, but a thing that got lost is not gripped again where it `may_stay`. The first fault is reported then.
+pub(crate) fn pick_unless(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+    may_stay: impl FnOnce(&mut SkillContext<'_>, &mut dyn RobotBackend) -> bool,
+) -> Result<(), SafetyFault> {
     let now_ns = backend.state().timestamp_ns;
     let before = ctx
         .mem
@@ -48,7 +61,7 @@ pub fn execute_pick(
         .require_tracked(target_key, now_ns, ctx.cfg.spatial.tracking_max_age_ns)?
         .pos_world;
     let t_fail = std::time::Instant::now();
-    let fault = match pick_once(ctx, backend, target_key, requested_mode) {
+    let fault = match pick_feeling(ctx, backend, target_key, requested_mode) {
         Err(f) if ctx.held.is_none() && disturbance_recoverable(f.kind) => f,
         done => return done,
     };
@@ -75,7 +88,7 @@ pub fn execute_pick(
         .map(|i| (after[i] - before[i]).powi(2))
         .sum::<f32>()
         .sqrt();
-    if moved_m <= 1.25 * ctx.cfg.spatial.voxel_size_m {
+    if moved_m <= 1.25 * ctx.cfg.spatial.voxel_size_m || may_stay(ctx, backend) {
         return Err(fault);
     }
     // Keep the first failure visible to the episode log even if the retry succeeds (it may be
@@ -94,7 +107,70 @@ pub fn execute_pick(
         t_fail.elapsed().as_micros() as u64,
         0,
     );
-    pick_once(ctx, backend, target_key, requested_mode)
+    pick_feeling(ctx, backend, target_key, requested_mode)
+}
+
+/// Pick. Where the hand had to go between things, it also leaves gently, whatever went wrong there. If it ran into
+/// something, it tries the next roomiest place.
+fn pick_feeling(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+) -> Result<(), SafetyFault> {
+    let mut tries = 1;
+    loop {
+        let done = pick_once(ctx, backend, target_key, requested_mode);
+        let zone = ctx.touch.take();
+        let fault = match done {
+            Err(f) if zone.is_some() && ctx.held.is_none() && may_move_on(f.kind) => f,
+            done => return done,
+        };
+        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+        ctx.touch = zone;
+        let out = ctx.back_out(backend, &[target_key]);
+        backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+        if out.is_err() || tries == TOUCH_TRIES || !ran_into_something(&fault) {
+            return Err(fault);
+        }
+        tries += 1;
+    }
+}
+
+/// The fingers are told to close to this share of a thing's width: how far they are kept from it is how hard they press.
+/// Held softly, a can chattered between the fingers and slid out as the hand went up, three times in a row. So only a
+/// delicate thing is held like that.
+const SQUEEZE: f64 = 0.5;
+const SQUEEZE_SOFTLY: f64 = 0.72;
+
+fn squeeze_of(fragility: f32) -> f64 {
+    if fragility >= DELICATE {
+        SQUEEZE_SOFTLY
+    } else {
+        SQUEEZE
+    }
+}
+
+/// What the fingers are told while they hold a thing that stopped them at `stopped_m`. A thing that turned out thinner
+/// than it looked would be held too loosely with `told_m`.
+fn holding_width(told_m: f64, stopped_m: f64, squeeze: f64, least_m: f64) -> f64 {
+    told_m.min(squeeze * stopped_m).max(least_m)
+}
+
+/// Whether the robot may still move by itself after this fault.
+pub(crate) fn may_move_on(kind: FaultKind) -> bool {
+    !matches!(kind, FaultKind::Cancelled | FaultKind::EmergencyStop)
+}
+
+/// Let go of a thing whose lift failed. After a stop nothing moves any more, the jaws neither: the thing stays held.
+fn abandon_unless_stopped(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    fault: &SafetyFault,
+) {
+    if may_move_on(fault.kind) {
+        ctx.abandon_payload(backend);
+    }
 }
 
 fn disturbance_recoverable(kind: FaultKind) -> bool {
@@ -124,10 +200,32 @@ fn pick_once(
     let yaw = object_grasp_yaw_rad(slot.quat_world, slot.half_extents);
     let aligned =
         crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), yaw);
-    execute_pick_with_rot(ctx, backend, target_key, requested_mode, aligned, true)
+    pick_with_rot(ctx, backend, target_key, requested_mode, aligned, true)
 }
 
+/// Pick with the hand turned as given. The leave to brush against things ends with it.
 pub fn execute_pick_with_rot(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_key: ObjectKey,
+    requested_mode: GraspMode,
+    rot: nalgebra::Matrix3<f64>,
+    allow_yaw_alternatives: bool,
+) -> Result<(), SafetyFault> {
+    let done = pick_with_rot(
+        ctx,
+        backend,
+        target_key,
+        requested_mode,
+        rot,
+        allow_yaw_alternatives,
+    );
+    ctx.touch = None;
+    done
+}
+
+/// Leaves `ctx.touch` set if the hand had to go between things; the caller ends it.
+fn pick_with_rot(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_key: ObjectKey,
@@ -146,13 +244,7 @@ pub fn execute_pick_with_rot(
         ctx.cfg.spatial.tracking_max_age_ns,
     )?;
 
-    let Grasp {
-        pose,
-        side,
-        beside,
-        thin,
-        fixed_angle,
-    } = choose_grasp(
+    let grasp = choose_grasp(
         ctx,
         backend,
         &slot,
@@ -160,6 +252,15 @@ pub fn execute_pick_with_rot(
         rot,
         allow_yaw_alternatives,
     )?;
+    let Grasp {
+        pose,
+        side,
+        beside,
+        thin,
+        fixed_angle,
+        touch,
+        ..
+    } = grasp;
     let GraspPose {
         grasp_width,
         use_rim_grasp,
@@ -167,7 +268,7 @@ pub fn execute_pick_with_rot(
         approach_clear,
         base_rot,
         grasp_pos,
-        pre_pos,
+        mut pre_pos,
         ..
     } = pose;
     let excluded = [target_key];
@@ -187,10 +288,11 @@ pub fn execute_pick_with_rot(
         && alt_width <= ctx.cfg.robot.gripper_max_width_m;
     // Grasp selection as search: rank the antipodal yaw candidates by the certified clearance of
     // their grasp configuration (fingers may touch only the target) and try the best first.
-    let (base_rot, yaw90_rot) = if can_try_yaw90
-        && ctx.grasp_clearance_margin(backend, grasp_pos, yaw90_rot, &excluded)
-            > ctx.grasp_clearance_margin(backend, grasp_pos, base_rot, &excluded)
-    {
+    let room = |ctx: &mut SkillContext<'_>, rot: &nalgebra::Matrix3<f64>| {
+        let half = grasp.half_width(&slot, rot);
+        ctx.grasp_room(backend, (grasp_pos, *rot), (&slot, half))
+    };
+    let (base_rot, yaw90_rot) = if can_try_yaw90 && room(ctx, &yaw90_rot) > room(ctx, &base_rot) {
         (yaw90_rot, base_rot)
     } else {
         (base_rot, yaw90_rot)
@@ -209,6 +311,10 @@ pub fn execute_pick_with_rot(
                 Err(_) => return Err(first_err),
             }
         }
+        Err(e) if touch.is_some() => {
+            pre_pos = higher_start(ctx, backend, pre_pos, base_rot, target_key).ok_or(e)?;
+            ctx.plan_verified_to_pose(backend, pre_pos, base_rot, target_key, &[])?
+        }
         Err(e) => return Err(e),
     };
 
@@ -216,19 +322,14 @@ pub fn execute_pick_with_rot(
     let t_pre = std::time::Instant::now();
     let sim_pre = backend.state().timestamp_ns;
     let open_w = ctx.cfg.robot.gripper_max_width_m;
+    let height = pre_pos.z - f64::from(slot.pos_world[2]);
+    let over = Vector3::new(rim_offset_xy.x, rim_offset_xy.y, height);
     ctx.execute_verified_path(
         backend,
         &pre_path,
         open_w,
         &[],
-        Some((
-            target_key,
-            Vector3::new(
-                rim_offset_xy.x,
-                rim_offset_xy.y,
-                pre_pos.z - slot.pos_world[2] as f64,
-            ),
-        )),
+        Some((target_key, over)),
         false,
         ctx.cfg.safety.default_force_limit_n,
     )?;
@@ -249,38 +350,43 @@ pub fn execute_pick_with_rot(
     let live_top_z = live_slot.pos_world[2] as f64 + live_slot.half_extents[2] as f64;
     let live_grasp = pose.usual_place(&live_slot) + side;
     let grasp_z_above_center = (live_grasp.z - live_slot.pos_world[2] as f64).max(0.0);
-    let (desc_path, _) =
-        match ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded) {
-            Ok(p) => p,
-            Err(first_err) if can_try_yaw90 && chosen_rot == base_rot => {
-                // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
-                let (rot_path, _) = ctx
-                    .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[])
-                    .map_err(|_| first_err)?;
-                ctx.execute_verified_path(
-                    backend,
-                    &rot_path,
-                    open_w,
-                    &[],
-                    None,
-                    false,
-                    ctx.cfg.safety.default_force_limit_n,
-                )?;
-                chosen_rot = yaw90_rot;
-                ctx.plan_verified_to_pose(backend, live_grasp, chosen_rot, target_key, &excluded)
-                    .map_err(|_| first_err)?
-            }
-            Err(e) => return Err(e),
-        };
+    // From here on the hand is among the neighbours.
+    ctx.touch = touch;
+    if touch.is_some() {
+        ctx.note_felt(live_grasp, &chosen_rot);
+        go_near(ctx, backend, live_grasp, pre_pos.z, chosen_rot, open_w)?;
+    }
+    let desc_path = match ctx.plan_down(backend, live_grasp, chosen_rot, target_key, &excluded) {
+        Ok(p) => p,
+        Err(first_err) if can_try_yaw90 && chosen_rot == base_rot => {
+            // Rotate wrist 90° at pre_pos so open fingers clear side neighbor during descent!
+            let (rot_path, _) = ctx
+                .plan_verified_to_pose(backend, pre_pos, yaw90_rot, target_key, &[])
+                .map_err(|_| first_err)?;
+            ctx.execute_verified_path(
+                backend,
+                &rot_path,
+                open_w,
+                &[],
+                Some((target_key, over)),
+                false,
+                ctx.cfg.safety.default_force_limit_n,
+            )?;
+            chosen_rot = yaw90_rot;
+            ctx.plan_down(backend, live_grasp, chosen_rot, target_key, &excluded)
+                .map_err(|_| first_err)?
+        }
+        Err(e) => return Err(e),
+    };
+    let off = Vector3::new(rim_offset_xy.x, rim_offset_xy.y, grasp_z_above_center);
+    let half = grasp.half_width(&live_slot, &chosen_rot);
+    ctx.require_closing_room((live_grasp, chosen_rot), (&live_slot, half))?;
     ctx.execute_verified_path(
         backend,
         &desc_path,
         open_w,
         &excluded,
-        Some((
-            target_key,
-            Vector3::new(rim_offset_xy.x, rim_offset_xy.y, grasp_z_above_center),
-        )),
+        Some((target_key, off)),
         false,
         ctx.cfg.safety.default_force_limit_n,
     )?;
@@ -293,17 +399,32 @@ pub fn execute_pick_with_rot(
     // 3. Close gripper compliantly (early-exit settle once jaws grip) and verify engagement.
     let t_grip = std::time::Instant::now();
     let sim_grip = backend.state().timestamp_ns;
+    let squeeze = squeeze_of(slot.fragility);
     let close_w = if thin {
         ctx.cfg.robot.gripper_min_width_m.max(0.004)
     } else {
-        (grasp_width * 0.72).max(ctx.cfg.robot.gripper_min_width_m)
+        (grasp_width * squeeze).max(ctx.cfg.robot.gripper_min_width_m)
     };
-    ctx.settle_gripper(backend, close_w, 45, CLOSE_TICKS, false);
+    let stand = match ctx.mem.objects.get(target_key) {
+        Some(thing) => {
+            let age_s = picture_age_s(ctx.mem, backend.state().timestamp_ns);
+            Stand::beside(thing, off, age_s)
+        }
+        None => Stand::here(backend),
+    };
+    let closed = ctx.move_jaws(backend, close_w, stand, &excluded);
     ctx.trace.push_stage(
         "pick_close",
         t_grip.elapsed().as_micros() as u64,
         backend.state().timestamp_ns.saturating_sub(sim_grip) / 1_000_000,
     );
+
+    if let Err(fault) = closed {
+        if may_move_on(fault.kind) {
+            ctx.let_go(backend, open_w, &excluded);
+        }
+        return Err(fault);
+    }
 
     let post_jaw = backend.state().jaw_width_m;
     // Empty jaws reach `close_w`; an object stalls them measurably wider. The measured held width
@@ -325,13 +446,23 @@ pub fn execute_pick_with_rot(
             let hand = closing_hand(ctx, fk.ee_pos, &fk.ee_rot);
             ctx.mem.grasps.found_nothing(as_seen(&live_slot), &hand);
         }
-        ctx.settle_gripper(backend, open_w, 35, 100, false);
+        ctx.let_go(backend, open_w, &excluded);
         return Err(fault);
     }
     ctx.mem.grasps.forget(target_key);
+    let least_m = ctx.cfg.robot.gripper_min_width_m;
+    let hold_w = holding_width(close_w, post_jaw, squeeze, least_m);
 
     // 4. Register held volume with exact EE-local center offset (handles both center & rim grasps!).
     let fk_grasp = backend.forward_kinematics(&backend.state().q);
+    let live_slot = match ctx.mem.objects.get(target_key) {
+        Some(last) => moved_on(
+            &live_slot,
+            last,
+            picture_age_s(ctx.mem, backend.state().timestamp_ns),
+        ),
+        None => live_slot,
+    };
     let live_slot = if use_rim_grasp || thin {
         live_slot
     } else {
@@ -363,7 +494,7 @@ pub fn execute_pick_with_rot(
         radius_m: obj_rad,
         half_z_m: live_slot.half_extents[2],
         half_extents_local: live_slot.half_extents,
-        grip_cmd_width_m: close_w,
+        grip_cmd_width_m: hold_w,
         empty_jaw_m,
         offset_ee_local: [local_off.x as f32, local_off.y as f32, local_off.z as f32],
         quat_ee_local: [
@@ -376,6 +507,12 @@ pub fn execute_pick_with_rot(
     ctx.mem
         .objects
         .set_held(target_key, true, backend.state().timestamp_ns);
+    ctx.hangs_m = crate::skills::hanging::unseen_below(
+        ctx.mem.objects.active_slots(),
+        &live_slot,
+        ctx.mem.esdf.table_z().unwrap_or(0.0),
+        ctx.cfg.spatial.voxel_size_m,
+    );
     ctx.mem.doubts.forget_under(&live_slot);
     let pads = fk_grasp.ee_rot.column(0);
     ctx.mem
@@ -389,28 +526,38 @@ pub fn execute_pick_with_rot(
         .collect();
     let t_lift = std::time::Instant::now();
     let sim_lift = backend.state().timestamp_ns;
+    if let Some(zone) = ctx.touch.take()
+        && let Err(fault) = ctx.rise_out_of(backend, zone, hold_w, &lift_contact)
+    {
+        ctx.touch = Some(zone);
+        abandon_unless_stopped(ctx, backend, &fault);
+        return Err(fault);
+    }
     // Lift high enough above BOTH the object top and the clamped grasp height so thin objects
     // (`saucer`, `plate`) cleanly clear their support by >= 55 mm.
     let lift_z = (live_top_z + approach_clear).max(live_grasp.z + approach_clear.max(0.055));
-    let lift_pos = Vector3::new(live_grasp.x, live_grasp.y, lift_z);
+    let lift_z = lift_z + ctx.hangs_m;
+    // Straight up from where the hand is: it may have moved over to the thing while it closed.
+    let hand = backend.forward_kinematics(&backend.state().q).ee_pos;
+    let lift_pos = Vector3::new(fk_grasp.ee_pos.x, fk_grasp.ee_pos.y, lift_z.max(hand.z));
     let (lift_path, _) =
         match ctx.plan_verified_to_pose(backend, lift_pos, chosen_rot, target_key, &lift_contact) {
             Ok(p) => p,
             Err(fault) => {
-                ctx.abandon_payload(backend);
+                abandon_unless_stopped(ctx, backend, &fault);
                 return Err(fault);
             }
         };
     if let Err(fault) = ctx.execute_verified_path(
         backend,
         &lift_path,
-        close_w,
+        hold_w,
         &lift_contact,
         None,
         false,
         ctx.cfg.safety.default_force_limit_n,
     ) {
-        ctx.abandon_payload(backend);
+        abandon_unless_stopped(ctx, backend, &fault);
         if fault.kind == FaultKind::SlipDetected {
             ctx.mem.skills.record_slip(
                 target_key.class_hash,
@@ -436,6 +583,7 @@ pub fn execute_pick_with_rot(
         fault.metric_b = empty_jaw_m as f32;
         return Err(fault);
     }
+    ctx.see_what_hangs(backend);
     ctx.trace.push_stage(
         "pick_lift",
         t_lift.elapsed().as_micros() as u64,
@@ -460,8 +608,26 @@ pub fn execute_pick_with_rot(
     Ok(())
 }
 
-/// Longest wait for the jaws to come to rest on a thing (ms).
-const CLOSE_TICKS: usize = 600;
+/// How much higher the hand starts when its neighbours tower over the thing (m).
+const HIGHER_M: [f64; 3] = [0.03, 0.06, 0.09];
+
+/// The lowest place above `pre_pos` that is free of everything.
+fn higher_start(
+    ctx: &mut SkillContext<'_>,
+    backend: &dyn RobotBackend,
+    pre_pos: Vector3<f64>,
+    rot: nalgebra::Matrix3<f64>,
+    target_key: ObjectKey,
+) -> Option<Vector3<f64>> {
+    HIGHER_M
+        .map(|up| pre_pos + Vector3::new(0.0, 0.0, up))
+        .into_iter()
+        .find(|at| {
+            ctx.plan_verified_to_pose(backend, *at, rot, target_key, &[])
+                .is_ok()
+        })
+}
+
 /// Largest share of the object's half-size, and distance (m), the fingers may grip off-center.
 const MAX_SIDE_SHARE: f64 = 0.5;
 const MAX_SIDE_M: f64 = 0.011;
@@ -469,7 +635,7 @@ const MAX_SIDE_M: f64 = 0.011;
 /// Heights above the usual grasp tried when the hand does not fit lower down (m).
 const RAISES_M: [f64; 3] = [0.0, 0.010, 0.020];
 /// The grasp point stays at least this far below the object's top (m).
-const MIN_GRIP_DEPTH_M: f64 = 0.008;
+pub(crate) const MIN_GRIP_DEPTH_M: f64 = 0.008;
 /// Joint room (rad) below which the wrist takes the equivalent half-turned grasp if that has more.
 const TIGHT_JOINT_RAD: f64 = 0.15;
 
@@ -536,9 +702,13 @@ pub fn clear_grasp(
     if 2.0 * b <= ctx.cfg.robot.gripper_max_width_m {
         frames.push((roomier_half_turn(ctx, backend, grasp_pos, quarter), a));
     }
-    let contact = [slot.key];
-    let mut margin =
-        |rot, shift| ctx.grasp_clearance_margin(backend, grasp_pos + shift, rot, &contact);
+    let mut margin = |rot, shift| {
+        ctx.grasp_room(
+            backend,
+            (grasp_pos + shift, rot),
+            (slot, half_width(slot, &rot)),
+        )
+    };
     let centered = frames
         .iter()
         .find(|&&(r, _)| margin(r, Vector3::zeros()) >= 0.0);
@@ -570,7 +740,7 @@ pub fn clear_grasp(
 const SUPPORT_GAP_M: f32 = 0.015;
 
 /// The known object that `slot` rests on, if it is not on the table.
-fn support_of(slots: &[ObjectSlot], slot: &ObjectSlot) -> Option<ObjectKey> {
+pub(crate) fn support_of(slots: &[ObjectSlot], slot: &ObjectSlot) -> Option<ObjectKey> {
     let bottom = slot.pos_world[2] - slot.half_extents[2];
     slots
         .iter()
@@ -741,6 +911,20 @@ pub fn plan_grasp_pose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plug 712 looked 4 mm too wide and slid out of the fingers.
+    #[test]
+    fn a_thing_thinner_than_it_looked_is_held_as_firmly() {
+        let told = SQUEEZE * 0.032;
+        assert!((holding_width(told, 0.028, SQUEEZE, 0.0) - SQUEEZE * 0.028).abs() < 1e-9);
+        assert_eq!(holding_width(told, 0.040, SQUEEZE, 0.0), told);
+        assert_eq!(holding_width(0.004, 0.003, SQUEEZE, 0.004), 0.004);
+    }
+
+    #[test]
+    fn an_egg_is_held_more_softly_than_a_can() {
+        assert!(squeeze_of(0.8) > squeeze_of(0.2));
+    }
 
     const FLOOR: f64 = 0.015;
 

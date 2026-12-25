@@ -14,6 +14,7 @@ use crate::scene::{
 };
 use crate::scene_extras::SceneExtras;
 use fulcrum_control::{ArmState, KinematicsFrame, RobotBackend};
+use fulcrum_memory::by_colour::ColourView;
 use fulcrum_memory::eyes::{Eyes, Seen};
 use fulcrum_memory::own_shell::drop_own_shell;
 use fulcrum_memory::{
@@ -25,6 +26,7 @@ use fulcrum_types::{
     LinkCapsule, MAX_DOF, MAX_LINK_CAPSULES, RobotSpec, SpatialConfig, VisibilityState,
 };
 use nalgebra::{DMatrix, DVector, Matrix3, Vector3};
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::c_char;
@@ -298,6 +300,7 @@ unsafe extern "C" {
     fn fulcrum_mj_body_pose(ctx: *const FulcrumMj, body: *const c_char, out: *mut f64) -> i32;
     fn fulcrum_mj_set_friction(ctx: *mut FulcrumMj, body: *const c_char, mu: f64) -> i32;
     fn fulcrum_mj_robot_touches(ctx: *const FulcrumMj, body: *const c_char) -> i32;
+    fn fulcrum_mj_push_force(ctx: *const FulcrumMj, name: *mut *const c_char) -> f64;
     fn fulcrum_mj_set_qpos(ctx: *mut FulcrumMj, qpos: *const f64, nq: i32) -> i32;
     fn fulcrum_mj_get_qpos(ctx: *const FulcrumMj, out: *mut f64, max_count: i32) -> i32;
     fn fulcrum_mj_place_joint(
@@ -332,6 +335,8 @@ pub enum PerceptionMode {
 struct Recorder {
     out: std::io::BufWriter<std::fs::File>,
     steps: u64,
+    /// Bodies that no joint moves but a person may.
+    clamped: Vec<String>,
 }
 
 pub struct MujocoBackend {
@@ -612,6 +617,20 @@ impl MujocoBackend {
         cname(body).is_ok_and(|b| unsafe { fulcrum_mj_robot_touches(self.ptr, b.as_ptr()) } == 1)
     }
 
+    /// Largest force (N) with which the robot, or the thing it holds, presses on anything else but the table,
+    /// and on what.
+    pub fn push_force(&self) -> (f64, &str) {
+        let mut name = std::ptr::null();
+        let force = unsafe { fulcrum_mj_push_force(self.ptr, &mut name) };
+        assert!(force >= 0.0, "no fingers or no memory to tell the force");
+        if name.is_null() {
+            return (force, "");
+        }
+        // The model owns its names for as long as `self` lives.
+        let name = unsafe { CStr::from_ptr(name) };
+        (force, name.to_str().unwrap_or(""))
+    }
+
     /// Sliding friction of a body against everything it touches, the fingers included.
     pub fn set_friction(&mut self, body: &str, mu: f64) -> Result<(), String> {
         let b = cname(body)?;
@@ -787,7 +806,19 @@ impl MujocoBackend {
     pub fn record_to(&mut self, path: &Path) -> std::io::Result<()> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
         writeln!(out, "{}", serde_json::json!({ "xml": self.model_xml() }))?;
-        self.recorder = Some(Recorder { out, steps: 0 });
+        // Joint positions do not tell where a clamped thing is that somebody has moved.
+        let clamped = self.xml.split("<body name=\"").skip(1);
+        let clamped = clamped.filter(|b| {
+            let tag = b.split('>').next();
+            tag.is_some_and(|t| t.contains("mocap=\"true\""))
+        });
+        let clamped = clamped.filter_map(|b| b.split('"').next().map(String::from));
+        let clamped = clamped.collect();
+        self.recorder = Some(Recorder {
+            out,
+            steps: 0,
+            clamped,
+        });
         Ok(())
     }
 
@@ -807,6 +838,9 @@ impl MujocoBackend {
             let mut frame =
                 serde_json::json!({"q": st.q, "jaw": st.jaw_width_m, "objects": objects});
             frame["qpos"] = serde_json::json!(self.qpos());
+            let clamped = rec.clamped.iter();
+            let clamped = clamped.filter_map(|n| Some((n.clone(), self.body_pose(n)?)));
+            frame["clamped"] = serde_json::json!(clamped.collect::<BTreeMap<_, _>>());
             if let Some(h) = &self.helper {
                 frame["helper_q"] = serde_json::json!(h.joints(self));
             }
@@ -1320,11 +1354,25 @@ impl RobotBackend for MujocoBackend {
                     mem.seen = seen;
                 }
                 drop_own_shell(cloud_scratch, &robot_caps, table_z);
+                let coloured: Vec<ColourView<'_>> = owned_frames
+                    .iter()
+                    .zip(&colours)
+                    .map(|((depth, cam), rgb)| (depth.as_slice(), rgb.as_slice(), cam))
+                    .collect();
+                mem.note_colours(&coloured, &robot_caps, &cfg);
+                clusters.extend(mem.lost_among_others(
+                    &coloured,
+                    &robot_caps,
+                    &cfg,
+                    cloud_scratch,
+                    table_z,
+                    &clusters,
+                ));
                 mem.doubts.weigh(&signs, table_z, taken_ns);
                 clusters.extend(mem.doubts.believed(&signs));
                 mem.doubts.stamp(cloud_scratch);
                 mem.esdf.set_table_z(table_z);
-                mem.note_views(&owned_frames);
+                mem.note_views(&owned_frames, &robot_caps, cfg.robot_pad_m);
                 if let Some(h) = &self.helper {
                     let hand = self
                         .forward_kinematics(&self.state().q)

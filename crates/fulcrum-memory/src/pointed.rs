@@ -11,7 +11,7 @@ use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{MaterialClass, ObjectKey, SafetyFault};
 
 /// Points farther apart than this are on different things (m).
-const GAP_M: f32 = 0.012;
+pub(crate) const GAP_M: f32 = 0.012;
 /// What a thing stands on is looked for beside its outline: nearer are its own sides, farther away other things (m).
 const BESIDE_M: [f32; 2] = [0.005, 0.020];
 /// A support shows at least this many points at one level.

@@ -33,6 +33,10 @@ pub struct Verdict {
     pub progress: f64,
     pub goals: Vec<(String, bool)>,
     pub sim_s: f64,
+    /// Largest force (N) with which the robot or the thing in its hand pressed on anything else but the table.
+    pub pressed_n: f64,
+    /// When and on what that was.
+    pub pressed_on: (f64, String),
     pub timed_out: bool,
     /// Whether any of the task's own surprises happened.
     pub surprised: bool,
@@ -83,6 +87,7 @@ pub struct World {
     start_z: Vec<(String, f64)>,
     /// Loose objects and where they were in the first picture.
     settled: Vec<(String, [f64; 3])>,
+    pressed: (f64, f64, String),
     tick: u64,
     limit: u64,
     at_limit: Option<Verdict>,
@@ -123,6 +128,7 @@ impl World {
             happened: Vec::new(),
             start_z: Vec::new(),
             settled: Vec::new(),
+            pressed: (0.0, 0.0, String::new()),
             tick: 0,
             limit: u64::MAX,
             at_limit: None,
@@ -223,6 +229,8 @@ impl World {
             progress: ok as f64 / work.max(1) as f64,
             goals,
             sim_s: self.time_s(),
+            pressed_n: self.pressed.0,
+            pressed_on: (self.pressed.1, self.pressed.2.clone()),
             surprised: self.surprised,
             timed_out: self.tick >= self.limit,
             happened: self.happened.clone(),
@@ -402,6 +410,10 @@ impl RobotBackend for World {
     fn step_torque(&mut self, tau_nm: &[f64], gripper_width_m: f64) {
         let real = self.motors.apply(tau_nm, &self.mj.state().qdot);
         self.mj.step_torque(&real, gripper_width_m);
+        let (force, on) = self.mj.push_force();
+        if force > self.pressed.0 {
+            self.pressed = (force, self.tick as f64 * DT_S, on.into());
+        }
         self.tick += 1;
         if self.tick % HAND_EVERY == 0 {
             self.move_carried();

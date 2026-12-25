@@ -8,9 +8,11 @@
 //! - Object truly vanishes past `tracking_max_age_ns`: transitions to `TrackingLost` (fail-fast).
 
 use crate::delta_log::EpisodicDeltaLog;
+use crate::own_colour::OwnColours;
 use crate::registry::ObjectRegistry;
+use crate::settled::View;
 use crate::standers::Standers;
-use crate::tracker::assign::{Sought, View};
+use crate::tracker::assign::Sought;
 use crate::visibility::HIDDEN_HORIZON_NS;
 use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{
@@ -138,8 +140,8 @@ pub struct LiveDisturbanceTracker {
     min_obb_points: u32,
     /// Things without a name, which a lost thing must not be mistaken for.
     pub(crate) standers: Standers,
-    /// Things that a picture showed whole and unmistakably, and when it did so last.
-    clearly_seen: Vec<(ObjectKey, u64)>,
+    /// Things that a picture showed whole and unmistakably, when it did so last and how.
+    clearly_seen: Vec<(ObjectKey, u64, View)>,
 }
 
 impl LiveDisturbanceTracker {
@@ -153,8 +155,15 @@ impl LiveDisturbanceTracker {
 
     /// When a picture last showed the whole thing by itself, so that it cannot have been anything else.
     pub fn clearly_seen_ns(&self, key: ObjectKey) -> Option<u64> {
-        let (_, t) = self.clearly_seen.iter().find(|(k, _)| *k == key)?;
+        let (_, t, _) = self.clearly_seen.iter().find(|(k, ..)| *k == key)?;
         Some(*t)
+    }
+
+    /// How the picture of `now_ns` showed a thing.
+    pub(crate) fn view_of(&self, key: ObjectKey, now_ns: u64) -> View {
+        let seen = self.clearly_seen.iter().find(|(k, ..)| *k == key);
+        seen.filter(|(_, t, _)| *t == now_ns)
+            .map_or(View::Part, |(.., view)| *view)
     }
 
     /// Which cluster shows which free thing, and whether points still fill each thing's old place.
@@ -164,7 +173,7 @@ impl LiveDisturbanceTracker {
         clusters: &[ObservedCluster],
         used: &[bool],
         slots: &[ObjectSlot],
-        view: &View<'_>,
+        view: &assign::View<'_>,
     ) -> (Vec<Option<usize>>, Vec<bool>) {
         let held = |s: &ObjectSlot| s.visibility == VisibilityState::HeldByGripper as u8;
         let there: Vec<bool> = slots
@@ -172,6 +181,7 @@ impl LiveDisturbanceTracker {
             .map(|s| {
                 presence::is_there(cloud, s, view.pad_m, self.min_obb_points)
                     && !clusters.iter().any(|c| assign::is_replaced(s, c))
+                    && !view.colours.is_gone(s, view.shows_place_of(s))
             })
             .collect();
         let free: Vec<usize> = (0..slots.len()).filter(|&i| !held(&slots[i])).collect();
@@ -182,7 +192,12 @@ impl LiveDisturbanceTracker {
         let found = assign::decide(
             &sought,
             clusters,
-            |i, j| used[j] || self.standers.is_another(&sought[i].slot, &clusters[j]),
+            |i, j| {
+                let (slot, c) = (&sought[i].slot, &clusters[j]);
+                used[j]
+                    || self.standers.is_another(slot, c, view.colours)
+                    || view.colours.is_not(slot, c)
+            },
             |j| used[j] || slots.iter().any(|s| assign::is_part_of(s, &clusters[j])),
         );
         let mut choice = vec![None; slots.len()];
@@ -202,6 +217,7 @@ impl LiveDisturbanceTracker {
         deltas: &mut EpisodicDeltaLog,
         cfg: &SpatialConfig,
         maybe_hidden: Option<&[ObjectKey]>,
+        colours: &OwnColours,
         now_ns: u64,
     ) -> Vec<(ObjectKey, [f32; 3])> {
         // Without frames nothing is known about the view: neither "hidden" nor "seen empty".
@@ -222,13 +238,18 @@ impl LiveDisturbanceTracker {
             }
         }
 
-        let view = View {
+        let view = assign::View {
             pad_m: pad,
             hidden: views_known.then_some(maybe_hidden),
+            colours,
             now_ns,
         };
         let (choice, there) = self.who_is_who(cloud, clusters, &used_cluster, &known, &view);
         self.note_clearly_seen(&known, clusters, &choice, now_ns);
+        for (slot, ci) in registry.active_slots_mut().iter_mut().zip(&choice) {
+            let colour = ci.and_then(|ci| assign::first_colour(slot, &clusters[ci]));
+            slot.visual_sig = colour.unwrap_or(slot.visual_sig);
+        }
 
         // Pass 1: Verify stationary slots directly in their cached OBBs via NEON SIMD.
         let mut missing_indices = Vec::new();
@@ -250,7 +271,7 @@ impl LiveDisturbanceTracker {
                 let dt_s = (now_ns.saturating_sub(slot.last_seen_ns) as f32 * 1e-9).max(1e-3);
                 let prev = slot.pos_world;
                 if let Some((ci, dist)) = match_ {
-                    let c = clusters[ci];
+                    let c = partial::completed(slot, &clusters[ci]);
                     if partial::holds_another(slot, &c, &known, maybe_hidden.contains(&slot.key)) {
                         // Merged with a neighbour: neither its centre nor its size is this object's.
                         slot.vel_world = [0.0; 3];
@@ -325,7 +346,7 @@ impl LiveDisturbanceTracker {
                 .filter(|&ci| !partial::holds_another(slot, &clusters[ci], &known, hidden));
             if let Some(ci) = matched {
                 used_cluster[ci] = true;
-                let mut c = clusters[ci];
+                let mut c = partial::completed(slot, &clusters[ci]);
                 if !partial::nearly_fits(slot, &c) {
                     c.centroid = partial::covering_position(slot, &c, cloud, &known);
                 }
@@ -343,8 +364,7 @@ impl LiveDisturbanceTracker {
                 } else if !partial::is_full_view(slot, &c) {
                     // Either view may have left out a side edge, and neither can add one. The top is
                     // seen from above in any view, so the height is already right.
-                    let [x, y, _] = c.half_extents;
-                    slot.half_extents = [known[0].max(x), known[1].max(y), known[2]];
+                    slot.half_extents = partial::with_missed_edges(known, c.half_extents);
                 }
                 if let Some(q) = c.quat {
                     slot.quat_world = crate::registry::normalize_quat(q);
@@ -390,14 +410,19 @@ impl LiveDisturbanceTracker {
         now_ns: u64,
     ) {
         self.clearly_seen
-            .retain(|(k, _)| slots.iter().any(|s| s.key == *k));
+            .retain(|(k, ..)| slots.iter().any(|s| s.key == *k));
         for (slot, ci) in slots.iter().zip(choice) {
-            let Some(c) = ci.map(|ci| &clusters[ci]) else {
+            let Some(c) = &ci.map(|ci| partial::completed(slot, &clusters[ci])) else {
                 continue;
             };
             if partial::nearly_fits(slot, c) && assign::looks_right(slot, c) {
-                self.clearly_seen.retain(|(k, _)| *k != slot.key);
-                self.clearly_seen.push((slot.key, now_ns));
+                self.clearly_seen.retain(|(k, ..)| *k != slot.key);
+                let view = if partial::fits(slot, c) {
+                    View::Exact(c.centroid)
+                } else {
+                    View::Whole
+                };
+                self.clearly_seen.push((slot.key, now_ns, view));
             }
         }
     }
@@ -602,7 +627,7 @@ mod tests {
 // Cluster re-lock for adapters that track labelled objects as per-frame RGB-D clusters (LIBERO).
 // ---------------------------------------------------------------------------------------------
 
-mod assign;
+pub(crate) mod assign;
 pub(crate) mod partial;
 pub(crate) mod presence;
 mod support;

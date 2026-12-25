@@ -27,7 +27,11 @@ pub struct SparseEsdf {
     /// Distance outside a tracked OBB within which a measured point is still attributed to that
     /// object: voxel quantization plus the 3-sigma measurement noise.
     ownership_pad: f32,
+    /// The highest that noise lifts a measured point (m).
+    noise_m: f32,
     occupied: HashMap<(i32, i32, i32), VoxelEntry>,
+    /// Whether the points in a voxel all lie so near its floor that noise may have lifted them there.
+    barely: HashMap<(i32, i32, i32), bool>,
     table_z: Option<f32>,
 }
 
@@ -39,7 +43,9 @@ impl SparseEsdf {
             inv_voxel: 1.0 / voxel_size,
             trunc_dist: voxel_size * (cfg.esdf_truncation_cells.max(1) as f32),
             ownership_pad: 0.5 * 3.0f32.sqrt() * voxel_size + 3.0 * cfg.tracking_sigma_m,
+            noise_m: (3.0 * cfg.tracking_sigma_m).min(0.5 * voxel_size),
             occupied: HashMap::with_capacity(4096),
+            barely: HashMap::with_capacity(4096),
             table_z: None,
         }
     }
@@ -98,6 +104,7 @@ impl SparseEsdf {
     /// owning `ObjectSlot` (if it lies inside an active object OBB) or `ObjectKey::EMPTY` (scene clutter).
     pub fn update_from_cloud(&mut self, cloud: &PointCloudSoA, slots: &[ObjectSlot], now_ns: u64) {
         self.occupied.clear();
+        self.barely.clear();
         for i in 0..cloud.len() {
             let p = [cloud.x[i], cloud.y[i], cloud.z[i]];
             if let Some(tz) = self.table_z {
@@ -108,6 +115,8 @@ impl SparseEsdf {
             let cell = self.quantize(p);
             let pad = self.ownership_pad;
             let center = self.cell_center(cell);
+            let is_low = p[2] - (center[2] - 0.5 * self.voxel_size) <= self.noise_m;
+            *self.barely.entry(cell).or_insert(true) &= is_low;
             self.occupied.entry(cell).or_insert_with(|| {
                 let owner = find_owning_slot(p, slots, pad);
                 VoxelEntry {
@@ -116,6 +125,26 @@ impl SparseEsdf {
                     last_updated_ns: now_ns,
                 }
             });
+        }
+        self.drop_noise();
+    }
+
+    /// A flat top just below the border of two layers of voxels is lifted over it here and there by noise, and each
+    /// such point stood for a lump as high as a voxel. Voxels that only noise reaches from a surface in the layer
+    /// below are left out: the distance kept from that surface allows for the noise already.
+    fn drop_noise(&mut self) {
+        let is_surface = |cell: &(i32, i32, i32), owner: ObjectKey| {
+            let entry = self.occupied.get(cell);
+            entry.is_some_and(|e| e.owner == owner) && self.barely.get(cell) == Some(&false)
+        };
+        let is_noise = |&(x, y, z): &(i32, i32, i32)| {
+            let owner = self.occupied[&(x, y, z)].owner;
+            (-1..=1).any(|i| (-1..=1).any(|j| is_surface(&(x + i, y + j, z - 1), owner)))
+        };
+        let low = self.barely.iter().filter(|(_, low)| **low);
+        let noise: Vec<_> = low.map(|(c, _)| *c).filter(is_noise).collect();
+        for cell in noise {
+            self.occupied.remove(&cell);
         }
     }
 
@@ -350,4 +379,49 @@ fn find_owning_slot(p: [f32; 3], slots: &[ObjectSlot], pad: f32) -> ObjectKey {
         }
     }
     best_key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map_of(points: impl IntoIterator<Item = [f32; 3]>) -> SparseEsdf {
+        let cfg = SpatialConfig::derive_from_sensor(0.004, 0.001, 0.002, 0.024, 1).unwrap();
+        let mut map = SparseEsdf::new(&cfg);
+        map.set_table_z(0.0);
+        let mut cloud = PointCloudSoA::default();
+        points.into_iter().for_each(|p| cloud.push(p));
+        map.update_from_cloud(&cloud, &[], 0);
+        map
+    }
+
+    /// A belt 6 mm high, seen with noise: every seventh point lies `high` above the table.
+    fn belt(high: f32) -> impl Iterator<Item = [f32; 3]> {
+        (0..900).map(move |i| {
+            let z = if i % 7 == 0 { high } else { 0.006 };
+            [0.5 + 0.004 * (i % 30) as f32, 0.004 * (i / 30) as f32, z]
+        })
+    }
+
+    fn highest(map: &SparseEsdf) -> f32 {
+        let tops = map.occupied_entries().map(|(_, e)| e.center[2]);
+        tops.fold(0.0, f32::max)
+    }
+
+    /// Each noisy point of a belt stood for a lump of 8 mm, and no hand went down to a block on it.
+    #[test]
+    fn noise_makes_no_lumps_on_a_belt() {
+        assert!(highest(&map_of(belt(0.0085))) < 0.008);
+    }
+
+    #[test]
+    fn a_low_thing_on_a_belt_is_kept() {
+        assert!(highest(&map_of(belt(0.0125))) > 0.008);
+    }
+
+    #[test]
+    fn a_surface_just_above_a_border_is_kept() {
+        let flat = belt(0.0085).map(|[x, y, _]| [x, y, 0.0085]);
+        assert!(highest(&map_of(flat)) > 0.008);
+    }
 }

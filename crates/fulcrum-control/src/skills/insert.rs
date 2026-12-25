@@ -21,6 +21,10 @@ use std::time::Instant;
 /// Deeper than this below the opening's edge the tip is inside and not standing on it (m).
 const INSIDE_M: f64 = 0.010;
 const HOVER_M: f64 = 0.030;
+/// A receptacle that is this much farther along was moved. It is followed so many times.
+const MOVED_M: f64 = 0.004;
+const MOVED_RAD: f64 = 0.05;
+const MOST_MOVES: usize = 6;
 /// Dropping this far within `DROP_S` means the tip found the opening. Fingers slipping down the thing are slower.
 const DROP_M: f64 = 0.0025;
 const DROP_S: f64 = 1.0;
@@ -34,6 +38,9 @@ const SPIRAL_S: f64 = 21.0;
 /// Time to come down softly and rest before gliding (s).
 const LAND_S: f64 = 1.4;
 const PUSH_S: f64 = 6.0;
+/// A tip may drop in so many places before the opening is found, and the search goes on this much farther along (s).
+const MOST_DROPS: usize = 4;
+const SEARCH_ON_S: f64 = 0.5;
 /// Home when the thing sinks less than this in `STILL_S`.
 const STILL_M: f64 = 0.0003;
 const STILL_S: f64 = 0.4;
@@ -73,6 +80,10 @@ struct Job {
 impl Job {
     fn at(&self, z: f64) -> Vector3<f64> {
         Vector3::new(self.over.x, self.over.y, z)
+    }
+
+    fn hover(&self) -> Vector3<f64> {
+        self.at(self.edge_z + self.hang + HOVER_M)
     }
 
     fn touch(&self, press_n: [f64; 2], longest_s: f64) -> Feel<'_> {
@@ -116,12 +127,7 @@ pub fn execute_insert(
     }
     let started = (Instant::now(), backend.state().timestamp_ns);
     backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
-    let rec = *ctx.mem.objects.require_tracked(
-        receptacle_key,
-        backend.state().timestamp_ns,
-        ctx.cfg.spatial.tracking_max_age_ns,
-    )?;
-    let job = prepare(ctx, backend, source_key, &rec)?;
+    let job = go_over(ctx, backend, source_key, receptacle_key)?;
     let job = enter(ctx, backend, job)?;
     if depth_seen(ctx, backend, &job)? >= INSIDE_M
         && let Err(f) = push_from_above(ctx, backend, &job)
@@ -144,11 +150,68 @@ pub fn execute_insert(
         DeltaEventKind::InsertSucceeded,
         source_key,
         receptacle_key,
-        rec.pos_world,
+        job.receptacle.pos_world,
         ctx.peak_force_n,
         FaultKind::None,
     );
     Ok(())
+}
+
+/// Hold the thing over the receptacle where that is now. Somebody may move it while the hand is on its way.
+fn go_over(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    source_key: ObjectKey,
+    receptacle_key: ObjectKey,
+) -> Result<Job, SafetyFault> {
+    let find = |ctx: &SkillContext<'_>, backend: &dyn RobotBackend| {
+        let now_ns = backend.state().timestamp_ns;
+        let age_ns = ctx.cfg.spatial.tracking_max_age_ns;
+        let found = ctx
+            .mem
+            .objects
+            .require_tracked(receptacle_key, now_ns, age_ns);
+        found.copied()
+    };
+    let mut rec = find(ctx, backend)?;
+    for _ in 0..MOST_MOVES {
+        let mut job = prepare(ctx, backend, source_key, &rec)?;
+        job.go(ctx, backend, job.hover(), &[])?;
+        ctx.look(backend);
+        job.edge_z = seen_edge(ctx, backend, &job);
+        let now = find(ctx, backend)?;
+        if !has_moved(&rec, &now) {
+            return match is_seen(ctx, &job) {
+                true => Ok(job),
+                false => Err(SafetyFault::tracking_lost(receptacle_key, 0.0)),
+            };
+        }
+        rec = now;
+    }
+    Err(SafetyFault::tracking_lost(receptacle_key, 0.0))
+}
+
+/// Whether the opening is somewhere else, so far that the hand would have to search for it.
+fn has_moved(before: &ObjectSlot, now: &ObjectSlot) -> bool {
+    let d = [0, 1].map(|k| f64::from(now.pos_world[k] - before.pos_world[k]));
+    let turn = f64::from(Footprint::of(now).yaw - Footprint::of(before).yaw);
+    let turn = (turn + FRAC_PI_4).rem_euclid(FRAC_PI_2) - FRAC_PI_4;
+    d[0].hypot(d[1]) > MOVED_M || turn.abs() > MOVED_RAD
+}
+
+/// Whether the last pictures show the receptacle's edge under the thing. A place that is only remembered may be bare
+/// table by now.
+fn is_seen(ctx: &SkillContext<'_>, job: &Job) -> bool {
+    let area = Footprint::of(&job.receptacle);
+    let cloud = &*ctx.cloud_scratch;
+    let table_z = f64::from(ctx.mem.esdf.table_z().unwrap_or(0.0));
+    let at_edge = |i: &usize| {
+        area.contains([cloud.x[*i], cloud.y[*i]])
+            && (f64::from(cloud.z[*i]) - job.edge_z).abs() < OUT_M
+    };
+    // Nothing can be inside of something that is lower than that.
+    job.edge_z - table_z > INSIDE_M
+        && (0..cloud.len()).filter(at_edge).count() >= FEWEST_EDGE_POINTS
 }
 
 /// Bring the tip into the opening (returning what was measured on the way), press the thing down as far as the fingers allow and let it go.
@@ -157,26 +220,56 @@ fn enter(
     backend: &mut dyn RobotBackend,
     mut job: Job,
 ) -> Result<Job, SafetyFault> {
-    let hover = job.at(job.edge_z + job.hang + HOVER_M);
-    job.go(ctx, backend, hover, &[])?;
-    backend.perceive_into_memory(ctx.mem, ctx.cloud_scratch);
+    let hover = job.hover();
     job.edge_z = seen_edge(ctx, backend, &job);
     job.hang = seen_hang(ctx, backend, &job);
-    let near = job.at(job.edge_z + job.hang + NEAR_M);
-    job.go(ctx, backend, near, &job.keys)?;
-    if !find_opening(ctx, backend, &job)? {
-        return Err(not_in(job.keys[0], job.keys[1], 0.0));
-    }
-    let hand = backend.forward_kinematics(&backend.state().q).ee_pos;
-    let further = [hand.x - job.over.x, hand.y - job.over.y];
+    let at = match press_in(ctx, backend, &job) {
+        Ok(at) => at,
+        Err(f) => {
+            // A thing that stands on the edge falls over when it is let go: it stays in the hand for the next try.
+            if !is_stop(f.kind) && ctx.held.is_some() {
+                match job.go(ctx, backend, hover, &job.keys) {
+                    Err(stop) if is_stop(stop.kind) => return Err(stop),
+                    _ => {}
+                }
+            }
+            return Err(f);
+        }
+    };
+    let further = [at[0] - job.over.x, at[1] - job.over.y];
     let step = ctx
         .mem
         .eye_bias
         .felt(job.keys[0], hand_yaw(&job.rot), further);
     ctx.mem.correct_places(step);
-    push_home(ctx, backend, &job, [hand.x, hand.y])?;
     let_go(ctx, backend, &job, hover)?;
     Ok(job)
+}
+
+/// Find the opening and press the thing into it. Returns where the hand found it. A tip that dropped somewhere else, for
+/// example beside the edge, does not sink in: the search goes on from there.
+fn press_in(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    job: &Job,
+) -> Result<[f64; 2], SafetyFault> {
+    let near = job.at(job.edge_z + job.hang + NEAR_M);
+    let (mut searched_s, mut depth) = (0.0, 0.0);
+    for _ in 0..MOST_DROPS {
+        job.go(ctx, backend, near, &job.keys)?;
+        let Some(found) = find_opening(ctx, backend, job, searched_s)? else {
+            break;
+        };
+        let hand = backend.forward_kinematics(&backend.state().q).ee_pos;
+        push_home(ctx, backend, job, [hand.x, hand.y])?;
+        let end = backend.forward_kinematics(&backend.state().q).ee_pos;
+        depth = sunk(job, &found, end.z);
+        if depth >= INSIDE_M {
+            return Ok([hand.x, hand.y]);
+        }
+        searched_s = found.after_s + SEARCH_ON_S;
+    }
+    Err(not_in(job.keys[0], job.keys[1], depth))
 }
 
 fn prepare(
@@ -258,30 +351,56 @@ fn seen_hang(ctx: &SkillContext<'_>, backend: &dyn RobotBackend, job: &Job) -> f
     }
 }
 
-/// Glide in a spiral until the tip drops. Returns whether it did.
+/// Where the tip dropped.
+#[derive(Clone, Copy, Debug)]
+struct Drop {
+    /// How long the spiral was then (s).
+    after_s: f64,
+    /// Height of the hand while the tip stood on the edge.
+    on_edge_z: f64,
+}
+
+/// How deep the tip is with the hand at `hand_z`: as the cameras tell, or below the edge that the hand has felt. That
+/// one counts if it is more. A plug that was 17 mm deep was once pulled out, because it had been seen too short.
+fn sunk(job: &Job, found: &Drop, hand_z: f64) -> f64 {
+    let as_seen = job.edge_z - (hand_z - job.hang);
+    as_seen.max(found.on_edge_z - hand_z)
+}
+
+/// Glide in a spiral, of which the first `searched_s` are done, until the tip drops.
 fn find_opening(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     job: &Job,
-) -> Result<bool, SafetyFault> {
+    searched_s: f64,
+) -> Result<Option<Drop>, SafetyFault> {
     let mut recent: VecDeque<(f64, f64)> = VecDeque::new();
-    let how = job.touch([GLIDE_N; 2], LAND_S + SPIRAL_S);
+    let how = job.touch([GLIDE_N; 2], LAND_S + (SPIRAL_S - searched_s).max(0.0));
+    let along = |t: f64| searched_s + (t - LAND_S).max(0.0);
     let path = |t: f64| {
-        let s = spiral(SPIRAL_PITCH_M, SPIRAL_M_S, (t - LAND_S).max(0.0));
+        let s = spiral(SPIRAL_PITCH_M, SPIRAL_M_S, along(t));
         [job.over.x + s[0], job.over.y + s[1]]
     };
-    ctx.feel(backend, &how, path, |t, hand| {
+    let mut end_s = 0.0;
+    let mut on_edge_z = f64::MIN;
+    let found = ctx.feel(backend, &how, path, |t, hand| {
+        end_s = along(t);
         while recent.front().is_some_and(|r| r.0 < t - DROP_S) {
             recent.pop_front();
         }
         if t > LAND_S {
             recent.push_back((t, hand.z));
+            on_edge_z = on_edge_z.max(hand.z);
         }
         let dropped = recent.front().is_some_and(|r| hand.z < r.1 - DROP_M);
         // Lower than the edge already: the opening is wide enough to be hit at once.
         let inside = job.edge_z - (hand.z - job.hang) >= 2.0 * INSIDE_M;
         inside || dropped
-    })
+    })?;
+    Ok(found.then_some(Drop {
+        after_s: end_s,
+        on_edge_z,
+    }))
 }
 
 /// Press where the tip is now until it sinks no further.
@@ -525,6 +644,33 @@ mod tests {
         };
         assert!(must_stand_out(0.070, &socket(0.015)));
         assert!(!must_stand_out(0.030, &socket(0.020)));
+    }
+
+    #[test]
+    fn a_plug_seen_too_short_is_as_deep_as_the_hand_went() {
+        let job = Job {
+            keys: [ObjectKey::EMPTY; 2],
+            receptacle: ObjectSlot::default(),
+            rot: Matrix3::identity(),
+            over: Vector3::zeros(),
+            edge_z: 0.030,
+            // It really hangs 14 cm below the hand.
+            hang: 0.131,
+            jaw: 0.0,
+            length: 0.07,
+            upright_reach: 0.04,
+        };
+        let found = Drop {
+            after_s: 1.0,
+            on_edge_z: 0.170,
+        };
+        assert!((sunk(&job, &found, 0.1524) - 0.0176).abs() < 1e-9);
+        // It fell in at once and never stood on the edge.
+        let at_once = Drop {
+            on_edge_z: 0.150,
+            ..found
+        };
+        assert!((sunk(&job, &at_once, 0.145) - 0.016).abs() < 1e-9);
     }
 
     /// Points on a box over the socket's edge.

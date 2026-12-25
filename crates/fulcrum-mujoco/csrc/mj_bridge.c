@@ -1072,6 +1072,55 @@ int fulcrum_mj_robot_touches(const FulcrumMj* ctx, const char* body_name) {
     return 0;
 }
 
+/* Largest force (N) with which the robot, or a thing between both of its fingers, presses on anything else but the
+ * table right now, or -1 if that cannot be told. `name` gets the body that is pressed most. */
+double fulcrum_mj_push_force(const FulcrumMj* ctx, const char** name) {
+    const mjModel* m = ctx->m;
+    const int arm = root_body(m, ctx->ee_body_id);
+    if (ctx->n_fingers < 1) return -1.0;
+    double(*push)[3] = calloc((size_t)m->nbody, sizeof *push);
+    int* fingers = calloc((size_t)m->nbody, sizeof *fingers);
+    if (!push || !fingers) {
+        free(push);
+        free(fingers);
+        return -1.0;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int c = 0; c < ctx->d->ncon; ++c) {
+            const mjContact* k = ctx->d->contact + c;
+            if (k->exclude || k->geom[0] < 0 || k->geom[1] < 0) continue;
+            for (int s = 0; s < 2; ++s) {
+                const int from = m->geom_bodyid[k->geom[s]];
+                const int to = root_body(m, m->geom_bodyid[k->geom[1 - s]]);
+                const int by_arm = root_body(m, from) == arm;
+                if (to == 0 || to == arm) continue;
+                if (pass == 0) {
+                    if (!by_arm) continue;
+                    for (int f = 0; f < ctx->n_fingers; ++f) {
+                        if (from == ctx->finger_body_id[f]) fingers[to] |= 1 << f;
+                    }
+                } else if (fingers[to] != 3 && (by_arm || fingers[root_body(m, from)] == 3)) {
+                    mjtNum f[6], w[3];
+                    mj_contactForce(m, ctx->d, c, f);
+                    mju_mulMatTVec(w, k->frame, f, 3, 3);
+                    for (int a = 0; a < 3; ++a) push[to][a] += s == 0 ? w[a] : -w[a];
+                }
+            }
+        }
+    }
+    double most = 0.0;
+    for (int b = 0; b < m->nbody; ++b) {
+        const double n = mju_norm3(push[b]);
+        if (n > most) {
+            most = n;
+            *name = mj_id2name(m, mjOBJ_BODY, b);
+        }
+    }
+    free(push);
+    free(fingers);
+    return most;
+}
+
 int fulcrum_mj_set_qpos(FulcrumMj* ctx, const double* qpos, int nq) {
     if (nq != ctx->m->nq) return -1;
     memcpy(ctx->d->qpos, qpos, (size_t)nq * sizeof(double));

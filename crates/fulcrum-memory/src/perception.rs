@@ -13,6 +13,7 @@ use crate::affordance::{ClusterAffordanceC, analyze_cluster_affordance};
 use crate::denoise;
 use crate::doubt::Signs;
 use crate::segment;
+use crate::sight::Sight;
 use crate::transparent;
 use fulcrum_simd::{
     CapsuleSetSoA, DepthCameraSpec, PointCloudSoA, cloud_capsules_min_dist,
@@ -497,14 +498,9 @@ fn rim_circle_centre(pts: &[[f32; 3]], z_max: f32, max_half_extent: f32) -> Opti
     (rms < 0.5 * s && radius_ok).then_some([cx as f32, cy as f32])
 }
 
-/// Project one 3D point into calibrated `(H, W, 3)` RGB image and return normalized `[r, g, b]`.
+/// Index of the pixel that shows a 3D point, and how far from the camera the point is.
 #[inline]
-fn sample_point_rgb(p: [f32; 3], rgb_u8: &[u8], cam: &DepthCameraSpec) -> Option<[f32; 3]> {
-    let w = cam.width.max(0) as usize;
-    let h = cam.height.max(0) as usize;
-    if w == 0 || h == 0 || rgb_u8.len() < w * h * 3 {
-        return None;
-    }
+pub(crate) fn sample_point(p: [f32; 3], cam: &DepthCameraSpec) -> Option<(usize, f32)> {
     let y_sign = if cam.z_sign < 0.0 { -1.0f32 } else { 1.0f32 };
     let r = cam.cam_rot;
     let t = cam.cam_pos;
@@ -520,16 +516,16 @@ fn sample_point_rgb(p: [f32; 3], rgb_u8: &[u8], cam: &DepthCameraSpec) -> Option
     }
     let u = (cam.fx * (xc / d) + cam.cx).round() as i32;
     let v = (y_sign * cam.fy * (yc / d) + cam.cy).round() as i32;
-    if u >= 0 && u < cam.width && v >= 0 && v < cam.height {
-        let off = ((v as usize) * w + (u as usize)) * 3;
-        Some([
-            rgb_u8[off] as f32 / 255.0,
-            rgb_u8[off + 1] as f32 / 255.0,
-            rgb_u8[off + 2] as f32 / 255.0,
-        ])
-    } else {
-        None
-    }
+    let is_inside = u >= 0 && u < cam.width && v >= 0 && v < cam.height;
+    is_inside.then(|| ((v * cam.width + u) as usize, d))
+}
+
+/// Project one 3D point into calibrated `(H, W, 3)` RGB image and return normalized `[r, g, b]`.
+#[inline]
+fn sample_point_rgb(p: [f32; 3], rgb_u8: &[u8], cam: &DepthCameraSpec) -> Option<[f32; 3]> {
+    let (pixel, _) = sample_point(p, cam)?;
+    let c = rgb_u8.get(3 * pixel..3 * pixel + 3)?;
+    Some([c[0], c[1], c[2]].map(|v| f32::from(v) / 255.0))
 }
 
 /// Project 3D cluster points back into a calibrated `(H, W, 3)` RGB image to compute
@@ -619,11 +615,11 @@ fn split_touching_color_plateaus(
     table_z: f32,
     _cell: f32,
     min_cluster_pts: usize,
-    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+    sight: &Sight<'_>,
 ) -> Vec<Vec<[f32; 3]>> {
-    let Some((rgb_u8, cam)) = rgb_cam else {
+    if sight.is_blind() {
         return vec![comp_pts.to_vec()];
-    };
+    }
     let Some(whole) = fit_oriented_cluster(comp_pts, table_z) else {
         return vec![comp_pts.to_vec()];
     };
@@ -635,7 +631,7 @@ fn split_touching_color_plateaus(
     let inv_col = 1.0 / col_cell;
     let mut cols: HashMap<(i32, i32), ([f32; 3], u32, Vec<[f32; 3]>)> = HashMap::new();
     for &p in comp_pts {
-        let Some(rgb) = sample_point_rgb(p, rgb_u8, cam) else {
+        let Some(rgb) = sight.colour_at(p) else {
             return vec![comp_pts.to_vec()];
         };
         let key = (
@@ -1040,10 +1036,10 @@ fn segment_component(
     table_z: f32,
     cell: f32,
     cfg: &DepthPerceptionConfig,
-    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+    sight: &Sight<'_>,
 ) -> Vec<(Vec<[f32; 3]>, f32)> {
     let min_cluster_pts = cfg.min_cluster_pts as usize;
-    let colour_of = |p: [f32; 3]| rgb_cam.and_then(|(u, c)| sample_point_rgb(p, u, c));
+    let colour_of = |p: [f32; 3]| sight.colour_at(p);
     let sampling = segment::spacing_m(comp_pts);
     let sc = segment::Scale {
         radius: segment::link_radius_m(sampling),
@@ -1069,7 +1065,7 @@ fn segment_component(
                         support,
                         cell,
                         min_cluster_pts,
-                        rgb_cam,
+                        sight,
                     ) {
                         if sub_pts.len() >= min_cluster_pts {
                             out.push((sub_pts, support_z));
@@ -1100,14 +1096,14 @@ pub fn extract_foreground_clusters_rgb(
     cfg: &DepthPerceptionConfig,
     rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
 ) -> Vec<ObservedCluster> {
-    extract_foreground_clusters_rgb_with_sigma(cloud, table_z, cfg, rgb_cam, 0.0)
+    extract_foreground_clusters_rgb_with_sigma(cloud, table_z, cfg, &Sight::plain(rgb_cam), 0.0)
 }
 
 fn extract_foreground_clusters_rgb_with_sigma(
     cloud: &PointCloudSoA,
     table_z: f32,
     cfg: &DepthPerceptionConfig,
-    rgb_cam: Option<(&[u8], &DepthCameraSpec)>,
+    sight: &Sight<'_>,
     noise_hint_m: f32,
 ) -> Vec<ObservedCluster> {
     let cell = (cfg.voxel_size_m * 1.40).max(0.009);
@@ -1184,7 +1180,7 @@ fn extract_foreground_clusters_rgb_with_sigma(
                 continue;
             }
         }
-        for (sub_pts, support_z) in segment_component(&comp_pts, table_z, cell, cfg, rgb_cam) {
+        for (sub_pts, support_z) in segment_component(&comp_pts, table_z, cell, cfg, sight) {
             if let Some(mut cl) = fit_oriented_cluster_with_noise(&sub_pts, support_z, noise_sigma)
             {
                 // Reject background walls/fixtures wider than 45 cm across a single axis.
@@ -1192,9 +1188,7 @@ fn extract_foreground_clusters_rgb_with_sigma(
                     && cl.half_extents[1] < 0.24
                     && cl.half_extents[2] < 0.24
                 {
-                    if let Some((rgb_u8, cam)) = rgb_cam {
-                        cl.mean_rgb = sample_cluster_rgb(&sub_pts, rgb_u8, cam);
-                    }
+                    cl.mean_rgb = sight.mean(&sub_pts);
                     clusters.push(cl);
                 }
             }
@@ -1287,9 +1281,11 @@ pub fn perceive_with_signs(
         );
     }
     let table_z = estimate_table_z(cloud_out, 0.008).unwrap_or(0.0);
-    let primary_rgb = frames
-        .iter()
-        .find_map(|(_, _, rgb, cam)| rgb.map(|r| (r, cam)));
+    let coloured = frames.iter().zip(&smoothed);
+    let sight = Sight::of(
+        coloured
+            .filter_map(|((_, _, rgb, cam), depth)| rgb.map(|rgb| (rgb, depth.as_slice(), cam))),
+    );
     let noise_hint = if max_raw_sigma > 0.0025 {
         max_raw_sigma * 0.45
     } else {
@@ -1297,13 +1293,8 @@ pub fn perceive_with_signs(
     };
     let (z_cut, _) =
         denoise::adaptive_table_cut_m(cloud_out, table_z, cfg.table_margin_m, noise_hint);
-    let clusters = extract_foreground_clusters_rgb_with_sigma(
-        cloud_out,
-        table_z,
-        cfg,
-        primary_rgb,
-        noise_hint,
-    );
+    let clusters =
+        extract_foreground_clusters_rgb_with_sigma(cloud_out, table_z, cfg, &sight, noise_hint);
     // Strip flat table-plane points (and sparse 1-point noise spikes when noisy) from `cloud_out`
     // now that `table_z` is extracted analytically: keeps `SparseEsdf` accurate under 10 mm noise.
     let cell = (cfg.voxel_size_m * 1.40).max(0.009);
@@ -1501,7 +1492,9 @@ fn extract_rich_clusters_c(
                 continue;
             }
         }
-        for (sub_pts, support_z) in segment_component(&comp_pts, tz, cell, cfg, rgb_cam) {
+        for (sub_pts, support_z) in
+            segment_component(&comp_pts, tz, cell, cfg, &Sight::plain(rgb_cam))
+        {
             if let Some(cl) = fit_oriented_cluster_with_noise(&sub_pts, support_z, noise_sigma)
                 && cl.half_extents[0] < 0.24
                 && cl.half_extents[1] < 0.24

@@ -9,8 +9,8 @@
 //! single picture in which it was named may have shown half of it, or a piece of its neighbour as well.
 
 use crate::registry::rotate_vec_by_quat;
-use crate::tracker::ObservedCluster;
-use crate::tracker::partial::toppled;
+use crate::tracker::partial::{MAX_MISSED_M, completed, toppled};
+use crate::tracker::{ObservedCluster, sort3_extents_desc};
 use fulcrum_types::{ObjectKey, ObjectSlot, VisibilityState};
 use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -102,8 +102,26 @@ fn drift(points: &[(f32, f32)], least: f32) -> Option<f32> {
 /// Looks at the size: this many are enough to use it, and after this many it is final.
 const ENOUGH_SIZES: usize = 5;
 const MOST_SIZES: usize = 30;
+/// A thing is at most this many times as large as what was known of it: whoever named it saw a good part of it.
+/// Larger clusters are several things, or the box they lie in. Nor is it that many times thinner: what hides a
+/// part of a thing leaves a sliver in view, but does not make it one.
+const MOST_GROWTH: f32 = 2.5;
+/// Nor does one side of it grow by more than this share of itself and an edge that was missed: a slab on a block has
+/// the same outline as both together, and was once believed as high as both.
+const MOST_SIDE_GROWTH: f32 = 0.5;
 /// Looks that differ by less than this are as good as many (m).
 const SAME_M: f32 = 0.0015;
+/// To believe that a thing is smaller than this share of what was known, half of the looks must agree on it (m).
+const SHRUNK: f32 = 0.8;
+const AGREE_M: f32 = 0.002;
+
+/// The learned value of one side, unless it is much shorter than what was known and the looks do not agree on it:
+/// then they are slivers of different width, seen past whatever hides the rest.
+fn unless_slivers(known: f32, learned: f32, looks: &[f32]) -> f32 {
+    let agree = looks.iter().filter(|l| (*l - learned).abs() < AGREE_M);
+    let is_sure = learned >= SHRUNK * known || 2 * agree.count() >= looks.len();
+    if is_sure { learned } else { known }
+}
 
 /// Narrow half, wide half and half height.
 type Size = [f32; 3];
@@ -112,8 +130,21 @@ fn size_of(half: [f32; 3]) -> Size {
     [half[0].min(half[1]), half[0].max(half[1]), half[2]]
 }
 
+/// What one picture shows of a thing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    /// Not all of it, or not by itself.
+    Part,
+    /// All of it, but its sides are not where they should be, so its middle is not exact.
+    Whole,
+    /// All of it, with its middle here.
+    Exact([f32; 3]),
+}
+
 #[derive(Default)]
 pub struct Settled {
+    /// Where each thing was believed to be after the last picture.
+    believed: Vec<(ObjectKey, [f32; 3])>,
     things: Vec<(ObjectKey, VecDeque<Look>)>,
     sizes: Vec<(ObjectKey, Vec<Size>)>,
     speeds: Vec<(ObjectKey, Motion)>,
@@ -162,18 +193,20 @@ impl Settled {
         self.motion(key).map(|m| m.pos)
     }
 
-    /// Take in what was seen in the picture of `taken_ns` and put the belief in its place. `whole` tells whether a
-    /// thing was seen whole: otherwise the place of a moving thing is only where it was expected, and proves nothing.
+    /// Take in what was seen in the picture of `taken_ns` and put the belief in its place. If a thing was not seen
+    /// whole, the place of a moving thing is only where it was expected, and proves nothing. Nor does a place that is
+    /// still the belief itself: taken for a look, it once outvoted every real one, and a can on a belt stood still.
     pub fn settle(
         &mut self,
         slots: &mut [ObjectSlot],
         taken_ns: u64,
-        whole: impl Fn(ObjectKey) -> bool,
+        view: impl Fn(ObjectKey) -> View,
     ) {
         let known = |k: &ObjectKey| slots.iter().any(|s| s.key == *k);
         self.things.retain(|(k, _)| known(k));
         self.speeds.retain(|(k, _)| known(k));
-        for slot in slots {
+        let before = std::mem::take(&mut self.believed);
+        for slot in slots.iter_mut() {
             let held = slot.visibility == VisibilityState::HeldByGripper as u8;
             let seen =
                 slot.visibility == VisibilityState::Visible as u8 && slot.last_seen_ns == taken_ns;
@@ -185,12 +218,20 @@ impl Settled {
                 self.speeds.retain(|(k, _)| *k != slot.key);
                 continue;
             }
-            let whole = whole(slot.key);
+            let view = view(slot.key);
+            let whole = view != View::Part;
+            let is_new = match view {
+                View::Exact(at) => {
+                    slot.pos_world = at;
+                    true
+                }
+                _ => !before.contains(&(slot.key, slot.pos_world)),
+            };
             let lost = slot.visibility == VisibilityState::TrackingLost as u8;
             let mut motion = self
                 .motion(slot.key)
                 .filter(|m| !lost && m.goes_on(taken_ns));
-            let measured = seen && (whole || motion.is_none());
+            let measured = seen && is_new && (whole || motion.is_none());
             let i = i.unwrap_or_else(|| {
                 self.things.push((slot.key, VecDeque::new()));
                 self.things.len() - 1
@@ -215,10 +256,11 @@ impl Settled {
             if let Some(m) = motion {
                 slot.vel_world = [m.speed[0], m.speed[1], 0.0];
                 self.speeds.push((slot.key, m));
-            } else if !seen {
+            } else if !measured {
                 slot.vel_world = [0.0; 3];
             }
         }
+        self.believed = slots.iter().map(|s| (s.key, s.pos_world)).collect();
     }
 }
 
@@ -261,11 +303,23 @@ impl Settled {
             {
                 continue;
             }
+            let known_size = sort3_extents_desc(slot.half_extents);
+            let is_its_size = |c: &ObservedCluster| {
+                let size = sort3_extents_desc(c.half_extents);
+                let (seen, known) = (size_of(c.half_extents), size_of(slot.half_extents));
+                let most = |k: usize| (1.0 + MOST_SIDE_GROWTH) * known[k] + MAX_MISSED_M;
+                size[0] <= MOST_GROWTH * known_size[0]
+                    && MOST_GROWTH * size[2] >= known_size[2]
+                    && (0..3).all(|k| seen[k] <= most(k))
+            };
             let alone = clusters.iter().find(|c| {
                 covers(c, slot.pos_world)
+                    && is_its_size(c)
                     && known.iter().all(|(k, p)| *k == slot.key || !covers(c, *p))
             });
-            let Some(c) = alone else { continue };
+            let Some(c) = alone.map(|c| completed(slot, c)) else {
+                continue;
+            };
             let i = self.sizes.iter().position(|(k, _)| *k == slot.key);
             let i = i.unwrap_or_else(|| {
                 self.sizes.push((slot.key, Vec::new()));
@@ -282,7 +336,9 @@ impl Settled {
             sizes.push(size_of(c.half_extents));
             if sizes.len() >= ENOUGH_SIZES {
                 let all = |k: usize| sizes.iter().map(|s| s[k]).collect::<Vec<_>>();
-                let ([a, b], h) = ([0, 1].map(|k| lower_quarter(all(k))), median(all(2)));
+                let was = size_of(slot.half_extents);
+                let learned = [lower_quarter(all(0)), lower_quarter(all(1)), median(all(2))];
+                let [a, b, h] = [0, 1, 2].map(|k| unless_slivers(was[k], learned[k], &all(k)));
                 let along_x = slot.half_extents[0] > slot.half_extents[1];
                 slot.half_extents = if along_x { [b, a, h] } else { [a, b, h] };
             }
@@ -421,6 +477,10 @@ mod tests {
         ((i.wrapping_mul(2_654_435_761) >> 7) % 2001) as f32 / 1000.0 - 1.0
     }
 
+    fn whole_if(all: bool) -> View {
+        if all { View::Whole } else { View::Part }
+    }
+
     fn run(n: u64, look: impl Fn(u64) -> ObjectSlot) -> ObjectSlot {
         let mut s = Settled::default();
         let mut last = [look(1)];
@@ -429,7 +489,8 @@ mod tests {
                 last_seen_ns: i * FRAME_NS,
                 ..look(i)
             }];
-            s.settle(&mut last, i * FRAME_NS, |_| true);
+            let at = last[0].pos_world;
+            s.settle(&mut last, i * FRAME_NS, |_| View::Exact(at));
         }
         last[0]
     }
@@ -569,7 +630,7 @@ mod tests {
             if i <= 30 {
                 slot[0] = seen([0.5, y(i) + 0.0005 * noise(i), 0.036], 0.0, HALF, now);
             }
-            s.settle(&mut slot, now, |_| i <= 30);
+            s.settle(&mut slot, now, |_| whole_if(i <= 30));
         }
         assert!(
             (slot[0].pos_world[1] - y(60)).abs() < 0.004,
@@ -581,6 +642,28 @@ mod tests {
             "{:?}",
             slot[0].vel_world
         );
+    }
+
+    /// Every other picture showed a can together with a bit of belt, and the tracker left it where it was believed to
+    /// be. The belief stood still for a second and a half, and the hand closed behind the can.
+    #[test]
+    fn a_belief_is_no_proof_of_itself() {
+        const V: f32 = -0.010;
+        let y = |i: u64| 0.1 + V * i as f32 * 0.066;
+        let mut s = Settled::default();
+        let mut slot = [seen([0.5, y(1), 0.036], 0.0, HALF, FRAME_NS)];
+        for i in 1..=30 {
+            let now = i * FRAME_NS;
+            s.move_on(&mut slot, now, 0.066);
+            slot[0].last_seen_ns = now;
+            let clear = i < 4 || i % 2 == 0;
+            let at = [0.5, y(i) + 0.0007 * noise(i), 0.036];
+            let view = if clear { View::Exact(at) } else { View::Part };
+            s.settle(&mut slot, now, |_| view);
+        }
+        let [_, at, _] = slot[0].pos_world;
+        assert!((at - y(30)).abs() < 0.002, "{at} instead of {}", y(30));
+        assert!((slot[0].vel_world[1] - V).abs() < 0.002);
     }
 
     #[test]
@@ -598,7 +681,7 @@ mod tests {
             if i <= 23 {
                 slot[0] = seen([0.5, at, 0.036], 0.0, HALF, now);
             }
-            s.settle(&mut slot, now, |_| i <= 23);
+            s.settle(&mut slot, now, |_| whole_if(i <= 23));
         }
         assert!(
             (slot[0].pos_world[1] - 0.3).abs() < 1e-3,
@@ -629,6 +712,79 @@ mod tests {
         assert_eq!(slot[0].half_extents, lying);
     }
 
+    #[test]
+    fn a_thing_never_grows_to_the_size_of_its_box() {
+        let mut s = Settled::default();
+        let mut slot = [seen([0.5, 0.1, 0.036], 0.0, HALF, 0)];
+        let blob = ObservedCluster {
+            centroid: [0.5, 0.1, 0.04],
+            half_extents: [0.115, 0.155, 0.048],
+            quat: None,
+            point_count: 900,
+            mean_rgb: None,
+        };
+        for _ in 0..40 {
+            s.learn_sizes(&mut slot, &[blob], &[]);
+        }
+        assert_eq!(slot[0].half_extents, HALF);
+    }
+
+    /// Slivers of a block between others once made it 12 mm thin, and then a patch of belt had its size.
+    #[test]
+    fn a_thing_never_shrinks_to_a_sliver() {
+        let mut s = Settled::default();
+        let mut slot = [seen([0.5, 0.1, 0.022], 0.0, [0.022; 3], 0)];
+        for half in [[0.020, 0.006, 0.021], [0.022, 0.014, 0.006]] {
+            let sliver = ObservedCluster {
+                centroid: [0.5, 0.1, half[2]],
+                half_extents: half,
+                quat: None,
+                point_count: 30,
+                mean_rgb: None,
+            };
+            for _ in 0..40 {
+                s.learn_sizes(&mut slot, &[sliver], &[]);
+            }
+            assert_eq!(slot[0].half_extents, [0.022; 3], "{half:?}");
+        }
+    }
+
+    #[test]
+    fn a_slab_on_a_block_is_not_as_high_as_both() {
+        let mut s = Settled::default();
+        let mut slot = [seen([0.5, 0.1, 0.080], 0.0, [0.032, 0.026, 0.007], 0)];
+        let both = ObservedCluster {
+            centroid: [0.5, 0.1, 0.051],
+            half_extents: [0.031, 0.026, 0.049],
+            quat: None,
+            point_count: 90,
+            mean_rgb: None,
+        };
+        for _ in 0..10 {
+            s.learn_sizes(&mut slot, &[both], &[]);
+        }
+        assert_eq!(slot[0].half_extents, [0.032, 0.026, 0.007]);
+    }
+
+    /// Beside the open hand five pictures showed five different parts of a can, and it was believed half as wide.
+    #[test]
+    fn slivers_of_different_width_teach_nothing() {
+        let mut s = Settled::default();
+        let mut slot = [seen([0.5, 0.1, 0.022], 0.0, [0.021, 0.021, 0.022], 0)];
+        for wide in [0.021, 0.010, 0.013, 0.012, 0.016] {
+            let part = ObservedCluster {
+                centroid: [0.5, 0.1, 0.022],
+                half_extents: [0.021, wide, 0.022],
+                quat: None,
+                point_count: 40,
+                mean_rgb: None,
+            };
+            s.learn_sizes(&mut slot, &[part], &[]);
+        }
+        let [a, b, _] = slot[0].half_extents;
+        assert!(a.min(b) > 0.020, "{a} {b}");
+    }
+
     /// A person pushes a thing quickly, and the arm hides it for good while its place is still "seen" now and then.
     #[test]
     fn a_thing_does_not_move_on_for_ever() {
@@ -642,7 +798,7 @@ mod tests {
                 slot[0] = seen([0.5, y(i), 0.036], 0.0, HALF, now);
             }
             slot[0].last_seen_ns = now;
-            s.settle(&mut slot, now, |_| i <= 12);
+            s.settle(&mut slot, now, |_| whole_if(i <= 12));
             if i == 20 {
                 let at = s.last_seen_at(slot[0].key).unwrap();
                 assert!((at[1] - y(12)).abs() < 0.002, "{at:?}");
@@ -658,11 +814,11 @@ mod tests {
         let mut slot = [seen([0.5, 0.0, 0.036], 0.0, HALF, FRAME_NS)];
         for i in 1..=12 {
             slot[0] = seen([0.5, 0.0015 * i as f32, 0.036], 0.0, HALF, i * FRAME_NS);
-            s.settle(&mut slot, i * FRAME_NS, |_| true);
+            s.settle(&mut slot, i * FRAME_NS, |_| View::Whole);
         }
         assert!(slot[0].vel_world[1] > 0.01);
         slot[0].visibility = VisibilityState::TrackingLost as u8;
-        s.settle(&mut slot, 13 * FRAME_NS, |_| false);
+        s.settle(&mut slot, 13 * FRAME_NS, |_| View::Part);
         assert_eq!(slot[0].vel_world, [0.0; 3]);
     }
 }

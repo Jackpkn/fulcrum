@@ -2,6 +2,8 @@
 
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
+use crate::skills::pick::may_move_on;
+use crate::skills::touching::put_between;
 use crate::swept::HeldVolume;
 use fulcrum_types::{DeltaEventKind, FaultKind, ObjectKey, SafetyFault};
 use nalgebra::Vector3;
@@ -85,6 +87,45 @@ pub fn execute_place(
     execute_place_turned(ctx, backend, target_pos, let_go, extra_excluded)
 }
 
+/// Go down until the thing stands on something. Fails if that is higher than it should be: it is not let go there.
+pub(crate) fn lower(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    to: Vector3<f64>,
+    rot: nalgebra::Matrix3<f64>,
+    held: &HeldVolume,
+    contact: &[ObjectKey],
+) -> Result<(), SafetyFault> {
+    let path = ctx.plan_down(backend, to, rot, held.key, contact)?;
+    let force_limit = ctx.cfg.safety.default_force_limit_n;
+    let jaw = held.grip_cmd_width_m;
+    ctx.execute_verified_path(backend, &path, jaw, contact, None, true, force_limit)?;
+    let hand = backend.forward_kinematics(&backend.state().q).ee_pos;
+    if hand.z - to.z <= TOO_HIGH_M + ctx.hangs_m {
+        return Ok(());
+    }
+    let mut fault = SafetyFault::simple(FaultKind::MotionStalled);
+    fault.subject = held.key;
+    fault.link_or_code = STANDS_TOO_HIGH;
+    fault.metric_a = (hand.z - to.z) as f32;
+    fault.metric_b = TOO_HIGH_M as f32;
+    Err(fault)
+}
+
+/// Stopped this much too high, a thing stands on its neighbour or on a wall and not where it should (m). Heights are
+/// known to about half of this.
+const TOO_HIGH_M: f64 = 0.015;
+/// Fault code for that.
+const STANDS_TOO_HIGH: u32 = 30;
+
+/// Whether `lower` says that the held thing came down on something else. An arm that stalled at its 30th waypoint has the
+/// same code, but nobody's name on it.
+fn stands_too_high(fault: &SafetyFault, held: ObjectKey) -> bool {
+    fault.kind == FaultKind::MotionStalled
+        && fault.link_or_code == STANDS_TOO_HIGH
+        && fault.subject == held
+}
+
 /// How the hand lets go: its turn about the vertical (rad) and how far it opens (m).
 #[derive(Clone, Copy, Debug)]
 pub struct LetGo {
@@ -92,7 +133,20 @@ pub struct LetGo {
     pub open: f64,
 }
 
+/// Where there is no room to set the thing down with the usual distances, it is done by touch.
 pub fn execute_place_turned(
+    ctx: &mut SkillContext<'_>,
+    backend: &mut dyn RobotBackend,
+    target_pos: [f32; 3],
+    let_go: LetGo,
+    extra_excluded: &[ObjectKey],
+) -> Result<(), SafetyFault> {
+    let done = place_turned(ctx, backend, target_pos, let_go, extra_excluded);
+    ctx.touch = None;
+    done
+}
+
+fn place_turned(
     ctx: &mut SkillContext<'_>,
     backend: &mut dyn RobotBackend,
     target_pos: [f32; 3],
@@ -120,17 +174,17 @@ pub fn execute_place_turned(
         crate::skills::rotate_around_axis(SkillContext::top_down_rot(), Vector3::z(), let_go.yaw);
     let ee_offset_world = rot * off_local;
     let hover_h = (held.half_z_m * 2.0 + ctx.cfg.spatial.safety_clearance_m * 4.0)
-        .max(ctx.cfg.robot.gripper_finger_length_m as f32) as f64;
+        .max(ctx.cfg.robot.gripper_finger_length_m as f32) as f64
+        + ctx.hangs_m;
     let table_z = ctx.mem.esdf.table_z().unwrap_or(0.0) as f64;
     let min_safe_ee_z = table_z
         + ctx.cfg.robot.gripper_tip_overhang_m
         + (ctx.cfg.spatial.safety_clearance_m as f64)
         + 0.003;
-    let mut place_vec = Vector3::new(
-        target_pos[0] as f64,
-        target_pos[1] as f64,
-        target_pos[2] as f64,
-    ) - ee_offset_world;
+    // A thing that turned out taller than whoever chose the place thought still stands on the table.
+    let height = f64::from(target_pos[2]).max(table_z + f64::from(held.half_z_m));
+    let mut place_vec =
+        Vector3::new(target_pos[0] as f64, target_pos[1] as f64, height) - ee_offset_world;
     place_vec.z = place_vec.z.max(min_safe_ee_z);
     let hover_vec = place_vec + Vector3::new(0.0, 0.0, hover_h);
     let jaw_hold = held.grip_cmd_width_m;
@@ -158,16 +212,20 @@ pub fn execute_place_turned(
     // 2. Compliant vertical descent with MIHC force touchdown reflex.
     let t_dn = std::time::Instant::now();
     let sim_dn = backend.state().timestamp_ns;
-    let (desc_path, _) = ctx.plan_verified_to_pose(backend, place_vec, rot, held.key, &excluded)?;
-    let _reflex = ctx.execute_verified_path(
-        backend,
-        &desc_path,
-        jaw_hold,
-        &excluded,
-        None,
-        true,
-        ctx.cfg.safety.default_force_limit_n,
-    )?;
+    let shift = match lower(ctx, backend, place_vec, rot, &held, &excluded) {
+        Ok(()) => Vector3::zeros(),
+        Err(f) if f.kind == FaultKind::SweptCollision || stands_too_high(&f, held.key) => {
+            put_between(ctx, backend, place_vec, hover_vec.z, rot, &held)
+                .map_err(|felt| felt.unwrap_or(f))?
+        }
+        Err(f) => return Err(f),
+    };
+    let hover_vec = hover_vec + shift;
+    let target_pos = [
+        target_pos[0] + shift.x as f32,
+        target_pos[1] + shift.y as f32,
+        target_pos[2],
+    ];
     ctx.trace.push_stage(
         "place_down",
         t_dn.elapsed().as_micros() as u64,
@@ -190,15 +248,21 @@ pub fn execute_place_turned(
     // the next command would start in contact, so the failure is reported, never swallowed.
     let t_ret = std::time::Instant::now();
     let force_limit = ctx.cfg.safety.default_force_limit_n;
-    let retract = ctx
-        .plan_verified_to_pose(backend, hover_vec, rot, ObjectKey::EMPTY, &excluded)
+    let risen = match ctx.touch.take() {
+        Some(zone) => ctx.rise_out_of(backend, zone, open_w, &excluded),
+        None => Ok(()),
+    };
+    let retract = risen
+        .and_then(|()| {
+            ctx.plan_verified_to_pose(backend, hover_vec, rot, ObjectKey::EMPTY, &excluded)
+        })
         .and_then(|(path, _)| {
             ctx.execute_verified_path(backend, &path, open_w, &excluded, None, false, force_limit)
                 .map(|_| ())
         })
         .or_else(|f| match f.kind {
-            FaultKind::Cancelled => Err(f),
-            _ => ctx.retreat_up(backend, &excluded),
+            kind if !may_move_on(kind) => Err(f),
+            _ => ctx.back_out(backend, &excluded),
         });
     ctx.trace
         .push_stage("place_retract", t_ret.elapsed().as_micros() as u64, 0);

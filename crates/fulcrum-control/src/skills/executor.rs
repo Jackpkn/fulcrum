@@ -7,11 +7,19 @@ use crate::observer::ContactReflex;
 use crate::planner::{IkQuery, rotation_error_vec};
 use crate::shield::{SafetyShield, ShieldAction};
 use crate::skills::SkillContext;
+use crate::skills::closing::{Stand, is_moving, picture_age_s};
 use crate::skills::look_again::{CAREFUL_M_S, MOST_DETOURS};
-use crate::swept::{HeldVolume, ObstacleScope, ObstacleSet, segment_motion_bound_m};
-use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, SafetyFault};
+use crate::skills::pace::{Knot, Pace};
+use crate::skills::pick::MIN_GRIP_DEPTH_M;
+use crate::skills::touching::firm;
+use crate::swept::{HeldVolume, ObstacleSet, segment_motion_bound_m};
+use fulcrum_types::{ControllerMode, FaultKind, ObjectKey, ObjectSlot, SafetyFault};
 use nalgebra::{Matrix3, Vector3};
 use std::time::Instant;
+
+/// A free motion has arrived this near its end (m). The next one starts from where the hand is, and the last millimetres
+/// take as long as ten centimetres.
+const NEARLY_M: f64 = 0.008;
 
 impl<'a> SkillContext<'a> {
     /// Plan a certified collision-free path to `(target_pos, target_rot)` with automatic
@@ -30,7 +38,7 @@ impl<'a> SkillContext<'a> {
         if !subject.is_empty() {
             self.mem.hand_goal = Some([target_pos.x, target_pos.y, target_pos.z].map(|v| v as f32));
         }
-        let scope = ObstacleScope::contact(contact);
+        let scope = self.scope(contact);
         let q_start = backend.state().q;
         let obs = ObstacleSet::from_memory(self.mem, scope, self.held);
         let query = IkQuery {
@@ -112,6 +120,18 @@ impl<'a> SkillContext<'a> {
         rot: Matrix3<f64>,
         contact: &[ObjectKey],
     ) -> f32 {
+        let obs = ObstacleSet::from_memory(self.mem, self.scope(contact), self.held);
+        self.margin_among(backend, pos, rot, &obs)
+    }
+
+    /// The same among obstacles that were gathered before.
+    pub(crate) fn margin_among(
+        &mut self,
+        backend: &dyn RobotBackend,
+        pos: Vector3<f64>,
+        rot: Matrix3<f64>,
+        obs: &ObstacleSet,
+    ) -> f32 {
         let q_start = backend.state().q;
         let Ok(q) = self.planner.solve_target_config(
             backend,
@@ -123,10 +143,9 @@ impl<'a> SkillContext<'a> {
         ) else {
             return f32::NEG_INFINITY;
         };
-        let obs = ObstacleSet::from_memory(self.mem, ObstacleScope::contact(contact), self.held);
         let c = self
             .verifier
-            .clearance_at(backend, &q, &obs, self.held, &self.cfg.spatial);
+            .clearance_at(backend, &q, obs, self.held, &self.cfg.spatial);
         c.env_margin_m.min(c.self_margin_m)
     }
 
@@ -188,8 +207,7 @@ impl<'a> SkillContext<'a> {
     /// Execute a verified C-space path with an optional speed cap for compliant contact motions
     /// (`push`, `pull`, `press`, `insert`).
     ///
-    /// Every torque passes through `SafetyShield`. A waypoint that stops converging for three
-    /// controller time constants or exceeds its finite motion-bound tick cap raises `MotionStalled`.
+    /// Every torque passes through `SafetyShield`. A waypoint that stops converging (`Patience`) or exceeds its finite motion-bound tick cap raises `MotionStalled`.
     /// See-through things in doubt near the path are settled first, and a free motion stopped by a new
     /// obstacle goes round it (`look_again`).
     #[allow(clippy::too_many_arguments)]
@@ -210,6 +228,7 @@ impl<'a> SkillContext<'a> {
         } else {
             max_speed_m_s
         };
+        let (speed, force_limit_n) = self.gently(speed, force_limit_n);
         for _ in 0..MOST_DETOURS {
             let result = self.follow_path(
                 backend,
@@ -262,13 +281,25 @@ impl<'a> SkillContext<'a> {
         if let Some(v_cap) = max_speed_m_s {
             motion_cfg.fabric_max_speed_m_s = motion_cfg.fabric_max_speed_m_s.min(v_cap);
         }
-        let scope = ObstacleScope::contact(contact);
+        if self.touch.is_some() {
+            motion_cfg = firm(motion_cfg);
+        }
+        let scope = self.scope(contact);
         let dt = self.cfg.robot.control_dt_s;
         let blend_pos_tol = (self.cfg.spatial.safety_clearance_m as f64 * 2.5).max(0.022);
-        let final_pos_tol = (self.cfg.spatial.ccd_sweep_step_m as f64).clamp(0.0025, 0.0045);
+        let is_brisk = contact.is_empty()
+            && !expect_touchdown
+            && self.touch.is_none()
+            && max_speed_m_s.is_none();
+        let final_pos_tol = if is_brisk {
+            NEARLY_M
+        } else {
+            f64::from(self.cfg.spatial.ccd_sweep_step_m).clamp(0.0025, 0.0045)
+        };
         let tau_pos_s = motion_cfg.fabric_kd_pos / motion_cfg.fabric_kp_pos;
-        let stall_window = ((3.0 * tau_pos_s) / dt).ceil() as usize;
         let progress_resolution = self.cfg.spatial.ccd_sweep_step_m as f64;
+        let speed = motion_cfg.fabric_max_speed_m_s;
+        let patience = Patience::new(tau_pos_s, speed, progress_resolution, dt);
         let rot_to_m = self.cfg.robot.wrist_length_m;
         self.observer.reset();
         let mut shield = SafetyShield::arm(self.mem, scope, self.held, &*backend, self.verifier);
@@ -278,9 +309,34 @@ impl<'a> SkillContext<'a> {
         // Nothing may touch the arm in such a motion, so what the observer feels is the motors.
         let is_free = contact.is_empty() && self.held.is_none() && !expect_touchdown;
 
+        let mut pace = is_brisk.then(|| {
+            let knots: Vec<Knot> = path
+                .iter()
+                .map(|q| Knot {
+                    at: backend.forward_kinematics(q).ee_pos,
+                    q,
+                })
+                .collect();
+            let joints = &self.cfg.robot.max_joint_vel_rad_s;
+            Pace::along(&knots, speed, joints, tau_pos_s, dt, self.held.is_some())
+        });
+
+        let end = path
+            .last()
+            .map(|q| backend.forward_kinematics(q).ee_pos)
+            .unwrap_or_default();
         for (wp_idx, q_wp) in path.iter().enumerate().skip(1) {
             let fk_wp = backend.forward_kinematics(q_wp);
-            let mut tgt_pos = fk_wp.ee_pos;
+            // A thing on a belt goes on while the hand is on its way, and the way goes along with it.
+            let share = wp_idx as f64 / (path.len() - 1) as f64;
+            let along = live_track_key.map_or(Vector3::zeros(), |(key, offset)| {
+                let age_s = picture_age_s(self.mem, backend.state().timestamp_ns);
+                let thing = self.mem.objects.get(key);
+                thing.map_or(Vector3::zeros(), |t| {
+                    way_along(end, &Stand::beside(t, offset, age_s)) * share
+                })
+            });
+            let mut tgt_pos = fk_wp.ee_pos + along;
             let tgt_rot = fk_wp.ee_rot;
             let is_last = wp_idx + 1 == path.len();
             let pos_tol = if is_last {
@@ -291,9 +347,7 @@ impl<'a> SkillContext<'a> {
             let rot_tol = if is_last { 0.12 } else { 0.25 };
             let seg_bound =
                 segment_motion_bound_m(&self.cfg.robot, &path[wp_idx - 1], q_wp, self.held);
-            let hard_tick_cap = ((seg_bound / motion_cfg.fabric_max_speed_m_s.max(0.05)) * 4.0 / dt)
-                .ceil() as usize
-                + 4 * stall_window;
+            let hard_tick_cap = patience.most_ticks(seg_bound);
 
             let mut tracked_vel = Vector3::zeros();
             let mut best_err = f64::INFINITY;
@@ -308,7 +362,7 @@ impl<'a> SkillContext<'a> {
                     self.enter_safe_hold(backend, fault);
                     return Err(fault);
                 }
-                let moving_target = live_track_key.is_some() && tracked_vel.norm() > 0.015;
+                let moving_target = live_track_key.is_some() && is_moving(&tracked_vel);
                 let perceive_stride = if moving_target { 16 } else { 64 };
                 global_tick += 1;
                 if global_tick % perceive_stride == 1 {
@@ -330,33 +384,19 @@ impl<'a> SkillContext<'a> {
                                     return Err(fault);
                                 }
                             };
-                            let base_pos = Vector3::new(
-                                slot.pos_world[0] as f64 + offset.x,
-                                slot.pos_world[1] as f64 + offset.y,
-                                slot.pos_world[2] as f64 + offset.z,
-                            );
-                            let vel = Vector3::new(
-                                slot.vel_world[0] as f64,
-                                slot.vel_world[1] as f64,
-                                slot.vel_world[2] as f64,
-                            );
-                            tracked_vel = vel;
-                            if vel.norm() > 0.015 {
-                                let cur_ee = backend.forward_kinematics(&backend.state().q).ee_pos;
-                                let lead_s = ((base_pos - cur_ee).norm()
-                                    / motion_cfg.fabric_max_speed_m_s.max(0.25))
-                                .clamp(0.0, 0.25);
-                                let mut shift = vel * lead_s;
-                                if shift.norm() > 0.14 {
-                                    shift = shift.normalize() * 0.14;
-                                }
-                                let min_z = self.mem.esdf.table_z().unwrap_or(0.0) as f64
-                                    + self.cfg.robot.gripper_tip_overhang_m
-                                    + self.cfg.spatial.safety_clearance_m as f64;
-                                let pred = base_pos + shift;
-                                tgt_pos = Vector3::new(pred.x, pred.y, pred.z.max(min_z));
-                            } else {
-                                tgt_pos = base_pos;
+                            let place =
+                                Stand::beside(slot, offset, picture_age_s(self.mem, now_ns));
+                            tracked_vel = place.speed;
+                            tgt_pos = place.at;
+                            if is_moving(&tracked_vel) {
+                                tgt_pos += tracked_vel * tau_pos_s;
+                                let min_z = lowest_hand(
+                                    slot,
+                                    self.mem.esdf.table_z().unwrap_or(0.0).into(),
+                                    self.cfg.robot.gripper_tip_overhang_m
+                                        + self.cfg.spatial.safety_clearance_m as f64,
+                                );
+                                tgt_pos.z = tgt_pos.z.max(min_z);
                             }
                         }
                     }
@@ -372,6 +412,10 @@ impl<'a> SkillContext<'a> {
                 if !valid_feedback(&st, self.cfg.robot.dof) {
                     return Err(SafetyFault::simple(FaultKind::EmergencyStop));
                 }
+                let aim = match &mut pace {
+                    Some(pace) => pace.aim(wp_idx, fk.ee_pos, tgt_pos),
+                    None => tgt_pos,
+                };
                 self.observer.prime(&m_mat, &st.qdot);
                 let tau_nom = GeometricFabricController::compute_torque(
                     &self.cfg.robot,
@@ -381,7 +425,7 @@ impl<'a> SkillContext<'a> {
                     &h_bias,
                     &st.q,
                     &st.qdot,
-                    tgt_pos,
+                    aim,
                     tgt_rot,
                     Some(q_wp),
                     self.mem,
@@ -476,7 +520,7 @@ impl<'a> SkillContext<'a> {
                 if err < best_err - progress_resolution {
                     best_err = err;
                     last_progress_step = step;
-                } else if step - last_progress_step > stall_window {
+                } else if step - last_progress_step > patience.window {
                     break;
                 }
             }
@@ -500,6 +544,50 @@ impl<'a> SkillContext<'a> {
             }
         }
         Ok(ContactReflex::None)
+    }
+}
+
+/// How far from its planned `end` a way must end by now, over the ground, if it leads to a thing that moves. One at rest
+/// that is seen a little beside has not moved.
+fn way_along(end: Vector3<f64>, now: &Stand) -> Vector3<f64> {
+    if !is_moving(&now.speed) {
+        return Vector3::zeros();
+    }
+    let way = now.at - end;
+    Vector3::new(way.x, way.y, 0.0)
+}
+
+/// Lowest height of the hand over a moving thing: `clear` above what the thing stands on, but never off the thing.
+fn lowest_hand(slot: &ObjectSlot, table_z: f64, clear: f64) -> f64 {
+    let [z, half] = [slot.pos_world[2], slot.half_extents[2]].map(f64::from);
+    (z - half + clear)
+        .min(z + half - MIN_GRIP_DEPTH_M)
+        .max(table_z + clear)
+}
+
+/// How long a motion may take before it counts as stalled (control ticks).
+#[derive(Clone, Copy, Debug)]
+struct Patience {
+    /// Longest time without progress.
+    window: usize,
+    ticks_per_m: f64,
+}
+
+impl Patience {
+    /// Three time constants of the position control (`tau_s`), and at `speed_m_s` time enough for three times the
+    /// least progress that counts (`step_m`): a slow motion is not a stalled one.
+    fn new(tau_s: f64, speed_m_s: f64, step_m: f64, dt_s: f64) -> Self {
+        let speed = speed_m_s.max(1e-3);
+        let window_s = (3.0 * tau_s).max(3.0 * step_m / speed);
+        Self {
+            window: (window_s / dt_s).ceil() as usize,
+            ticks_per_m: 4.0 / (speed * dt_s),
+        }
+    }
+
+    /// Longest time for a segment on which no point of the robot moves farther than `travel_m`.
+    fn most_ticks(&self, travel_m: f64) -> usize {
+        (travel_m * self.ticks_per_m).ceil() as usize + 4 * self.window
     }
 }
 
@@ -552,6 +640,42 @@ pub(crate) fn valid_feedback(st: &crate::backend::ArmState, dof: usize) -> bool 
 // Synchronous step backend. A full missing interval invalidates integration.
 pub(crate) fn fresh_step(before: u64, after: u64, dt: f64) -> bool {
     after > before && ((after - before) as f64) < 2.0e9 * dt
+}
+
+#[test]
+fn over_a_belt_the_hand_stays_off_the_belt_and_not_only_off_the_table() {
+    let on = |z: f32, half: f32| ObjectSlot {
+        pos_world: [0.5, 0.0, z],
+        half_extents: [0.022, 0.022, half],
+        ..Default::default()
+    };
+    assert!((lowest_hand(&on(0.028, 0.022), 0.0, 0.0285) - 0.0345).abs() < 1e-6);
+    assert!((lowest_hand(&on(0.022, 0.022), 0.0, 0.0285) - 0.0285).abs() < 1e-6);
+    // Only the top of it was seen: the hand still reaches it.
+    assert!(lowest_hand(&on(0.069, 0.009), 0.0, 0.0285) <= 0.078 - MIN_GRIP_DEPTH_M + 1e-6);
+}
+
+#[test]
+fn the_way_down_goes_along_with_a_thing_on_a_belt() {
+    let stand = |y: f64, speed: f64| Stand {
+        at: Vector3::new(0.5, y, 0.03),
+        speed: Vector3::new(0.0, speed, 0.0),
+    };
+    let end = Vector3::new(0.5, 0.10, 0.05);
+    let went = way_along(end, &stand(0.08, -0.02));
+    assert!((went - Vector3::new(0.0, -0.02, 0.0)).norm() < 1e-9);
+    assert_eq!(way_along(end, &stand(0.102, 0.0)), Vector3::zeros());
+}
+
+#[test]
+fn a_slow_motion_gets_the_time_it_needs() {
+    let fast = Patience::new(0.125, 0.56, 0.004, 0.001);
+    assert_eq!(fast.window, 375, "as long as before");
+    let slow = Patience::new(0.125, 0.02, 0.004, 0.001);
+    // Half as fast as wanted, it still makes the least progress that counts within the window.
+    assert!(0.5 * 0.02 * 0.001 * slow.window as f64 >= 0.004);
+    // And it comes to the end of a segment at that speed.
+    assert!(0.5 * 0.02 * 0.001 * slow.most_ticks(0.022) as f64 >= 0.022);
 }
 
 #[test]

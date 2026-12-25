@@ -1,6 +1,7 @@
 //! The hands of every planner: they name what is pointed at and carry out its steps with today's kernel.
 
 use crate::baseline::Report;
+use crate::pointing::{self, CAMERA, PICTURE};
 use crate::task::{Order, Pointed, To};
 use crate::world::Workcell;
 use fulcrum_control::ManipulationKernel;
@@ -11,13 +12,17 @@ use fulcrum_mujoco::default_kernel_config;
 use fulcrum_simd::PointCloudSoA;
 use fulcrum_types::{CommandOp, CommandPacket, ObjectKey, ObjectSlot, UnlabeledCluster};
 
-/// A pointed-at place and the found thing may differ by this much.
-const POINT_TOL_M: f64 = 0.06;
+/// Somebody points at the middle of a thing. What is seen of it may have its middle this far away, and farther by this
+/// share of its half length, since a part may be hidden. Farther off it is a neighbour, or several things in one.
+const POINT_TOL_M: f64 = 0.012;
+const POINT_SHARE: f64 = 0.25;
 /// Pictures taken before a thing that was pointed at counts as not there.
 const LOOKS: usize = 6;
 const RUN_SEED: u64 = 7;
 const SAME_PLACE_M: f64 = 0.012;
 const SAME_SIZE_M: f64 = 0.02;
+/// One camera sees this much less of a side than all together.
+const SAME_BODY_M: f64 = 0.007;
 const WALL_EDGE_M: f64 = 0.015;
 
 /// Looks, names what was pointed at, and carries out steps with checks and repairs.
@@ -28,8 +33,23 @@ pub struct Hands {
     pub report: Report,
 }
 
-/// What to do when the hands go on without an order they had to give up.
-pub type OnStuck<'a> = &'a mut dyn FnMut(&mut Hands, &mut dyn Workcell, &Order);
+/// What to do when an order failed and the hands go on with others. Returns whether somebody else takes care of it;
+/// otherwise the hands try it again after the others.
+pub type OnStuck<'a> = &'a mut dyn FnMut(&mut Hands, &mut dyn Workcell, &Order) -> bool;
+
+/// The step that failed, counted from 0, and how many were finished.
+pub struct Stuck {
+    pub at: usize,
+    pub done: usize,
+    /// It may be tried again after others.
+    pub can_wait: bool,
+}
+
+/// Place in `order` for a step that has to wait: after all that follow and do not need it. The first `done` are finished.
+fn after_others(steps: &[Step], order: &[usize], waiting: usize, done: usize) -> usize {
+    let free = |i: &&usize| steps[**i].is_independent_of(&steps[waiting]);
+    done + order[done..].iter().take_while(free).count()
+}
 
 /// A cluster nobody has named yet.
 pub struct Seen {
@@ -93,6 +113,22 @@ impl Seen {
     /// In about the same place.
     pub fn is_at(&self, other: &Self) -> bool {
         gap(self.at, other.at) < SAME_PLACE_M && (self.top_m - other.top_m).abs() < SAME_PLACE_M
+    }
+
+    /// Whether the pointed-at place is the middle of this thing.
+    fn has_middle_at(&self, p: [f64; 2]) -> bool {
+        gap(self.at, p) <= POINT_SHARE * self.half[0].max(self.half[1]) + POINT_TOL_M
+    }
+
+    /// Wider than an open hand: for a thing that is to be carried this is it together with a neighbour, and what is
+    /// named now might turn out to be the neighbour.
+    fn is_too_wide(&self, widest_m: f64) -> bool {
+        2.0 * self.half[0].min(self.half[1]) >= widest_m
+    }
+
+    /// Whether both are measurements of one thing and nothing else.
+    pub fn is_same_body(&self, other: &Self) -> bool {
+        self.is_at(other) && (0..3).all(|i| (self.half[i] - other.half[i]).abs() < SAME_BODY_M)
     }
 
     fn measured(&self) -> ObservedCluster {
@@ -210,6 +246,24 @@ impl Hands {
         key.is_ok()
     }
 
+    /// Name a body that somebody pointed at in a picture. That shows one side of it, in its own light. If the body stands
+    /// by itself, what all cameras together measured is better.
+    pub fn name_pointed(
+        &mut self,
+        world: &mut dyn Workcell,
+        name: &str,
+        body: &ObservedCluster,
+    ) -> bool {
+        let pointed = Seen::cluster(body);
+        let seen = self.seen();
+        let same = seen.iter().find(|s| s.is_same_body(&pointed));
+        if let Some(key) = same.and_then(|s| self.name_cluster(world, s.id, name, false)) {
+            self.adopt(name, key);
+            return true;
+        }
+        self.name_measured(world, name, body)
+    }
+
     /// Give a name to a thing that was watched for a while, even if the last picture missed it.
     pub fn name_seen(&mut self, world: &mut dyn Workcell, name: &str, seen: &Seen, tol_m: f64) {
         let nameless = self.nameless();
@@ -253,12 +307,19 @@ impl Hands {
             }
             return Some(key);
         }
+        let widest = world.spec().gripper_max_width_m;
         for _ in 0..LOOKS {
             let seen = self.look(world);
+            if !thing.container
+                && let Some(key) = self.find_in_picture(world, thing, widest)
+            {
+                return Some(key);
+            }
             let best = seen
                 .iter()
                 .min_by(|a, b| gap(a.at, thing.at).total_cmp(&gap(b.at, thing.at)))
-                .filter(|s| gap(s.at, thing.at) <= POINT_TOL_M);
+                .filter(|s| s.has_middle_at(thing.at))
+                .filter(|s| thing.container || !s.is_too_wide(widest));
             let named =
                 best.and_then(|b| self.name_cluster(world, b.id, &thing.name, thing.container));
             if let Some(key) = named {
@@ -271,11 +332,32 @@ impl Hands {
         None
     }
 
-    pub fn steps(&mut self, world: &mut dyn Workcell, things: &[Pointed], orders: &[Order]) {
-        self.steps_with(world, things, orders, &mut |_, _, _| ());
+    /// Name what the picture shows as one thing at that place, like a planner that points into the picture.
+    fn find_in_picture(
+        &mut self,
+        world: &mut dyn Workcell,
+        thing: &Pointed,
+        widest_m: f64,
+    ) -> Option<ObjectKey> {
+        let photo = world.photo(CAMERA, PICTURE).ok()?;
+        let body = pointing::at_place(self, &photo, thing.at)?;
+        let seen = Seen::cluster(&body);
+        let has_name = |(_, key): &(String, ObjectKey)| {
+            let slot = self.kernel.mem.objects.get(*key).map(Seen::slot);
+            slot.is_some_and(|s| s.is_at(&seen) && s.is_like(&seen))
+        };
+        let is_it = seen.has_middle_at(thing.at)
+            && !seen.is_too_wide(widest_m)
+            && !self.names.iter().any(has_name);
+        let named = is_it && self.name_pointed(world, &thing.name, &body);
+        named.then(|| self.known(&thing.name)).flatten()
     }
 
-    /// `on_stuck` is called whenever a step is given up while others are still to be done.
+    pub fn steps(&mut self, world: &mut dyn Workcell, things: &[Pointed], orders: &[Order]) {
+        self.steps_with(world, things, orders, &mut |_, _, _| false);
+    }
+
+    /// `on_stuck` is called whenever a step failed while others are still to be done.
     pub fn steps_with(
         &mut self,
         world: &mut dyn Workcell,
@@ -310,21 +392,30 @@ impl Hands {
             })
             .unzip();
         let mut all_done = !steps.is_empty() && steps.len() == orders.len();
-        // A step that keeps failing is left out and the rest of the work goes on.
-        let mut rest = &steps[..];
-        let mut left_out = Vec::new();
-        while !rest.is_empty() && !world.out_of_time() {
-            let stuck = self.run(world, rest, &numbers[steps.len() - rest.len()..]);
-            all_done &= stuck.is_none();
-            rest = stuck.map_or(&[], |i| {
-                left_out.push(steps.len() - rest.len() + i);
-                &rest[i + 1..]
-            });
-            if !rest.is_empty() && !world.out_of_time() {
-                let given_up = numbers[steps.len() - rest.len() - 1];
-                on_stuck(self, world, &orders[given_up - 1]);
+        // A step that fails lets others go first. One that keeps failing is left out.
+        let mut order: Vec<usize> = (0..steps.len()).collect();
+        let (mut done, mut waited, mut left_out) = (0, Vec::new(), Vec::new());
+        while done < order.len() && !world.out_of_time() {
+            let now: Vec<Step> = order.iter().map(|&i| steps[i]).collect();
+            let called: Vec<usize> = order.iter().map(|&i| numbers[i]).collect();
+            let may_wait = !waited.contains(&order[done]);
+            let Some(stuck) = self.run(world, &now, &called, done, may_wait) else {
+                break;
+            };
+            let step = order.remove(stuck.at);
+            // Finished work that was undone and could not be repaired is no longer finished.
+            done = stuck.done - usize::from(stuck.at < stuck.done);
+            let others_left = done < order.len() && !world.out_of_time();
+            let taken_over = others_left && on_stuck(self, world, &orders[numbers[step] - 1]);
+            if stuck.can_wait && !taken_over {
+                waited.push(step);
+                order.insert(after_others(&steps, &order, step, done), step);
+            } else {
+                all_done = false;
+                left_out.push(step);
             }
         }
+        all_done &= !world.out_of_time();
         if !left_out.is_empty() {
             self.restore(world, &steps, &numbers, &left_out);
         }
@@ -348,36 +439,37 @@ impl Hands {
             if runner.check(world, step) == Check::Violated {
                 self.report
                     .note(world, format!("step {} was undone", numbers[i]));
-                self.run(world, &[*step], &numbers[i..]);
+                self.run(world, &[*step], &numbers[i..], 0, false);
             }
         }
     }
 
-    /// Returns the step that could not be finished. `numbers` are what the steps are called in reports.
+    /// Carry out steps of which the first `done` are finished. With `may_wait` a failed step that others can go before
+    /// ends the run. Returns where the work ended if it could not be finished. `numbers` are what the steps are called in reports.
     pub fn run(
         &mut self,
         world: &mut dyn Workcell,
         steps: &[Step],
         numbers: &[usize],
-    ) -> Option<usize> {
+        done: usize,
+        may_wait: bool,
+    ) -> Option<Stuck> {
         let start = world.time_s();
         let t0 = world.state().timestamp_ns;
         let mut notes = Vec::new();
-        let result = TaskRunner::new(&mut self.kernel, Policy::CheckAndRepair).run(
-            world,
-            steps,
-            &mut |t, e| {
-                let s = start + t.saturating_sub(t0) as f64 / 1e9;
-                notes.push((s, describe(&e, numbers)));
-            },
-        );
+        let mut runner = TaskRunner::new(&mut self.kernel, Policy::CheckAndRepair);
+        runner.others_first = may_wait;
+        let result = runner.run_from(world, steps, done, &mut |t, e| {
+            let s = start + t.saturating_sub(t0) as f64 / 1e9;
+            notes.push((s, describe(&e, numbers)));
+        });
         self.report.notes.extend(notes);
         self.report.commands += result.commands;
-        if result.finished {
-            None
-        } else {
-            Some(result.stuck_at.unwrap_or(steps.len() - 1))
-        }
+        (!result.finished).then(|| Stuck {
+            at: result.stuck_at.unwrap_or(steps.len() - 1),
+            done: result.done,
+            can_wait: result.can_wait,
+        })
     }
 }
 
@@ -393,5 +485,57 @@ fn describe(e: &Event, numbers: &[usize]) -> String {
         Event::NotConfirmed { step } => format!("step {} not confirmed", numbers[*step]),
         Event::Undone { step } => format!("step {} undone", numbers[*step]),
         Event::Done { step } => format!("step {} done", numbers[*step]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thing_is_named_only_by_its_middle() {
+        let can = Seen {
+            half: [0.03, 0.03, 0.05],
+            ..Seen::cube(1, [0.55, 0.112])
+        };
+        assert!(can.has_middle_at([0.552, 0.110]), "a little off");
+        assert!(!can.has_middle_at([0.554, 0.061]), "what lies beside it");
+        // A cube seen as one with the ball beside it: the hand once brought the ball.
+        let both = Seen {
+            half: [0.060, 0.032, 0.028],
+            ..Seen::cube(2, [0.4966, 0.0240])
+        };
+        assert!(!both.has_middle_at([0.469, 0.042]), "one end of it");
+    }
+
+    #[test]
+    fn a_step_waits_for_all_that_do_not_need_it() {
+        let [a, b, c, tray] = ["a", "b", "c", "tray"].map(|n| ObjectKey::from_label(n, 1));
+        let into = |object, goal| Step {
+            op: CommandOp::Carry,
+            object,
+            goal,
+        };
+        let steps = [
+            into(a, Goal::In(tray)),
+            into(b, Goal::In(tray)),
+            into(c, Goal::In(tray)),
+            into(c, Goal::On(a)),
+        ];
+        // `a` failed first: `b` and `c` go before it, but what is to lie on it does not.
+        assert_eq!(after_others(&steps, &[1, 2, 3], 0, 0), 2);
+        // `b` failed after `a` was finished.
+        assert_eq!(after_others(&steps, &[0, 2, 3], 1, 1), 3);
+    }
+
+    #[test]
+    fn two_things_in_one_are_wider_than_the_hand() {
+        let cube = Seen::cube(1, [0.5, 0.0]);
+        assert!(!cube.is_too_wide(0.08));
+        let both = Seen {
+            half: [0.06, 0.045, 0.02],
+            ..cube
+        };
+        assert!(both.is_too_wide(0.08));
     }
 }

@@ -25,6 +25,14 @@ use nalgebra::{DMatrix, DVector};
 /// Bisection steps when blending toward the nominal torque (resolution 2^-steps of the torque gap).
 const SCALE_BISECTION_STEPS: usize = 5;
 
+/// A full hand stops no harder than this (m/s²): at full power the motors stop the hand within a few milliseconds, and
+/// what it holds flies on. From 0.5 m/s this takes 3 cm.
+const FULL_HAND_M_S2: f64 = 4.0;
+/// Such a stop is good enough if it ends this far from everything (m).
+const LEAST_GAP_M: f32 = 0.002;
+/// The way to a gentle stop is looked at in so many places.
+const STOP_CHECKS: usize = 4;
+
 /// Outcome of one shield evaluation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ShieldAction {
@@ -116,22 +124,30 @@ impl SafetyShield {
             // A non-positive-definite inertia estimate means the model is invalid: stop now.
             let fault = SafetyFault::unreachable(20, [0.0; 3]);
             return (
-                self.brake_torque(spec, st, m_mat, h_bias),
+                self.brake_torque(spec, st, m_mat, h_bias, f64::INFINITY),
                 self.record_brake(fault),
             );
         };
-        let tau_brake = self.brake_torque(spec, st, m_mat, h_bias);
+        let gentle = held.map_or(f64::INFINITY, |_| gentle_rate(backend, st));
         let tau_nom = &shape_joint_limits(spec, st, m_mat, h_bias, &m_chol, tau_nom);
+        let first_fault = match self.admissible(
+            backend, verifier, spatial, st, m_mat, h_bias, &m_chol, tau_nom, held, gentle,
+        ) {
+            Ok(()) => return (tau_nom.to_vec(), ShieldAction::Nominal),
+            Err(f) => f,
+        };
+        let hard = self.brake_torque(spec, st, m_mat, h_bias, f64::INFINITY);
+        let soft = self.brake_torque(spec, st, m_mat, h_bias, gentle);
+        // Something turned up so near that only a hard stop keeps the hand off it.
+        let tau_brake = if self.would_touch(backend, verifier, spatial, st, held, gentle) {
+            hard
+        } else {
+            soft
+        };
         let blend = |alpha: f64| -> Vec<f64> {
             (0..spec.dof)
                 .map(|i| tau_brake[i] + alpha * (tau_nom[i] - tau_brake[i]))
                 .collect()
-        };
-        let first_fault = match self.admissible(
-            backend, verifier, spatial, st, m_mat, h_bias, &m_chol, tau_nom, held,
-        ) {
-            Ok(()) => return (tau_nom.to_vec(), ShieldAction::Nominal),
-            Err(f) => f,
         };
         // Minimal intervention: largest blend toward the nominal torque that stays certified.
         let (mut lo, mut hi) = (0.0f64, 1.0f64);
@@ -140,7 +156,7 @@ impl SafetyShield {
             let tau = blend(mid);
             if self
                 .admissible(
-                    backend, verifier, spatial, st, m_mat, h_bias, &m_chol, &tau, held,
+                    backend, verifier, spatial, st, m_mat, h_bias, &m_chol, &tau, held, gentle,
                 )
                 .is_ok()
             {
@@ -171,13 +187,14 @@ impl SafetyShield {
         m_chol: &nalgebra::Cholesky<f64, nalgebra::Dyn>,
         tau: &[f64],
         held: Option<HeldVolume>,
+        most_rate: f64,
     ) -> Result<(), SafetyFault> {
         let spec = backend.spec();
         let dt = spec.control_dt_s;
         let qdd = m_chol.solve(&(DVector::from_column_slice(tau) - h_bias));
         let qd_next: Vec<f64> = (0..spec.dof).map(|j| st.qdot[j] + dt * qdd[j]).collect();
         let q_next: Vec<f64> = (0..spec.dof).map(|j| st.q[j] + dt * qd_next[j]).collect();
-        let q_stop = stopping_config(spec, m_mat, h_bias, &q_next, &qd_next)?;
+        let q_stop = stopping_config(spec, m_mat, h_bias, &q_next, &qd_next, most_rate)?;
         if let Some(fault) =
             joint_limit_violation(spec, &st.q, &st.qdot, &q_next, &qd_next, &q_stop)
         {
@@ -259,17 +276,44 @@ impl SafetyShield {
         Ok(())
     }
 
-    /// Maximal synchronized braking `qdd = -c * qdot` from the current state (torque-limited).
+    /// Whether the arm would touch something if it braked no faster than at `rate`. Only a full hand asks.
+    fn would_touch(
+        &self,
+        backend: &dyn RobotBackend,
+        verifier: &mut SweptVerifier,
+        spatial: &SpatialConfig,
+        st: &ArmState,
+        held: Option<HeldVolume>,
+        rate: f64,
+    ) -> bool {
+        if held.is_none() || !rate.is_finite() {
+            return false;
+        }
+        // Something thin may stand halfway.
+        (1..=STOP_CHECKS).any(|k| {
+            let share = 0.5 * k as f64 / STOP_CHECKS as f64;
+            let there: Vec<f64> = (st.q.iter().zip(&st.qdot))
+                .map(|(q, v)| q + share * v / rate)
+                .collect();
+            let there = verifier.clearance_at(backend, &there, &self.obs, held, spatial);
+            there.min_distance_m <= LEAST_GAP_M
+        })
+    }
+
+    /// Synchronized braking `qdd = -c * qdot` from the current state, as fast as the motors can but at most at
+    /// `most_rate`.
     fn brake_torque(
         &self,
         spec: &RobotSpec,
         st: &ArmState,
         m_mat: &DMatrix<f64>,
         h_bias: &DVector<f64>,
+        most_rate: f64,
     ) -> Vec<f64> {
         let qd = DVector::from_column_slice(&st.qdot);
         let c = max_brake_rate(spec, m_mat, h_bias, &qd)
             .unwrap_or(0.0)
+            .min(most_rate)
             .min(1.0 / spec.control_dt_s);
         let tau = h_bias - m_mat * &qd * c;
         (0..spec.dof)
@@ -321,6 +365,12 @@ fn shape_joint_limits(
         .collect()
 }
 
+/// Braking rate (1/s) at which the hand slows down by `FULL_HAND_M_S2`.
+fn gentle_rate(backend: &dyn RobotBackend, st: &ArmState) -> f64 {
+    let v = backend.forward_kinematics(&st.q).jac_p * DVector::from_column_slice(&st.qdot);
+    FULL_HAND_M_S2 / v.norm().max(1e-6)
+}
+
 /// Largest `c >= 0` such that `tau = h - c * M * qdot` respects every joint torque limit, i.e. the
 /// fastest synchronized stop (straight C-space stopping segment) the actuators can deliver now.
 pub(crate) fn max_brake_rate(
@@ -344,13 +394,15 @@ pub(crate) fn max_brake_rate(
     Some(c_max)
 }
 
-/// End of the synchronized braking segment from `(q, qd)`: `q + qd * T / 2` with `T = 1 / c_max`.
+/// End of the synchronized braking segment from `(q, qd)`: `q + qd * T / 2` with `T = 1 / c`, where `c` is as large as
+/// the motors allow but at most `most_rate`.
 fn stopping_config(
     spec: &RobotSpec,
     m_mat: &DMatrix<f64>,
     h_bias: &DVector<f64>,
     q: &[f64],
     qd: &[f64],
+    most_rate: f64,
 ) -> Result<Vec<f64>, SafetyFault> {
     let qd_v = DVector::from_column_slice(qd);
     if qd_v.amax() <= f64::EPSILON {
@@ -361,7 +413,7 @@ fn stopping_config(
     if !c.is_finite() || c <= 0.0 {
         return Err(SafetyFault::unreachable(21, [0.0; 3]));
     }
-    let half_t = 0.5 / c;
+    let half_t = 0.5 / c.min(most_rate);
     Ok((0..spec.dof).map(|j| q[j] + qd[j] * half_t).collect())
 }
 
@@ -421,6 +473,20 @@ mod tests {
             workspace_min_m: [0.0, -0.5, 0.0],
             workspace_max_m: [0.8, 0.5, 0.6],
         }
+    }
+
+    #[test]
+    fn a_gentle_stop_is_planned_longer_than_a_hard_one() {
+        let spec = dummy_spec(1, vec![20.0]);
+        let m = DMatrix::from_element(1, 1, 1.0);
+        let h = DVector::zeros(1);
+        let stop = |rate| stopping_config(&spec, &m, &h, &[0.0], &[1.0], rate).expect("stops")[0];
+        assert!((stop(f64::INFINITY) - 0.5 / 20.0).abs() < 1e-9);
+        assert!((stop(5.0) - 0.1).abs() < 1e-9);
+        assert!(
+            (stop(500.0) - 0.5 / 20.0).abs() < 1e-9,
+            "never faster than the motors"
+        );
     }
 
     #[test]

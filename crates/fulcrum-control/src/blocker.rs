@@ -65,6 +65,7 @@ impl BlockerAnalyzer {
             let scope = ObstacleScope {
                 ignore: &ignore,
                 contact: &contact,
+                touch: None,
             };
             if let Ok(path) =
                 planner.plan_path(backend, mem, verifier, motion, q_start, q_goal, scope, held)

@@ -18,6 +18,8 @@ const TICK_MS: f64 = 1.0;
 const NOTICED_WITHIN_MS: f64 = 400.0;
 /// Shares of an undisturbed carry at which the thing is in the air.
 const WHEN: [f64; 5] = [0.48, 0.52, 0.56, 0.60, 0.64];
+/// Shares at which it is gripped, being picked up, or on its way to the goal, not let go yet.
+const UNTIL_PLACED: [f64; 6] = [0.48, 0.52, 0.56, 0.60, 0.64, 0.68];
 /// Higher than this its underside is clear of the table.
 const IN_THE_AIR_M: f32 = 0.04;
 const PUT_AT: [[f64; 3]; 2] = [[0.46, -0.20, 0.024], [0.52, 0.02, 0.024]];
@@ -110,4 +112,22 @@ fn a_thing_taken_out_of_the_hand_is_missed_at_once() {
     }
     let recovered = runs.iter().filter(|r| r.4.1).count();
     assert_eq!(recovered, runs.len(), "not all were brought back");
+}
+
+/// A can slipped out of the fingers on the wall of its box and fell in. It was taken out again and brought back, which
+/// took 25 s, while the other things passed by.
+#[test]
+fn a_thing_that_fell_where_it_belongs_is_left_there() {
+    let (mut b, mut k, key) = setup();
+    let from = b.ticks;
+    assert_eq!(carry(&mut b, &mut k, key), (true, true), "undisturbed");
+    let whole = (b.ticks - from) as f64;
+    for when in UNTIL_PLACED {
+        let (mut b, mut k, key) = setup();
+        b.schedule((whole * when) as u64, GOAL.map(f64::from));
+        assert_eq!(carry(&mut b, &mut k, key), (true, true), "lost at {when}");
+        let after = b.ticks - b.fired_at.expect("taken during the carry");
+        println!("lost at {when}: done {after} ticks later");
+        assert!((after as f64) < 0.5 * whole, "carried again: {after} ticks");
+    }
 }

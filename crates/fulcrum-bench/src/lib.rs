@@ -12,6 +12,7 @@ pub mod fixtures;
 pub mod goal;
 pub mod hands;
 pub mod planner;
+mod pointing;
 pub mod realism;
 pub mod rng;
 pub mod runner;

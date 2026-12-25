@@ -6,7 +6,6 @@
 
 use crate::backend::RobotBackend;
 use crate::skills::SkillContext;
-use crate::swept::ObstacleScope;
 use fulcrum_types::{ObjectKey, VisibilityState};
 
 /// Speed of a motion through something in doubt (m/s).
@@ -31,7 +30,7 @@ impl SkillContext<'_> {
         heeding_doubts: bool,
     ) -> bool {
         self.mem.doubts.heeded = heeding_doubts;
-        let scope = ObstacleScope::contact(contact);
+        let scope = self.scope(contact);
         let clear = self
             .verifier
             .verify_path(backend, self.mem, path, scope, self.held)
@@ -55,7 +54,7 @@ impl SkillContext<'_> {
             &self.cfg.motion,
             &backend.state().q,
             goal,
-            ObstacleScope::contact(contact),
+            self.scope(contact),
             self.held,
         );
         self.mem.doubts.heeded = false;
@@ -71,6 +70,19 @@ impl SkillContext<'_> {
                     && !self.mem.settled.knows(**k)
             };
             if !keys.iter().any(|k| unsure(&k)) || self.is_cancelled() {
+                return;
+            }
+            self.look(backend);
+        }
+    }
+
+    /// Look until a thing that left the hand is seen again, or for as long as it is worth it.
+    pub(crate) fn find_again(&mut self, backend: &mut dyn RobotBackend, key: ObjectKey) {
+        for _ in 0..MOST_LOOKS {
+            let slot = self.mem.objects.get(key);
+            if slot.is_some_and(|s| s.visibility == VisibilityState::Visible as u8)
+                || self.is_cancelled()
+            {
                 return;
             }
             self.look(backend);

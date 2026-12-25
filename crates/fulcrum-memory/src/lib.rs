@@ -1,25 +1,31 @@
 pub mod affordance;
+mod behind_arm;
+pub mod by_colour;
 pub mod delta_log;
 pub mod denoise;
 pub mod doubt;
 pub mod esdf;
 pub mod eye_bias;
 pub mod eyes;
+pub mod falling;
 pub mod grasp_belief;
 pub mod known_bodies;
 pub mod motion;
+mod own_colour;
 pub mod own_shell;
 pub mod perception;
 pub mod pointed;
 pub mod registry;
 pub mod segment;
 pub mod settled;
+mod sight;
 pub mod skill_cache;
 pub mod skirt;
 mod standers;
 pub mod tracker;
 pub mod transparent;
 pub mod visibility;
+mod wrong_name;
 
 pub use affordance::{
     ClusterAffordanceC, analyze_cluster_affordance, fulcrum_analyze_cluster_affordance,
@@ -45,9 +51,10 @@ pub use tracker::{
 pub use visibility::VisibilityGrid;
 
 use fulcrum_shm::{ClusterTableSnapshot, ShmBus};
-use fulcrum_simd::{DepthCameraSpec, PointCloudSoA};
+use fulcrum_simd::{CapsuleSetSoA, DepthCameraSpec, PointCloudSoA};
 use fulcrum_types::{
-    MAX_CLUSTERS, MaterialClass, ObjectKey, SafetyFault, SpatialConfig, UnlabeledCluster,
+    MAX_CLUSTERS, MaterialClass, ObjectKey, ObjectSlot, SafetyFault, SpatialConfig,
+    UnlabeledCluster,
 };
 
 /// Unified System 2 physical memory manager synchronized directly to shared memory (`ShmBus`).
@@ -78,8 +85,12 @@ pub struct WorldMemory {
     /// Objects no camera could see through in the current frames; `None` if the frames are unknown
     /// (see `note_views`).
     maybe_hidden: Option<Vec<ObjectKey>>,
+    /// Objects of which the arm covers a part in the current frames.
+    behind_arm: Vec<ObjectKey>,
     /// Simulation/wall timestamp (ns) of the latest perception tick.
     pub last_tick_ns: u64,
+    /// What has which colour in the current picture.
+    colours: own_colour::OwnColours,
     cluster_rgbs: Vec<Option<[f32; 3]>>,
     next_cluster_id: u32,
 }
@@ -120,7 +131,9 @@ impl WorldMemory {
             visibility: None,
             hand_goal: None,
             maybe_hidden: None,
+            behind_arm: Vec::new(),
             last_tick_ns: 0,
+            colours: own_colour::OwnColours::default(),
             cluster_rgbs: Vec::with_capacity(MAX_CLUSTERS),
             next_cluster_id: 1,
         }
@@ -133,7 +146,22 @@ impl WorldMemory {
 
     /// Tell the next `tick` what the cameras measured, so an object that is merely out of sight is
     /// not mistaken for one that left. Without this, unseen objects are treated as gone.
-    pub fn note_views(&mut self, frames: &[(Vec<f32>, DepthCameraSpec)]) {
+    ///
+    /// `arm_pad_m` is the margin that is cut out of the frames together with the `robot`.
+    pub fn note_views(
+        &mut self,
+        frames: &[(Vec<f32>, DepthCameraSpec)],
+        robot: &CapsuleSetSoA,
+        arm_pad_m: f32,
+    ) {
+        let is_behind_arm = |s: &&ObjectSlot| {
+            let cameras = frames.iter().map(|(_, cam)| cam);
+            behind_arm::is_behind_arm(s, cameras, robot, arm_pad_m)
+        };
+        let slots = self.objects.active_slots();
+        self.behind_arm = (slots.iter().filter(is_behind_arm))
+            .map(|s| s.key)
+            .collect();
         let hidden = self
             .objects
             .active_slots()
@@ -165,7 +193,8 @@ impl WorldMemory {
         let observed = &skirt::without_support(observed, cloud)[..];
         let observed =
             &known_bodies::separate_known_bodies(observed, self.objects.active_slots(), cloud)[..];
-        let hidden = self.maybe_hidden.clone().unwrap_or_default();
+        let mut hidden = self.maybe_hidden.clone().unwrap_or_default();
+        hidden.append(&mut self.behind_arm);
         let relocated = self.tracker.update(
             cloud,
             observed,
@@ -173,18 +202,23 @@ impl WorldMemory {
             &mut self.deltas,
             &self.cfg,
             self.maybe_hidden.take().as_deref(),
+            &self.colours,
             now_ns,
         );
         if is_new_picture {
-            self.tracker
-                .standers
-                .note(observed, self.objects.active_slots(), now_ns);
+            self.tracker.standers.note(
+                observed,
+                self.objects.active_slots(),
+                &self.colours,
+                now_ns,
+            );
             let slots = self.objects.active_slots_mut();
             self.settled.learn_sizes(slots, observed, &hidden);
         }
-        let whole = |key| self.tracker.clearly_seen_ns(key) == Some(now_ns);
+        self.colours.end_picture();
+        let view = |key| self.tracker.view_of(key, now_ns);
         self.settled
-            .settle(self.objects.active_slots_mut(), now_ns, whole);
+            .settle(self.objects.active_slots_mut(), now_ns, view);
         self.check_release(now_ns);
         self.sync_clusters(observed);
         self.esdf

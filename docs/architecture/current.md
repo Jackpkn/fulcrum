@@ -99,6 +99,150 @@ Causes of the failures, from the recordings:
 
 Both missing abilities, pointing and working while the model thinks, came with 8c24c1d (above).
 
+## What the fingers sweep while they close: the press is gone, the rule is not met · physics/touch-move at d323b6d
+
+Failure: the round below had two presses above 32 N, bin 111 and belt 106. Owner: grasp check and closing in control, names in memory. **Not merged.**
+The fresh runs on 131-136 were not started, because practice failed first. Those seeds and 601-605 are unused.
+
+Both presses had one cause, measured on the recordings. The right finger came down outside the wall and closed on it from there: in bin 111 on the top edge
+(75.0 s, 60 N), on belt 106 on the outer face 11 mm below the rim (46.3 s, 32.7 N). The wall stood so close to the thing that its points bore the
+thing's name, so it counted as allowed contact. The force came from impact: a jaw holds with 13 N and moved at 0.4 m/s.
+
+39 matched practice runs. Stand-in, scenes and meter are those of f5a2e50, so the rows of 3bcca4f stay valid:
+
+| Task | 3bcca4f | 4092fcc | 56bfccf | d323b6d |
+|---|---:|---:|---:|---:|
+| Control: one cube | 8 of 8 | 8 of 8 | 8 of 8 | 8 of 8 |
+| Plug into socket | 11 of 12 | 11 of 12 | 10 of 12 | 10 of 12 |
+| One thing from a bin | 1 of 8 | 6 of 8 | 5 of 8 | 4 of 8 |
+| Moving belt, sort four | 7 of 11 | 8 of 11 | 5 of 11 | 7 of 11 |
+| All 39 | 27 | **33** | 28 | **29** |
+| Wrongly claimed done | 0 | 0 | 1 | **2** |
+
+| Condition, d323b6d | Result |
+|---|---|
+| At least 4 more of the 39 finished | **not met**: +2 |
+| False claims not higher | **not met**: 2 against 0, and one more on the 12 seen runs |
+| No press above 32 N in the 39 | **not met**: 37 N on the stand of plug 117. Socket and the person in plug 118 left out |
+| Fresh 12 | not run |
+
+The 12 runs that were fresh last time, now practice: 8 of 12 (3bcca4f 7, 4092fcc 8). Largest press 19 N. Bin 111 finishes with 4 N instead of 60, belt 106 presses
+14 N instead of 32.7. One false claim, on belt 104. This says that the named cause is fixed, not that the program is better.
+
+One belt run of d323b6d (116 with surprise) was stopped by hand after 353 simulated seconds and counts as failed. The robot kept trying to set a can down
+and never finished. The benchmark has no limit inside one command.
+
+Changed:
+
+- `closing_room.rs`: the space both pads sweep must be free of measured points, camera error taken off. Otherwise another grip is taken.
+- `wrong_name.rs`: points with the name of the thing that go on where it ends are a wall.
+- `closing.rs`: the jaws move at 0.25 m/s. The hand stands firm and gives way only sideways. A wall put there at the last moment gets 12 N in the closing, but
+  31 N later if block and wall were gripped together and lifted.
+- A thing lost during the pick-up that lies at its goal stays there. Six moments of loss are tested; the old code took 8.4 s, now 2 to 3 s.
+- d323b6d: the hand moves along with a thing on the belt. In 56bfccf it stood still, and the slower jaws closed behind a can three times in a row.
+
+Causes of what is left, measured:
+
+- False claim, plug 121, both builds: the plug was caught in its stand and slid 2 cm in the fingers, then fell over. It was picked up lying on its side, and
+  the robot took that as its upright size. Lying on the socket it then looked 22 mm deep inside. The check for a lying thing uses the same wrong size.
+- False claim, bin 116 with surprise: the thing was put down correctly at 12.5 s and a person took it away at 13.5 s. The robot claimed success at 14.6 s.
+  It accepts a thing that it saw a short while ago, without seeing it in the last picture.
+- False claim, belt 104: a can fell beside the box at 38 s. The robot went on to grip at the box, where an identical can lay. Probably the name moved to that one;
+  the memory was not recorded, so this is not proven.
+- 37 N, plug 117: the stand is as wide as the plug and ends 4 mm above the finger tips. The hand gave way to one side and both fingers closed on the stand.
+- Belt 115 lost its first can at the box wall in both of its runs. The can meets the same wall at the same place in 4092fcc, and falls in there.
+
+How much of the drop from 33 to 29 is chance is not known: many runs hang on a millimetre, and 4092fcc had been tuned on these 39. Two of the
+three false claims come from checks that this round did not touch.
+
+Times: the 38 finished runs of d323b6d took 1079 simulated and 4881 wall seconds, 28 and 128 per run; 3bcca4f took 22 simulated seconds per run. Other
+programs loaded the machine, so wall times do not compare.
+
+Checks: 360 tests pass, 2 ignored. No separate reviewer. Film, old above, new below, practice runs only: `videos/physics/closing_fingers_old_vs_new.mp4`
+(bin 111; belt 106 and 104; plug 121), local and not in git. Rows: `docs/validation/touch_practice/runs.csv`.
+
+Next: judge depth and upright size from the size known before the first grip; claim only what the last picture shows; a time limit for setting things down.
+Then the 39 again, and only then 131-136.
+
+## Move while touching, second round: better, not merged · physics/touch-move at 4092fcc
+
+Failure: in a bin or a part-filled box the robot refused grasps and places because the usual 16 mm to everything cannot be kept there. Owner:
+grasp choice, the way down and the collision scope in control. **Not merged into `physics/bench`**: the rule fixed beforehand allows no press above
+32 N on anything but the plug's socket, and two of the 12 fresh runs have more. Seeds 601-605 are unused, so there is no `bench_v5`.
+
+39 matched practice runs, 320x240 colour cameras. Both programs use the stand-in for the VLM of f5a2e50 and the same force meter:
+
+| Task | 3bcca4f | 4092fcc | Largest press on a loose or fixed thing, before / now (N) |
+|---|---:|---:|---:|
+| Control: one cube | 8 of 8 | 8 of 8 | 13 / 13 |
+| Plug into socket | 11 of 12 | 11 of 12 | 374 / 374: a person throws a thing into the held plug (118); socket left out |
+| One thing from a bin | 1 of 8 | **6 of 8** | 6 / 11 |
+| Moving belt, sort four | 7 of 11 | 8 of 11 | 167 / **19** |
+| All 39 | 27 | **33** | |
+
+12 fresh runs, used once, after the program was final and committed:
+
+| Task | 3bcca4f | 4092fcc | Largest press, before / now (N) |
+|---|---:|---:|---:|
+| One thing from a bin, 107-112 | 4 of 6 | 4 of 6 | 10 / **60** |
+| Moving belt, 101-106 | 3 of 6 | 4 of 6 | 97 / **33** |
+
+| Condition | Result |
+|---|---|
+| At least 4 more of the 39 finished | met: +6. 7 gained, 1 lost (belt 118) |
+| False claims not higher | met: 0 and 0 in all 102 runs |
+| No press above 32 N in the 39 | met, apart from the socket and the person in plug 118 |
+| The 12 fresh not lower | met: 8 and 7 |
+| No press above 32 N in the 12 fresh | **not met**: bin 111 with 60 N, belt 106 with 32.7 N |
+
+Both presses have one cause: as the jaws closed, a finger just above or beside a wall caught it and pressed with the whole grip. In bin 111 the
+thing leaned close to the wall. The way down is checked with open fingers, but not what they sweep over as they close.
+
+Belt 118 is a borderline scene: of three builds of the old program (they differ only in the stand-in and the meter) one passed. On the fresh belt
+101 and 102 were gained and 103 lost. One belt run says little.
+The gain is on the practice bins, 5 of 8, which were used while working. On fresh bins there was none.
+Rows of all these runs, and of the earlier revisions: `docs/validation/touch_practice/runs.csv`. The rows of 7d470e3 (32 against 26, but 60 N on the
+belt) and of df34ddc stay there as earlier attempts.
+
+Causes, measured on recordings with the true geometry:
+
+- The open fingers do fit in most of these bins, with 0.9 to 24 mm of air, but 16 mm were asked for.
+- 61 N on the bin: a finger landed on the wall at 4 cm/s. Of 4.7 mm of counted room only 1 mm was air, the rest was camera error.
+- 138 N on the bin (128): the grip came up empty, and the hand left at 14 cm/s while a finger was still beside the wall.
+- Slow was also weak: at 2 cm/s the controller pulled with 2.5 N and could not lift 250 g. Slow motions counted as stalled too.
+- Bin 118: the way down was straight in joint angles and bowed by up to 1 cm into the wall. There was 0.9 mm of air.
+- 60 N on the belt (115 with surprise): the hand went to grip bare belt. A block had gone out of view behind the arm at second 36.7. A patch of belt
+  5 cm away cost 2.9 as a "partial view", saying the block was gone cost 8, so the patch won the name. Colour could not object: the block had been named
+  out of a blob of two and never got one. Slivers then shrank its believed size until the patch fitted.
+- 40 s for the first can on belt 115: it stopped on the box wall, slipped out of the fingers and fell into its box. The robot took it out again.
+
+What changed, for all tasks alike:
+
+- `swept::TouchZone`: a contact mode for one place and one skill. Inside it fingers and payload may brush things, the housing keeps 7 mm of clearance, the arm
+  keeps the full distance, and delicate things are not touched. The motion runs at 2 to 5 cm/s and stops at 8 N. The shield and the 32 N limit are unchanged.
+- `skills/touching.rs`: the usual grasp comes first, the roomiest one only if there is no room. The hand goes down straight, notes where it ran into
+  something and tries beside it, and always leaves gently. A thing that stands too high is not let go.
+- `skills/hanging.rs`: a thing of which only the top was seen is lifted higher until all of it is in view.
+- Memory (0d817e4): what the support explains by itself is no sign of the thing on it. A cluster that stays below half of a thing's smallest size is
+  never paired with it, slivers do not make a thing thinner, and a thing named without a colour gets it from the first whole view.
+- `carry` (4092fcc): after a loss the robot looks first, and leaves a thing that dropped where it belongs. The first can takes 18 s now, 7.6 before.
+- Stand-in of the benchmark: a pointed-at place must be the middle of what is named (f5a2e50). Both programs have it.
+
+Films, old above, new below, local and not in git: `videos/physics/bin_practice_old_vs_touch.mp4` (bin 115-118 messy, 7d470e3) and
+`videos/physics/belt_and_bin_111_old_vs_touch2.mp4` (belt 115-117 with surprise, and fresh bin 111 with its 60 N press).
+
+Regressions: 346 tests pass, 2 ignored. The 1 ms budget test fails while simulations run beside it and passes alone. No separate reviewer: the author
+reviewed the code and fixed two serious findings (the contact mode stayed open after a flip; a normal retreat had changed).
+
+Open:
+
+- Bin 128 still fails, now with 28 N at most: two stacked things are taken for one, in colours that differ.
+- Bin 117: the wanted thing is not told apart from its neighbours, and the run ends at once with "cannot see".
+- Worse than before: belt runs take longer, 63 s against 45 s on average. A thing that stops too high is not let go but tried again slowly.
+- "Compare with what was felt" is still simple: a place that was hit is ruled out. The direction of the push is not used.
+
+Followed up in the section above.
+
 ## Hold: who is who, and honest claims · 3bcca4f
 
 Failure: on the belt the robot lost or mixed up things that look alike, and twice believed a goal was reached that was not. Owner:

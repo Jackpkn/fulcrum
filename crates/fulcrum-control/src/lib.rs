@@ -23,7 +23,7 @@ pub use kernel::ManipulationKernel;
 pub use observer::{ContactReflex, MomentumObserver};
 pub use planner::GlobalPlanner;
 pub use shield::{SafetyShield, ShieldAction};
-pub use swept::{HeldVolume, ObstacleScope, ObstacleSet, SweptVerifier};
+pub use swept::{HeldVolume, ObstacleScope, ObstacleSet, SweptVerifier, TouchZone};
 pub mod contact_lab;
 pub mod live;
 pub mod panda_pair;
