@@ -1,5 +1,53 @@
 # Current experiment
 
+## The robot says "done" only if the thing itself is seen there · dc85975 (branch physics/hand, not merged)
+
+Failure: three wrong claims in `hand_v1`. Owner: what the memory believes of a thing (`fulcrum-memory`) and the last check of
+the task runner (`fulcrum-control/src/task.rs`). Causes, from the recordings:
+
+- Bin 728 and 722: a thing pointed at on top of another was believed to reach down to the ground. The hand gripped the one
+  below and carried both; in 722 the wrong size also fitted an equal pile. A thing now ends where another colour begins, if
+  that is above its middle. Below the middle nothing is concluded: a plug has two colours.
+- Bin 722: an equal can had been lying in the heap all the time. Its place is remembered now (`twins.rs`).
+- Belt 723: a can that rode away was taken for the one already in the box. Two things are never in one place
+  (`one_place.rs`).
+- At the end filled places counted as proof. Now every result must be seen as the thing itself, by size and colour, after the
+  last motion. If not, the robot looks longer, steps back, and then reports the work as not confirmed. Things plugged in or
+  covered by a later step are left out.
+
+Frozen, then scored once on new scenes 730-738, messy with surprise, 320x240 colour cameras, stand-in planner told the true
+start places. Old is the program of `hand_v1`:
+
+| Task | Old | New |
+|---|---:|---:|
+| One cube | 4 of 4 | 4 of 4 |
+| Plug | 6 of 6 | 6 of 6 |
+| Bin | 6 of 9 | 6 of 9 |
+| Belt, sort four | 5 of 6 | 4 of 6 |
+| All 25 | 21 (86%) | 20 (85%) |
+| Wrongly claimed done | 1 | **0** |
+| Failed and said so | 3 | 5 |
+
+**One wrong claim against none on 25 scenes proves little by itself, and one scene fewer was solved.** Practice on 701-729 (54
+scenes, tuned on): 45 solved and 3 wrong claims before, 46 and none after. No solved scene of either set was reported as
+unfinished. These scenes were easier than 721-729: the same old program solved 21 of 25 here and 17 of 25 there.
+
+Gained: bin 733. Lost, and not changed after the score:
+
+- Belt 733: the name of the last block jumped to the equal one that the hand was just putting into the box. The rule for one
+  place leaves out things in the hand. The robot no longer claims it, but the block rode away.
+- Bin 735: the can stood in its place, but never counted as seen, so the robot kept looking. The colour learned
+  for it is greyer than the can, probably from a shaded view; that is not proven. Three seconds later a person took the can away, and it was not found again.
+
+Known limits: a thing taken off something of its own colour may still count as seen; without colour cameras only size speaks.
+`closing_sweep` fails by 0.14 N over its limit of 32 N, on 4d6c0af as well; it was not in the usual test list. Clippy stops at
+older errors in `fulcrum-shm`.
+
+Not run: the real model with this program.
+
+Next: a thing being put down keeps its place against other names, and a colour is learned from good views only. Then the real
+model on new scenes. Seeds 701-738 are used now; 601-605 and 131-136 are not.
+
 ## The hand makes room by touch and finishes on a belt · d0ece70 (branch physics/hand, not merged)
 
 Failure: things that stood close together, rode on a belt or slipped were tried again and again in vain. Owner: the hand
